@@ -53,12 +53,15 @@ def toml_table(fields):
     ) for key, value in fields.items()) + "}"
 
 
-def launch_configuration(policy, home, workspace, *, inspect_only=False, previous_profile=None, evidence_paths=()):
+def launch_configuration(policy, home, workspace, *, inspect_only=False, previous_profile=None, evidence_paths=(),
+                         direct_network=False):
     policy = validate_policy(policy)
     filesystem = "read-only" if inspect_only else policy["filesystem"]
     network = {**policy["network"], "allow_upstream_proxy": False}
-    if inspect_only or evidence_paths:
+    if inspect_only or (evidence_paths and not direct_network):
         network["enabled"] = False
+    elif direct_network:
+        network["enabled"] = True
     private = ("kanban-workflow", "config.yaml", ".env", "auth.json", "credentials", "state.db",
                "profiles", "scripts", "cron", "project-state", "codex/auth.json", "codex/config.toml")
     permissions = {
@@ -75,7 +78,7 @@ def launch_configuration(policy, home, workspace, *, inspect_only=False, previou
         f"projects={toml_table({str(workspace.resolve()): {'trust_level': 'untrusted'}})}",
         "project_root_markers=[]",
         'approval_policy="never"',
-        "features.network_proxy=" + ("true" if network["enabled"] else "false"),
+        "features.network_proxy=" + ("true" if network["enabled"] and not direct_network else "false"),
     )
     if evidence_paths:
         overrides += ("features.apps=false", "features.plugins=false")

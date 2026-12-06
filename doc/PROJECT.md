@@ -45,6 +45,8 @@ network:
 
 The developer launcher reads `codex-sandbox.yaml` when it starts a worker process. The operator session launcher also reads it when opening a saved thread. A running process keeps its current permissions. For a blocked card, save the edit before asking the Coordinator to unblock it. [Codex permission profiles](https://learn.chatgpt.com/docs/permissions)
 
+For a task that needs direct networking, such as multicast testing, run the installed `codex_runner.py` with `network-proxy CARD_ID off` using the workflow Python before dispatching the card. The next run uses direct networking with the usual filesystem permissions. Following runs use the project policy. Use `network-proxy CARD_ID inherit` to cancel an unused override. Full proxy mode allows writes to permitted hosts while keeping the allowlist. [Codex network proxy](https://github.com/openai/codex/tree/main/codex-rs/network-proxy)
+
 ### Configure a GitHub App
 
 Interactive `init` offers optional App setup, including when you rerun it on an existing installation. The wizard records the public App ID, slug and repository settings in the project workflow checkout’s local Git history. Provision the private key separately on each host. [GitHub App setup](GITHUB_APP.md)

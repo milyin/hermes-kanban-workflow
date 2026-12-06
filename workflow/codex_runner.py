@@ -152,7 +152,7 @@ def take_network_proxy_override(path):
 def cmd_network_proxy(args):
     if os.environ.get("HERMES_KANBAN_TASK"):
         raise WorkflowError("Set the next Codex launch policy from outside a dispatched worker")
-    if args.mode != "inherit" and worker_sandbox_policy() is not None:
+    if args.mode == "on" and worker_sandbox_policy() is not None:
         raise WorkflowError("Edit the project Codex sandbox settings before relaunching the card")
     directory = card_dir(args)
     with lock(directory / "run.lock", blocking=False) as lease:
@@ -474,9 +474,12 @@ def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, n
     options = {"network_proxy": network_proxy}
     profile = None
     if sandbox:
-        if network_proxy != "inherit":
+        if network_proxy not in ("inherit", "off"):
             raise WorkflowError("Clear the pending card proxy override and use the project sandbox settings")
-        profile, options["config_overrides"] = launch_configuration(sandbox, hermes_home(), cwd, evidence_paths=evidence_paths)
+        profile, options["config_overrides"] = launch_configuration(
+            sandbox, hermes_home(), cwd, evidence_paths=evidence_paths, direct_network=network_proxy == "off",
+        )
+        options["network_proxy"] = "inherit"
     repositories = sorted({item["target"] for item in work.get("components", [])
                            if publication_args and item["mode"] == "pr" and not item.get("merged_pr")})
     if work.get("use_github_app"):
@@ -525,7 +528,7 @@ def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, n
             report = read_report(client.messages.get(initial))
         else:
             report = read_report(client.messages.get(initial), links_only=True)
-    if (not operator_attached and not evidence_paths and initial_turn["status"] == "completed"
+    if (network_proxy != "off" and not operator_attached and not evidence_paths and initial_turn["status"] == "completed"
             and report and report["status"] == "blocked"):
         if denial := allowlist_block(log_path, report["summary"], sandbox=sandbox):
             return denial
@@ -536,7 +539,7 @@ def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, n
     )
 
 
-def run_evidence(args, run_dir, request, card, instruction, model, log_path, lease, sandbox):
+def run_evidence(args, run_dir, request, card, instruction, model, log_path, lease, sandbox, *, network_proxy):
     if not instruction.strip():
         raise WorkflowError("Supply the test or diagnosis to run on the pinned draft")
     save(run_dir / "intake.json", {"instruction": instruction})
@@ -562,7 +565,8 @@ def run_evidence(args, run_dir, request, card, instruction, model, log_path, lea
     instruction = codex_instruction(card, {"instruction": details + "\n\n" + instruction}, codex_workspace_context(work), None)
     try:
         result = run_codex(evidence_directory, args.run_id, work, instruction, model, log_path, lease,
-                           sandbox=sandbox or DEFAULT_POLICY, evidence_paths=[item["cwd"] for item in work["components"]])
+                           network_proxy=network_proxy, sandbox=sandbox or DEFAULT_POLICY,
+                           evidence_paths=[item["cwd"] for item in work["components"]])
     finally:
         (evidence_directory / "live.json").unlink(missing_ok=True)
     check_draft(request)
@@ -642,7 +646,10 @@ def cmd_run(args):
             if not isinstance(supplied, dict) or not isinstance(supplied.get("instruction"), str):
                 raise WorkflowError("Supply the task using --instruction-file")
             if request := evidence_for_run(args, directory, card, args.run_id):
-                result = run_evidence(args, run_dir, request, card, supplied["instruction"], model, log_path, lease, sandbox)
+                network_proxy = take_network_proxy_override(directory / NEXT_NETWORK_PROXY)
+                result = run_evidence(args, run_dir, request, card, supplied["instruction"], model, log_path, lease,
+                                      sandbox, network_proxy=network_proxy)
+                result["managed_network_proxy"] = network_proxy
                 save(run_dir / "result.json", result)
                 emit(result)
                 return
@@ -719,7 +726,8 @@ def cmd_run(args):
         except (WorkflowError, OSError, ValueError, KeyError, WebSocketException) as exc:
             reason = str(exc)
             denial = (allowlist_block(log_path, reason, sandbox=sandbox)
-                      if NETWORK_DENIAL.search(reason) or PROXY_DENIAL.search(reason) else None)
+                      if network_proxy != "off" and (NETWORK_DENIAL.search(reason) or PROXY_DENIAL.search(reason))
+                      else None)
             result = denial or {"status": "blocked", "reason": reason}
             if (thread and not denial and isinstance(exc, RpcError)
                     and exc.method == "thread/resume" and not exc.model_rejected):
