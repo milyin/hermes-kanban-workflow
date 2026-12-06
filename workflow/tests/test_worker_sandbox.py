@@ -106,3 +106,36 @@ class WorkerSandboxTest(unittest.TestCase):
             self.assertEqual(["example.org"], block["allowlist_hosts"])
             self.assertIn(str(repo / "codex-sandbox.yaml"), block["reason"])
             self.assertIn("commit the change", block["reason"])
+
+    def test_completed_blocked_worker_report_explains_network_allowlist_and_keeps_other_failures(self):
+        for error in (
+                "Git could not resolve host: github.com and gh could not connect to `api.github.com`.",
+                "The managed shell could not reach GitHub."):
+            with self.subTest(error=error), TemporaryDirectory() as folder:
+                home = Path(folder).resolve()
+                _, overrides = launch_configuration(DEFAULT_POLICY, home, home)
+                profile = json.loads(overrides[0].partition("=")[2])
+                report = {"status": "blocked", "summary": error + " Git could not create index.lock.",
+                          "verification": "", "pr_url": None, "verification_checkout": None,
+                          "pull_requests": [], "artifacts": []}
+                client = Mock(permission_profile=profile, completed={"turn": {"status": "completed"}},
+                              messages={"turn": json.dumps(report)})
+                client.open_thread.return_value = "thread"
+                client.start_turn.return_value = "turn"
+                with patch.object(codex_runner, "app_server", return_value=nullcontext((client, None))), \
+                        patch.object(codex_runner, "hermes_home", return_value=home), \
+                        patch.object(codex_runner, "workprompt_repository", return_value=home), \
+                        patch.object(codex_runner, "wait_for_handoff", return_value=False):
+                    block = codex_runner.run_codex(home, 1, {"cwd": str(home)}, "instruction", "model",
+                                                   home / "log", Mock(), sandbox=DEFAULT_POLICY)
+                self.assertEqual("blocked", block["status"])
+                self.assertEqual(["api.github.com", "github.com"], block["allowlist_hosts"])
+                for detail in ("codex-sandbox.yaml", "allowlist", "network.enabled to true",
+                               "network.mode to limited", "network.domains", report["summary"]):
+                    self.assertIn(detail, block["reason"])
+
+    def test_an_outage_on_an_allowed_host_does_not_suggest_an_allowlist_change(self):
+        policy = {**DEFAULT_POLICY, "network": {**DEFAULT_POLICY["network"],
+                  "enabled": True, "domains": {"github.com": "allow"}}}
+        self.assertIsNone(codex_runner.allowlist_block(
+            Path("/unused"), "Could not resolve host: github.com", sandbox=policy))

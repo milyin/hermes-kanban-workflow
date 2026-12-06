@@ -30,7 +30,7 @@ Set `review_profile: PROFILE` in the project workflow's `board.yaml` to choose t
 
 Edit `codex-sandbox.yaml` or `github-app.yaml` at the root of the installed `.hermes-kanban-project-workflow/` checkout. Save the file to make the new settings available to Hermes. Commit the changes to record them in Git. From the project shell, you can also use `hermes -p default chat` and explicitly ask Hermes to update the relevant file and commit the edit. If you make changes in a separate clone, bring them into the installed checkout. Use `git -C .hermes-kanban-project-workflow pull --ff-only` from the installation directory when the workflow branch can fast-forward. Reconcile local commits in Git if the branches diverge.
 
-The default Codex worker sandbox allows workspace edits with outbound network disabled. The project file supports a read-only or writable workspace, network enablement, limited or full network mode, local socket binding, and hostname allow/deny rules. A project that needs to download a package can use these settings.
+New project sandbox policies allow workspace edits and limited outbound network access to GitHub, Cargo, and Gradle plugin hosts. The project file supports a read-only or writable workspace, network enablement, limited or full network mode, local socket binding, and hostname allow/deny rules. A project that needs to download a package can use these settings.
 
 ```yaml
 version: 1
