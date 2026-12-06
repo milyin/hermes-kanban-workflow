@@ -7,10 +7,10 @@ Point the Kanban board at the Git repository you develop. Hermes creates a linke
 From an interactive terminal, run:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/milyin/hermes-kanban-workflow/project-aware-kanban/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/milyin/hermes-kanban-workflow/main/bootstrap.sh | bash
 ```
 
-Choose an installation directory, then enter a GitHub repository and branch for each checkout. The **project workspace** supplies code and documents for card worktrees. The **project workflow prompts** repository holds project-specific role instructions and settings. Both branch prompts default to `main`. Setup commits and pushes missing workflow defaults to the selected workflow branch and preserves existing files.
+Choose an installation directory, then enter a GitHub repository or press Enter to start with local Git for each checkout. The **project workspace** supplies code and documents for card worktrees. The **project workflow prompts** repository holds project-specific role instructions and settings. Both branch prompts default to `main`. Setup commits missing workflow defaults and pushes them if you chose a GitHub workflow repository.
 
 ```text
 HERMES_KANBAN_PREBINDGEN/

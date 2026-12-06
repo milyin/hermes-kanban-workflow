@@ -1,14 +1,14 @@
 # Hermes Kanban Workflow setup
 
-Choose two GitHub repositories during installation. The **project workspace** contains the code and project documents. Hermes clones it into `.hermes-kanban-project-workspace/` and creates card worktrees from that checkout. The **project workflow prompts** repository contains the instructions and settings that adapt the four roles to this project. Hermes clones it into `.hermes-kanban-project-workflow/`. The universal profiles and card workflow live in `.hermes-kanban-workflow/`. See the [project deployment guide](doc/PROJECT.md) for board setup and the [GitHub App guide](doc/GITHUB_APP.md) for PR and report publication.
+The installer sets up two Git repositories. The **project workspace** at `.hermes-kanban-project-workspace/` holds the code and project documents and supplies card worktrees. The **project workflow prompts** repository at `.hermes-kanban-project-workflow/` holds the instructions and settings that adapt the four roles to this project. Each repository can start locally or be cloned from GitHub. The universal profiles and card workflow live in `.hermes-kanban-workflow/`. See the [project deployment guide](doc/PROJECT.md) for board setup and the [GitHub App guide](doc/GITHUB_APP.md) for PR and report publication.
 
 For the guided GitHub project setup, start the harness installer in an interactive terminal:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/milyin/hermes-kanban-workflow/project-aware-kanban/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/milyin/hermes-kanban-workflow/main/bootstrap.sh | bash
 ```
 
-Enter an absolute path or a path relative to the directory where you started the installer. For example, from `~/HERMES_DEV`, entering `HERMES_KANBAN_PREBINDGEN` installs the local Hermes instance in `~/HERMES_DEV/HERMES_KANBAN_PREBINDGEN/.hermes-local/`. Choose a dedicated directory for each installation. The installer refuses the home directory itself. The shared workflow, project workspace and project workflow prompts are sibling Git checkouts alongside a private `.hermes-local/` runtime in the guided layout. An existing template checkout can start the same wizard with `./install.sh`. Cloning a private workspace requires Git access to it. Creating a workspace repository requires an authenticated GitHub CLI (`gh`) and permission to create a repository in the selected account.
+Enter an absolute path or a path relative to the directory where you started the installer. For example, from `~/HERMES_DEV`, entering `HERMES_KANBAN_PREBINDGEN` installs the local Hermes instance in `~/HERMES_DEV/HERMES_KANBAN_PREBINDGEN/.hermes-local/`. Choose a dedicated directory for each installation. The installer refuses the home directory itself. The shared workflow, project workspace and project workflow prompts are sibling Git checkouts alongside a private `.hermes-local/` runtime in the guided layout. An existing template checkout can start the same wizard with `./install.sh`. Cloning a private workspace requires Git access to it.
 
 ## 1. Prerequisites
 
@@ -29,11 +29,11 @@ curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --non-i
 
 ## 2. Choose project workspace settings
 
-Enter the GitHub repository and branch for the project workspace, then the GitHub repository and branch for the project workflow prompts. Use an `owner/repo` name or a GitHub HTTPS or SSH clone URL. Press Enter at either branch prompt to use `main`.
+At either repository prompt, press Enter to start with a local Git repository, or enter a GitHub `owner/repo` name or HTTPS or SSH clone URL. Choose a branch for each repository. Press Enter at either branch prompt to use `main`.
 
-Any GitHub repository can hold workflow prompts, including an empty one. Setup preserves existing files and adds missing role prompts and the worker sandbox settings. It commits the additions and pushes them to the selected workflow branch using your Git credentials. Choose a writable branch if setup needs to add files.
+Setup preserves existing workflow files and commits missing role prompts and worker sandbox settings. If you choose a GitHub workflow repository, setup pushes the additions to the selected branch using your Git credentials. Choose a writable branch if setup needs to add files.
 
-If the selected branch is missing, setup starts it from the remote’s default branch. For an empty workspace, setup creates an initial local commit so Git can create card worktrees. To create a workspace repository on GitHub during guided setup, enter `create` at the workspace repository prompt.
+If the selected GitHub branch is missing, setup starts it from the remote’s default branch. An empty workspace gets an initial local commit so Git can create card worktrees.
 
 Choose **local** if the browser runs on the Hermes host, or **ssh** if the browser connects through a tunnel from another machine. The dashboard binds to loopback in both modes. For SSH access, the installer also asks for the connection details used to build the tunnel command.
 

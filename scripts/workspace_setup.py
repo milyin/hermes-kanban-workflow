@@ -3,8 +3,6 @@
 
 import os
 from pathlib import Path
-import shlex
-import shutil
 import stat
 import subprocess
 import tempfile
@@ -32,13 +30,6 @@ def github_clone_url(value):
     if "://" in value or value.startswith("git@"):
         return value
     return f"https://github.com/{without_git_suffix(value)}.git"
-
-
-def github_repository_name(value):
-    if value.count("/") != 1 or ":" in value:
-        raise ValueError("Enter the repository as GitHub owner/repo.")
-    github_repo(value)
-    return without_git_suffix(value)
 
 
 def workspace_destination(parent):
@@ -97,6 +88,13 @@ def validate_download_checkout(checkout, url):
         raise ValueError(f"{checkout} must have origin {github_repo(url)}")
 
 
+def _has_origin(checkout):
+    result = run_git(checkout, "config", "--local", "--get", "remote.origin.url")
+    if result.returncode not in (0, 1):
+        raise ValueError(f"Could not inspect the Git origin for {checkout}.")
+    return result.returncode == 0
+
+
 def destination_state(destination, source):
     if destination.is_symlink() or destination.exists() and not destination.is_dir():
         raise ValueError(f"The destination {destination} is occupied by a different checkout or files.")
@@ -105,7 +103,12 @@ def destination_state(destination, source):
     if not any(destination.iterdir()):
         return "empty"
     try:
-        validate_download_checkout(destination, source)
+        if source is None:
+            validate_git_workspace(destination)
+            if _has_origin(destination):
+                raise ValueError(f"{destination} already has an origin. Enter its GitHub repository to reuse it.")
+        else:
+            validate_download_checkout(destination, source)
         verify_independent_workspace(destination)
     except ValueError as error:
         raise ValueError(f"The destination {destination} is occupied by a different checkout or files.") from error
@@ -235,22 +238,48 @@ def publish_download(checkout, destination, empty):
                 pass
 
 
+def _select_local_branch(checkout, branch):
+    current = current_branch(checkout)
+    if current == branch:
+        return
+    if current is None:
+        raise ValueError(f"{checkout} has a detached HEAD. Check out {branch} before retrying.")
+    clean_checkout(checkout)
+    if git_commit(checkout, f"refs/heads/{branch}"):
+        _switch(checkout, "--", branch)
+    elif git_commit(checkout):
+        _switch(checkout, "-c", branch, "--no-track")
+    else:
+        _git_checked(checkout, "symbolic-ref", "HEAD", f"refs/heads/{branch}",
+                     error=f"Could not select branch {branch} in {checkout}.")
+
+
 def _acquire_checkout(destination, source, branch, *, workspace):
     branch = branch_name(branch)
+    source = github_clone_url(source) if source is not None else None
     state = destination_state(destination, source)
     if state == "checkout":
-        _checkout_branch(destination, branch, existing=True, announce=destination)
+        if source is None:
+            _select_local_branch(destination, branch)
+        else:
+            _checkout_branch(destination, branch, existing=True, announce=destination)
         if workspace and git_commit(destination) is None:
             clean_checkout(destination)
             _commit_empty_workspace(destination)
         return destination
     empty = destination.lstat() if state == "empty" else None
-    print(f"Cloning the GitHub repository into {destination}.")
+    if source is None:
+        print(f"Initializing a local Git repository at {destination}.")
+    else:
+        print(f"Cloning the GitHub repository into {destination}.")
     with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".hermes-clone-") as temporary:
         checkout = Path(temporary) / "repository"
-        _clone(source, checkout)
-        validate_download_checkout(checkout, source)
-        _checkout_branch(checkout, branch, announce=destination)
+        if source is None:
+            subprocess.run(["git", "init", "--quiet", "--template=", f"--initial-branch={branch}", str(checkout)], check=True)
+        else:
+            _clone(source, checkout)
+            validate_download_checkout(checkout, source)
+            _checkout_branch(checkout, branch, announce=destination)
         if workspace:
             if git_commit(checkout) is None:
                 _commit_empty_workspace(checkout)
@@ -259,12 +288,12 @@ def _acquire_checkout(destination, source, branch, *, workspace):
     return destination
 
 
-def clone_workspace(parent, url, branch="main"):
-    return _acquire_checkout(workspace_destination(parent), github_clone_url(url), branch, workspace=True)
+def acquire_workspace(parent, source, branch="main"):
+    return _acquire_checkout(workspace_destination(parent), source, branch, workspace=True)
 
 
-def clone_workprompts(destination, source, branch="main"):
-    return _acquire_checkout(Path(destination), github_clone_url(source), branch, workspace=False)
+def acquire_workprompts(destination, source, branch="main"):
+    return _acquire_checkout(Path(destination), source, branch, workspace=False)
 
 
 def _verify_workprompts_lineage(stage, checkout, branch, before, base):
@@ -310,7 +339,7 @@ def _workflow_publish_error(branch, result):
 
 
 def publish_workprompts(checkout, branch="main", *, sandbox_policy):
-    """Seed and verify the selected remote branch without publishing local user work."""
+    """Commit missing defaults locally or seed and verify the selected GitHub branch."""
     from workprompts import initialize, missing_defaults
 
     if not isinstance(sandbox_policy, dict):
@@ -321,6 +350,8 @@ def publish_workprompts(checkout, branch="main", *, sandbox_policy):
     verify_independent_workspace(checkout)
     if current_branch(checkout) != branch:
         raise ValueError(f"Check out {branch} in {checkout} before publishing project workflow defaults.")
+    if not _has_origin(checkout):
+        return initialize(checkout, sandbox_policy=sandbox_policy)
     source = _git_checked(checkout, "config", "--local", "--get", "remote.origin.url",
                           error=f"Configure the GitHub origin for {checkout} before publishing workflow defaults.")
     github_repo(source)
@@ -363,40 +394,3 @@ def _commit_empty_workspace(checkout):
     _git_checked(checkout, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
                  "-c", "user.name=Hermes", "-c", "user.email=hermes@localhost", "commit", "--allow-empty",
                  "-m", "Initialize repository", error=f"Could not create an initial local commit in {checkout}.")
-
-
-def seed_workspace(checkout, branch="main"):
-    subprocess.run(["git", "init", "--template=", f"--initial-branch={branch}", str(checkout)], check=True)
-    _commit_empty_workspace(checkout)
-
-
-def create_workspace(parent, repo, visibility, branch="main"):
-    if visibility not in ("private", "public"):
-        raise ValueError("Enter private or public.")
-    github_repo(repo)
-    destination = workspace_destination(parent)
-    branch = branch_name(branch)
-    if destination.exists() and any(destination.iterdir()):
-        raise ValueError(f"The workspace destination {destination} is occupied.")
-    empty = destination.lstat() if destination.exists() else None
-    if not shutil.which("gh"):
-        raise ValueError("Install and sign in to the GitHub CLI (gh) before creating a workspace repository.")
-    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".workspace-") as temporary:
-        checkout = Path(temporary) / "repository"
-        seed_workspace(checkout, branch)
-        deployment_home(destination, external=True)
-        publish_download(checkout, destination, empty)
-
-    env = dict(os.environ, GH_HOST="github.com", GH_PROMPT_DISABLED="1")
-    result = subprocess.run(
-        ["gh", "repo", "create", repo, f"--{visibility}", "--source", str(destination), "--remote", "origin", "--push"],
-        cwd=destination, env=env,
-    )
-    if result.returncode:
-        push = shlex.join(["git", "-C", str(destination), "push", "-u", "origin", branch])
-        raise RuntimeError(
-            f"GitHub repository creation or initial push failed. The initial commit is at {destination}. "
-            f"Check whether {repo} was created, set its origin if needed, and run {push} before retrying setup."
-        )
-    validate_download_checkout(destination, repo)
-    return destination

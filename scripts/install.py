@@ -37,8 +37,8 @@ from template_guard import protect_if_deployed
 from workprompts import prompt_commit, register as register_workprompts
 from workprompts import registered_repository
 from workspace_setup import (
-    DEPLOYMENT_NAMES, ORIGIN_REFS, TEMPLATE_NAME, WORKPROMPTS_NAME, branch_name, clone_workspace, clone_workprompts,
-    create_workspace, destination_key, github_clone_url, github_repository_name, publish_workprompts,
+    DEPLOYMENT_NAMES, ORIGIN_REFS, TEMPLATE_NAME, WORKPROMPTS_NAME, acquire_workspace, acquire_workprompts,
+    branch_name, destination_key, github_clone_url, publish_workprompts,
     workprompts_destination,
 )
 
@@ -588,7 +588,7 @@ def select_project(args, *, interactive):
             f"{parent} will contain the Hermes runtime and the two project checkouts.\n"
             f"  {WORKSPACE_NAME}/ supplies code and AGENTS.md to Kanban worktrees.\n"
             f"  {WORKPROMPTS_NAME}/ supplies role prompts and project policy.\n"
-            "Setup commits and pushes missing role prompts and sandbox settings to the selected workflow branch.",
+            "Setup commits missing role prompts and sandbox settings and pushes them when you select a GitHub workflow repository.",
             flush=True,
         )
 
@@ -598,34 +598,21 @@ def select_project(args, *, interactive):
             return ask(label, default, validate) if interactive else validate(default)
         return validate(value)
 
-    def workspace_repository(value):
-        return "create" if value.casefold() == "create" else github_clone_url(value)
+    def repository(value):
+        return github_clone_url(value) if value else None
 
-    workspace_repo = setting("workspace_repo", "Project workspace GitHub repository (source code, owner/repo or create)",
-                             workspace_repository if interactive and args.workspace_repo is None else github_clone_url)
+    workspace_repo = setting("workspace_repo", "Project workspace repository "
+                             "(source code, GitHub owner/repo or URL, press Enter for a new local Git repository)", repository)
     workspace_branch = setting("workspace_branch", "Project workspace branch", branch_name, "main")
-    workflow_repo = setting("workflow_repo", "Project workflow prompts GitHub repository (role prompts and policy, owner/repo)",
-                            github_clone_url)
+    workflow_repo = setting("workflow_repo", "Project workflow prompts repository "
+                            "(role prompts and policy, GitHub owner/repo or URL, press Enter for a new local Git repository)", repository)
     workflow_branch = setting("workflow_branch", "Project workflow prompts branch", branch_name, "main")
+    if args.project_ref and workspace_repo is None:
+        raise ValueError("--project-ref requires a GitHub project workspace repository.")
     destination = parent / WORKSPACE_NAME
     prompts = workprompts_destination(destination, TEMPLATE, parent / WORKPROMPTS_NAME)
-    if workspace_repo == "create":
-        workspace_url = ask("New project workspace GitHub repository (owner/repo)", "", github_repository_name)
-
-        def visibility_choice(value):
-            if value.lower() not in ("private", "public"):
-                raise ValueError("Enter private or public.")
-            return value.lower()
-
-        visibility = ask("GitHub repository visibility (private/public)", "private", visibility_choice)
-        confirmation = ask(f"Create {visibility} GitHub repository {workspace_url} and push {workspace_branch} (yes/no)",
-                           "no")
-        if confirmation.casefold() != "yes":
-            raise EOFError
-        workspace = create_workspace(parent, workspace_url, visibility, branch=workspace_branch)
-    else:
-        workspace = clone_workspace(parent, workspace_repo, workspace_branch)
-    clone_workprompts(prompts, workflow_repo, workflow_branch)
+    workspace = acquire_workspace(parent, workspace_repo, workspace_branch)
+    acquire_workprompts(prompts, workflow_repo, workflow_branch)
     return workspace, prompts, workflow_branch
 
 
@@ -665,9 +652,9 @@ def main(argv=None):
     parser.add_argument("workspace", type=Path, nargs="?", help="project Git checkout")
     parser.add_argument("--project-ref", help="trusted refs/remotes/origin/<branch> for manifest-based init or migration")
     parser.add_argument("--clone-components", action="store_true", help="clone missing component repositories during migration")
-    parser.add_argument("--workspace-repo", help="GitHub repository containing the project source code")
+    parser.add_argument("--workspace-repo", help="GitHub repository containing the project source code, or an empty value for local Git")
     parser.add_argument("--workspace-branch", help="branch of the project workspace repository (default: main)")
-    parser.add_argument("--workflow-repo", help="GitHub repository containing role prompts and project policy")
+    parser.add_argument("--workflow-repo", help="GitHub repository containing role prompts and project policy, or an empty value for local Git")
     parser.add_argument("--workflow-branch", help="branch of the project workflow repository (default: main)")
     parser.add_argument("--non-interactive", action="store_true", help="use defaults for new settings")
     argv = sys.argv[1:] if argv is None else argv
@@ -700,7 +687,7 @@ def main(argv=None):
         workflow_branch = None
         if args.mode in (None, "init") and not registered:
             if args.workspace is not None:
-                raise ValueError("Fresh setup takes GitHub repositories and branches. Omit the workspace path.")
+                raise ValueError("Fresh setup takes repository choices and branches. Omit the workspace path.")
             if not interactive:
                 missing = ["--" + flag.replace("_", "-") for flag in ("workspace_repo", "workflow_repo")
                            if getattr(args, flag) is None]

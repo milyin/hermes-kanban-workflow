@@ -2,17 +2,17 @@
 
 ## Use an ordinary repository
 
-Choose the GitHub repository and branch that contain the project code. Fresh installations place its checkout in `.hermes-kanban-project-workspace/` under the installation root. The installer sets the board’s default working directory and the native project’s primary folder to the installed checkout. Hermes creates one linked worktree of the repository per worktree card, at `<repository>/.worktrees/<card-id>/`. The card checkout uses the source revision at the time Hermes creates it. A first commit is necessary for Git to create a worktree.
+Choose the GitHub repository and branch that contain the project code, or start with a local Git repository. Fresh installations place its checkout in `.hermes-kanban-project-workspace/` under the installation root. The installer sets the board’s default working directory and the native project’s primary folder to the installed checkout. Hermes creates one linked worktree of the repository per worktree card, at `<repository>/.worktrees/<card-id>/`. The card checkout uses the source revision at the time Hermes creates it. A first commit is necessary for Git to create a worktree.
 
 Use the conventional `AGENTS.md` for repository guidance if you have it. The installer requires no harness-specific files and adds no policy or ignore rules to an existing checkout. A component list is optional. GitHub PR delivery requires a GitHub remote and the relevant authentication. An ordinary checkout alone grants no automated merge authority.
 
 ## Adapt the roles for this project
 
-The installer checks out the selected GitHub branch of the **project workflow prompts** repository at `.hermes-kanban-project-workflow/` in the installation directory. The shared template lives beside it at `.hermes-kanban-workflow/`. The board’s source repository is `.hermes-kanban-project-workspace/`.
+The installer places the **project workflow prompts** repository at `.hermes-kanban-project-workflow/` in the installation directory. The shared template lives beside it at `.hermes-kanban-workflow/`. The board’s source repository is `.hermes-kanban-project-workspace/`.
 
-Setup checks for each shipped profile's `prompt.md` and for `codex-sandbox.yaml`. It adds any missing files, commits them together and pushes the commit to the selected workflow branch. Existing files are preserved. For example, put the project's review criteria in `reviewer/prompt.md` and the Architect's project priorities in `architect/prompt.md`. Keep repository build instructions that apply to everyone in the source checkout's usual `AGENTS.md`.
+Setup checks for each shipped profile's `prompt.md` and for `codex-sandbox.yaml`. It commits any missing files together and pushes the commit if you chose a GitHub workflow repository. Existing files are preserved. For example, put the project's review criteria in `reviewer/prompt.md` and the Architect's project priorities in `architect/prompt.md`. Keep repository build instructions that apply to everyone in the source checkout's usual `AGENTS.md`.
 
-Edit and commit the project prompts to change the profiles' instructions. From the installation directory, inspect their history with `git -C .hermes-kanban-project-workflow log -p -- reviewer/prompt.md`. Use `./update.sh --create-pr` to share local project workflow commits through a pull request.
+Edit and commit the project prompts to change the profiles' instructions. From the installation directory, inspect their history with `git -C .hermes-kanban-project-workflow log -p -- reviewer/prompt.md`. With a tracked GitHub branch, use `./update.sh --create-pr` to share local project workflow commits through a pull request.
 
 Each role starts a fresh conversation for each scheduled pass or card run. It loads its committed `<profile>/prompt.md`, named facts from `<profile>/memory/<fact>.md`, and active escalation summaries from `<profile>/escalate/<fact>.md`. The matching `<fact>.log` records distinct occurrences. The tool creates these files when first needed.
 
@@ -123,7 +123,7 @@ Push the manifest, ignore patterns, and documents to the governing branch and fe
 
 ## Initialize and check
 
-Run the [guided installer](../INSTALLATION.md) to choose each GitHub repository and branch. Both branch prompts default to `main`. To supply the same choices from a template checkout, run the following command with your repository names and branches.
+Run the [guided installer](../INSTALLATION.md) and enter a GitHub repository or press Enter to start with local Git for each checkout. Both branch prompts default to `main`. For unattended setup from a template checkout, pass a GitHub repository name or an empty string for each repository flag.
 
 ```sh
 ./install.sh init --non-interactive \
@@ -163,7 +163,7 @@ From the installation root, run:
 
 The updater captures local changes to managed workflow code, profile instructions, skill packages and role plugins on a `hermes-local/<installation-name>` branch in `.hermes-kanban-workflow/`. It fetches the original upstream branch, merges it into the installation branch and installs the resulting commit. The installation branch stays checked out so you can review and push its commits.
 
-The updater also fetches the branch tracked by `.hermes-kanban-project-workflow/` and merges it into that checkout before refreshing Hermes. Local commits, including prompts, memory and project settings, stay on the same local branch. Commit or stash any uncommitted project workflow edits before updating.
+If `.hermes-kanban-project-workflow/` has a remote, the updater fetches its tracked branch and merges it into that checkout before refreshing Hermes. A workflow repository that uses local Git alone needs no fetch. Local commits, including prompts, memory and project settings, stay on the same local branch. Commit or stash any uncommitted project workflow edits before updating.
 
 After a successful refresh, restart a running gateway with `hermes gateway restart` from the project shell once active runs finish.
 

@@ -142,6 +142,9 @@ def update_project_workflow(home, template_branch):
         return None
     kind = "project workflow"
     with edit_lock(repository):
+        if not git(repository, "remote").stdout.strip():
+            print(f"Project workflow uses local Git at {repository}.", flush=True)
+            return None
         require_clean(repository, kind=kind)
         head, branch = revision(repository), current_branch(repository)
         if not head or not branch:

@@ -49,12 +49,12 @@ class RuntimeParentTest(unittest.TestCase):
         self.assertFalse((workspace / ".hermes-local").exists())
         self.assertFalse((self.home / project.WORKSPACE_NAME).exists())
 
-    def test_clone_and_create_refuse_before_running_git_or_github(self):
+    def test_checkout_acquisition_refuses_before_running_git(self):
         with patch.object(workspace_setup.subprocess, "run") as run:
             with self.assertRaisesRegex(ValueError, "directly in your home directory"):
-                workspace_setup.clone_workspace(self.home, "https://github.com/example/workspace", None)
+                workspace_setup.acquire_workspace(self.home, "https://github.com/example/workspace", None)
             with self.assertRaisesRegex(ValueError, "directly in your home directory"):
-                workspace_setup.create_workspace(self.home, "example/workspace", "private")
+                workspace_setup.acquire_workspace(self.home, None)
         run.assert_not_called()
         self.assertEqual([], list(self.home.iterdir()))
 
