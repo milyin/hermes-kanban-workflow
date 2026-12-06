@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -60,7 +61,12 @@ class TemplateUpdateTest(unittest.TestCase):
         self.source.mkdir()
         self.root = self.area / "template checkout"
         self.root.mkdir()
-        self.template = self.root / ".hermes-kanban-workflow"
+        self.template = self.root / ".hermes-local/kanban-workflow/source"
+        self.template.parent.mkdir(parents=True)
+        self.addCleanup(self.make_writable)
+        self.fixture_modules = self.area / "fixture modules"
+        self.fixture_modules.mkdir()
+        (self.fixture_modules / "runtime_sources.py").write_text(CAPTURE_FIXTURE)
         self.receipt = self.area / "installer-receipt"
         self.git(self.source, "init", "-b", "release")
         (self.source / "scripts").mkdir()
@@ -79,6 +85,10 @@ class TemplateUpdateTest(unittest.TestCase):
         self.commit("First release")
         self.git(self.area, "clone", "--", str(self.source), str(self.template))
         self.old = self.git(self.template, "rev-parse", "HEAD")
+
+    def make_writable(self):
+        for directory, _, _ in os.walk(self.template):
+            Path(directory).chmod(0o700)
 
     def git(self, directory, *args):
         return subprocess.check_output(
@@ -99,7 +109,7 @@ class TemplateUpdateTest(unittest.TestCase):
             f"printf '%s\\n' '{version}' \"$@\" > \"$UPDATE_TEST_RECEIPT\"\n"
             "printf '%s\\n' \"${HERMES_TEMPLATE_UPDATE_COMMIT:-}\" > \"$UPDATE_TEST_RECEIPT.commit\"\n"
             "if [[ ${UPDATE_TEST_PARTIAL_COPY:-} ]]; then \n"
-            "    printf 'partially refreshed runtime\\n' > \"$(dirname -- \"$0\")/../.hermes-local/managed-source\"\n"
+            "    printf 'partially refreshed runtime\\n' > \".hermes-local/managed-source\"\n"
             "fi\n"
             "exit ${UPDATE_TEST_INSTALL_STATUS:-0}\n"
         )
@@ -110,302 +120,98 @@ class TemplateUpdateTest(unittest.TestCase):
 
     def runtime(self, root):
         path = root / ".hermes-local"
-        path.mkdir()
+        path.mkdir(exist_ok=True)
         (path / "memory").write_bytes(b"preserve local memory")
         return path
 
-    def project_workflow(self, runtime):
-        source = self.area / "project upstream"
-        source.mkdir()
-        self.git(source, "init", "-b", "project-config")
-        (source / "developer").mkdir()
-        (source / "developer/prompt.md").write_text("Starting project prompt\n")
-        self.git(source, "add", "developer/prompt.md")
-        self.git(source, "commit", "-m", "Set up project prompts")
-        checkout = self.area / ".hermes-kanban-project-workflow"
-        self.git(self.area, "clone", "-o", "project-origin", "--", str(source), str(checkout))
-        markers = runtime / "kanban-workflow"
-        markers.mkdir(exist_ok=True)
-        (markers / "workprompts-root").write_text(str(checkout) + "\n")
-        return source, checkout
-
-    def commit_workflow_file(self, checkout, name, content):
-        path = checkout / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content)
-        self.git(checkout, "add", "--", name)
-        self.git(checkout, "commit", "-m", f"Update {name}")
-        return self.git(checkout, "rev-parse", "HEAD")
-
-    def run_update(self, *args, install_status=None, partial_copy=False, extra_env=None):
+    def run_update(self, *, downstream=True, publish=False, install_status=None, partial_copy=False):
         env = dict(os.environ, UPDATE_TEST_RECEIPT=str(self.receipt))
-        if extra_env:
-            env.update(extra_env)
         if install_status is not None:
             env["UPDATE_TEST_INSTALL_STATUS"] = str(install_status)
         if partial_copy:
             env["UPDATE_TEST_PARTIAL_COPY"] = "1"
         return subprocess.run(
-            [str(self.template / "update.sh"), *map(str, args)], cwd=self.area,
-            env=env, capture_output=True, text=True,
+            [sys.executable, "-B", "-c",
+             "import sys; sys.path[:0] = sys.argv[1:3]; from template_update import update; "
+             "describe = (lambda *args: ('Describe change', 'Observed runtime edit')) if sys.argv[6] == '1' else None; "
+             "raise SystemExit(update(*sys.argv[3:5], downstream=sys.argv[5] == '1', describe=describe))",
+             str(self.fixture_modules), str(ROOT / "scripts"), str(self.template), str(self.root),
+             str(int(downstream)), str(int(publish))],
+            cwd=self.area, env=env, capture_output=True, text=True,
         )
+
+    def test_upstream_only_defers_installation_until_downstream_is_enabled(self):
+        runtime = self.runtime(self.root)
+        (runtime / "managed-source").write_text("local revision\n")
+        upstream = self.next_release()
+        with patch.dict(os.environ, self.fake_github()):
+            upstream_only = self.run_update(downstream=False, publish=True)
+            self.assertEqual(0, upstream_only.returncode, upstream_only.stderr)
+            self.assertIn("Workflow pull request:", upstream_only.stdout)
+            self.assertEqual("local revision\n", (runtime / "managed-source").read_text())
+            self.assertEqual(self.old, self.git(self.template, "rev-parse", "refs/hermes/runtime-installed"))
+            self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD^2"))
+            self.assertFalse(self.receipt.exists())
+            again = self.run_update(downstream=False, publish=True)
+            self.assertEqual(0, again.returncode, again.stderr)
+        self.assertEqual(["create"], self.requests.read_text().splitlines())
+        applied = self.run_update()
+        self.assertEqual(0, applied.returncode, applied.stderr)
+        self.assertEqual("updated installer", self.receipt.read_text().splitlines()[0])
+        self.assertEqual(self.git(self.template, "rev-parse", "HEAD"),
+                         self.git(self.template, "rev-parse", "refs/hermes/runtime-installed"))
 
     def fake_github(self):
         commands = self.area / "fake github bin"
         commands.mkdir()
-        state = self.area / "github-requests.jsonl"
         git = commands / "git"
         git.write_text(
             "#!/usr/bin/env bash\n"
             'if [[ "${4-}" == remote && "${5-}" == get-url ]]; then\n'
-            '    if [[ "${3##*/}" == .hermes-kanban-project-workflow ]]; then\n'
-            "        printf '%s\\n' 'https://github.com/example/project.git'\n"
-            "    else\n"
-            "        printf '%s\\n' 'https://github.com/example/workflow.git'\n"
-            "    fi\n"
-            "    exit 0\n"
-            "fi\n"
+            "    printf '%s\\n' 'https://github.com/milyin/hermes-kanban-workflow.git'\n"
+            "    exit 0\nfi\n"
             f'exec {shlex.quote(shutil.which("git"))} "$@"\n'
         )
+        self.requests = self.area / "requests"
         gh = commands / "gh"
         gh.write_text("""#!/usr/bin/env python3
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 log = Path(os.environ["UPDATE_TEST_GITHUB_REQUESTS"])
-args = sys.argv[1:]
-previous = log.read_text().splitlines() if log.exists() else []
-with log.open("a") as out:
-    print(json.dumps(args), file=out)
-repo, head, base = args[-5], args[-3], args[-1]
-number = 43 if repo == "github.com/example/project" else 42
-url = f"https://{repo}/pull/{number}"
-if args[:2] == ["pr", "list"]:
-    created = any(call[:2] == ["pr", "create"] and call[-6:] == args[-6:]
-                  for call in map(json.loads, previous))
-    print(json.dumps([{"url": url, "baseRefName": base, "headRefName": head,
-                       "isCrossRepository": False}] if created else []))
-elif args[:2] == ["pr", "create"]:
-    if not sys.stdin.read().strip():
-        sys.exit("Missing pull request body")
-    print(url)
+body = log.with_name("body")
+args = sys.argv[2:]
+url = "https://github.com/milyin/hermes-kanban-workflow/pull/42"
+if args[0] == "list":
+    if not body.exists():
+        print("[]")
+    else:
+        print(json.dumps([{"url": url, "headRefName": args[args.index("--head") + 1],
+                           "baseRefName": args[args.index("--base") + 1], "isCrossRepository": False,
+                           "headRefOid": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+                           "body": body.read_text()}]))
 else:
-    sys.exit("Unexpected GitHub command")
+    with log.open("a") as out:
+        print(args[0], file=out)
+    body.write_text(sys.stdin.read())
+    print(url)
 """)
         git.chmod(0o700)
         gh.chmod(0o700)
-        return state, {"PATH": f"{commands}{os.pathsep}{os.environ['PATH']}",
-                       "UPDATE_TEST_GITHUB_REQUESTS": str(state)}
+        return {"PATH": f"{commands}{os.pathsep}{os.environ['PATH']}",
+                "UPDATE_TEST_GITHUB_REQUESTS": str(self.requests)}
 
-    def test_create_pr_publishes_and_reuses_the_installation_branch(self):
-        runtime = self.runtime(self.root)
-        (runtime / "managed-source").write_text("first local edit\n")
-        log, env = self.fake_github()
-        branch = "hermes-local/template-checkout"
-        url = "https://github.com/example/workflow/pull/42"
-
-        created = self.run_update("--create-pr", extra_env=env)
-        self.assertEqual(0, created.returncode, created.stderr)
-        self.assertIn(f"Workflow pull request: {url}", created.stdout)
-        self.assertLess(created.stdout.index("Installed template revision"), created.stdout.index(url))
-        self.assertEqual(self.git(self.template, "rev-parse", "HEAD"), self.git(self.source, "rev-parse", branch))
-
-        (runtime / "managed-source").write_text("second local edit\n")
-        reused = self.run_update("--create-pr", extra_env=env)
-        self.assertEqual(0, reused.returncode, reused.stderr)
-        self.assertIn(f"Workflow pull request: {url}", reused.stdout)
-        self.assertEqual("second local edit", self.git(self.source, "show", f"{branch}:managed-source"))
-
-        args = [json.loads(line) for line in log.read_text().splitlines()]
-        self.assertEqual([["pr", "list"], ["pr", "create"], ["pr", "list"]], [call[:2] for call in args])
-        for command in args:
-            self.assertEqual(["--repo", "github.com/example/workflow", "--head", branch, "--base", "release"], command[-6:])
-
-    def test_create_pr_skips_an_empty_diff(self):
-        source, checkout = self.project_workflow(self.runtime(self.root))
-        upstream = self.commit_workflow_file(source, "developer/prompt.md", "Upstream-only prompt edit\n")
-        log, env = self.fake_github()
-        result = self.run_update("--create-pr", extra_env=env)
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn("No local workflow changes to publish.", result.stdout)
-        self.assertIn("No local project workflow changes to publish.", result.stdout)
-        self.assertEqual(upstream, self.git(checkout, "rev-parse", "HEAD"))
-        self.assertFalse(log.exists())
-        self.assertEqual("", self.git(self.source, "for-each-ref", "refs/heads/hermes-local"))
-        self.assertEqual("", self.git(source, "for-each-ref", "refs/heads/hermes-project"))
-
-    def test_update_refreshes_template_when_project_workflow_uses_local_git(self):
-        _, checkout = self.project_workflow(self.runtime(self.root))
-        self.git(checkout, "remote", "remove", "project-origin")
-        local = self.commit_workflow_file(checkout, "reviewer/memory/regression.md", "Remember the local regression\n")
-        upstream = self.next_release()
-        log, env = self.fake_github()
-
-        updated = self.run_update("--create-pr", extra_env=env)
-
-        self.assertEqual(0, updated.returncode, updated.stderr)
-        self.assertIn("Project workflow uses local Git", updated.stdout)
-        self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD"))
-        self.assertEqual(local, self.git(checkout, "rev-parse", "HEAD"))
-        self.assertFalse(log.exists())
-
-    def test_project_workflow_update_preserves_local_commits_and_fetches_the_tracked_branch(self):
-        source, checkout = self.project_workflow(self.runtime(self.root))
-        local = self.commit_workflow_file(checkout, "reviewer/memory/regression.md", "Remember the local regression\n")
-        upstream = self.commit_workflow_file(source, "developer/prompt.md", "New upstream project prompt\n")
-
-        updated = self.run_update()
-
-        self.assertEqual(0, updated.returncode, updated.stderr)
-        self.assertIn("Fetching the project workflow from project-origin/project-config.", updated.stdout)
-        self.assertEqual("project-config", self.git(checkout, "branch", "--show-current"))
-        self.assertEqual([local, upstream], self.git(checkout, "show", "-s", "--format=%P", "HEAD").split())
-        self.assertEqual("New upstream project prompt", self.git(checkout, "show", "HEAD:developer/prompt.md"))
-        self.assertEqual("Remember the local regression", self.git(checkout, "show", "HEAD:reviewer/memory/regression.md"))
-        self.assertEqual(upstream, self.git(source, "rev-parse", "project-config"))
-
-    def test_create_pr_publishes_project_edits_and_reuses_the_head_without_switching_branches(self):
-        runtime = self.runtime(self.root)
-        source, checkout = self.project_workflow(runtime)
-        base = self.git(source, "rev-parse", "HEAD")
-        local = self.commit_workflow_file(checkout, "reviewer/memory/regression.md", "Remember the local regression\n")
-        log, env = self.fake_github()
-        branch = "hermes-project/template-checkout"
-        url = "https://github.com/example/project/pull/43"
-
-        created = self.run_update("--create-pr", extra_env=env)
-        self.assertEqual(0, created.returncode, created.stderr)
-        self.assertIn("No local workflow changes to publish.", created.stdout)
-        self.assertIn(f"Project workflow pull request: {url}", created.stdout)
-        self.assertEqual(local, self.git(source, "rev-parse", branch))
-        self.assertEqual(base, self.git(source, "rev-parse", "project-config"))
-        self.assertEqual("project-config", self.git(checkout, "branch", "--show-current"))
-        self.assertEqual("project-origin/project-config", self.git(checkout, "rev-parse", "--abbrev-ref", "@{upstream}"))
-
-        newer = self.commit_workflow_file(checkout, "reviewer/memory/regression.md", "New verification procedure\n")
-        (runtime / "managed-source").write_text("local template edit\n")
-        repeated = self.run_update("--create-pr", extra_env=env)
-        self.assertEqual(0, repeated.returncode, repeated.stderr)
-        self.assertIn(f"Project workflow pull request: {url}", repeated.stdout)
-        self.assertIn("Workflow pull request: https://github.com/example/workflow/pull/42", repeated.stdout)
-        self.assertEqual(newer, self.git(source, "rev-parse", branch))
-        requests = [json.loads(line) for line in log.read_text().splitlines()]
-        project = [args for args in requests if "github.com/example/project" in args]
-        self.assertEqual(["list", "create", "list"], [args[1] for args in project])
-        for args in project:
-            self.assertEqual(["--repo", "github.com/example/project", "--head", branch, "--base", "project-config"], args[-6:])
-
-    def test_project_workflow_conflict_stops_the_refresh_and_preserves_local_commits(self):
-        source, checkout = self.project_workflow(self.runtime(self.root))
-        local = self.commit_workflow_file(checkout, "developer/prompt.md", "Local prompt decision\n")
-        upstream = self.commit_workflow_file(source, "developer/prompt.md", "Upstream prompt decision\n")
-        log, env = self.fake_github()
-
-        failed = self.run_update("--create-pr", extra_env=env)
-
-        self.assertNotEqual(0, failed.returncode)
-        self.assertIn(f"A project workflow merge is unresolved at {checkout}", failed.stderr)
-        self.assertEqual(local, self.git(checkout, "rev-parse", "HEAD"))
-        self.assertEqual(upstream, self.git(checkout, "rev-parse", "MERGE_HEAD"))
-        self.assertFalse(self.receipt.exists())
-        self.assertFalse(log.exists())
-
-        resolved = self.commit_workflow_file(checkout, "developer/prompt.md", "Resolved prompt decision\n")
-        refreshed = self.run_update()
-        self.assertEqual(0, refreshed.returncode, refreshed.stderr)
-        self.assertEqual(resolved, self.git(checkout, "rev-parse", "HEAD"))
-        self.assertTrue(self.receipt.exists())
-
-    def test_create_pr_skips_publication_after_failed_refresh(self):
-        runtime = self.runtime(self.root)
-        (runtime / "managed-source").write_text("local edit\n")
-        log, env = self.fake_github()
-        result = self.run_update("--create-pr", install_status=23, extra_env=env)
-        self.assertEqual(23, result.returncode, result.stderr)
-        self.assertFalse(log.exists())
-        self.assertEqual("", self.git(self.source, "for-each-ref", "refs/heads/hermes-local"))
-
-    def test_help_requires_no_deployment_and_does_not_fetch(self):
-        self.next_release()
-        result = self.run_update("--help")
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn("Usage: update.sh", result.stdout)
-        self.assertEqual(self.old, self.git(self.template, "rev-parse", "refs/remotes/origin/release"))
-        self.assertFalse(self.receipt.exists())
-
-    def test_invalid_arguments_are_rejected_without_fetching(self):
-        self.next_release()
-        cases = [
-            (("--project-policy",), "Unknown option: --project-policy"),
-            (("--help", "--project-policy"), "Unknown option: --project-policy"),
-            (("--create-pr", "yes"), "Unknown option: yes"),
-            (("--deployment-root",), "--deployment-root requires a directory"),
-            (("--deployment-root", "--create-pr"), "--deployment-root requires a directory"),
-            (("--deployment-root", ".", "--deployment-root", ".."), "Duplicate option: --deployment-root"),
-        ]
-        for args, message in cases:
-            with self.subTest(args=args):
-                result = self.run_update(*args)
-                self.assertNotEqual(0, result.returncode)
-                self.assertIn(message, result.stderr)
-                self.assertIn("./update.sh --help", result.stderr)
-                self.assertNotIn("Usage:", result.stdout)
-                self.assertEqual(self.old, self.git(self.template, "rev-parse", "refs/remotes/origin/release"))
-                self.assertFalse(self.receipt.exists())
-
-    def test_standalone_update_follows_current_tracking_branch_and_runs_new_installer(self):
-        runtime = self.runtime(self.root)
-        self.git(self.template, "switch", "-c", "my-template", "--track", "origin/release")
-        head = self.next_release()
-        result = self.run_update()
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual("hermes-local/template-checkout", self.git(self.template, "branch", "--show-current"))
-        self.assertEqual(head, self.git(self.template, "rev-parse", "HEAD"))
-        self.assertEqual(self.old, self.git(self.template, "rev-parse", "release"))
-        self.assertEqual(["updated installer", "update"], self.receipt.read_text().splitlines())
-        self.assertEqual(b"preserve local memory", (runtime / "memory").read_bytes())
-
-    def test_explicit_installation_root_runs_the_same_updater(self):
-        runtime = self.runtime(self.root)
-        self.next_release()
-        result = self.run_update("--deployment-root", self.root)
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["updated installer", "update"], self.receipt.read_text().splitlines())
-        self.assertEqual(b"preserve local memory", (runtime / "memory").read_bytes())
-
-    def test_deployed_sources_stay_read_only_across_operator_updates(self):
-        workspace = self.area / "workspace"
-        workspace.mkdir()
-        runtime = self.runtime(self.root)
-        # TemporaryDirectory must be able to remove the locked checkout.
-        def allow_cleanup():
-            for directory, _, _ in os.walk(self.template):
-                Path(directory).chmod(0o700)
-        self.addCleanup(allow_cleanup)
-        protect_if_deployed(self.template, workspace, runtime)
-        (self.source / "scripts/new-helper").write_text("new helper")
-        self.git(self.source, "add", "scripts/new-helper")
-        self.next_release()
-        result = self.run_update("--deployment-root", self.root)
-        self.assertEqual(0, result.returncode, result.stderr)
-        for path in [self.template, self.template / "scripts", self.template / "install.sh",
-                     self.template / "scripts/new-helper"]:
-            self.assertEqual(0, path.stat().st_mode & 0o222)
-        self.assertTrue(workspace.stat().st_mode & 0o200)
-
-    def test_unbound_root_does_not_fall_back_to_standalone(self):
-        self.runtime(self.root)
-        root = self.area / "unbound"
-        root.mkdir()
-        self.runtime(root)
-        self.next_release()
-        result = self.run_update("--deployment-root", root)
-        self.assertNotEqual(0, result.returncode)
-        self.assertIn("must contain the workflow checkout", result.stderr)
-        self.assertEqual(self.old, self.git(self.template, "rev-parse", "refs/remotes/origin/release"))
-        self.assertFalse(self.receipt.exists())
+    def test_update_help_and_removed_option(self):
+        for arguments, status, message in ((["--help"], 0, "Usage:"),
+                                           (["--create-pr"], 2, "Unexpected argument"),
+                                           (["--deployment-root"], 2, "requires a directory")):
+            result = subprocess.run([str(ROOT / "update.sh"), *arguments], cwd=self.area,
+                                    capture_output=True, text=True)
+            self.assertEqual(status, result.returncode)
+            self.assertIn(message, result.stdout + result.stderr)
 
     def test_refuses_a_dirty_template(self):
         self.runtime(self.root)
@@ -418,14 +224,6 @@ else:
         self.assertEqual("preserved", (self.template / "local-work").read_text())
         self.assertFalse(self.receipt.exists())
 
-    def test_refuses_dirty_template_before_running_its_project_helper(self):
-        helper = self.template / "scripts" / "project.py"
-        helper.write_text("raise RuntimeError('uncommitted helper executed')\n")
-        result = self.run_update()
-        self.assertNotEqual(0, result.returncode)
-        self.assertIn("has local changes", result.stderr)
-        self.assertNotIn("uncommitted helper executed", result.stderr)
-
     def test_merges_divergent_local_commits_and_preserves_original_upstream_after_push(self):
         self.runtime(self.root)
         (self.template / "local-addition").write_text("keep this local commit\n")
@@ -436,7 +234,7 @@ else:
         result = self.run_update()
         self.assertEqual(0, result.returncode, result.stderr)
         branch = self.git(self.template, "branch", "--show-current")
-        self.assertEqual("hermes-local/template-checkout", branch)
+        self.assertRegex(branch, r"^hermes-local/template-checkout-[a-f0-9]+$")
         self.assertEqual([local, upstream], self.git(self.template, "show", "-s", "--format=%P", "HEAD").split())
         self.assertEqual("keep this local commit\n", (self.template / "local-addition").read_text())
         self.git(self.template, "push", "-u", "origin", branch)
@@ -521,33 +319,6 @@ else:
         self.assertFalse(self.receipt.exists())
         self.assertEqual("extra local edit\n", (runtime / "managed-source").read_text())
 
-    def test_legacy_fast_forward_capture_uses_original_head_as_its_parent(self):
-        runtime = self.runtime(self.root)
-        (runtime / "managed-source").write_text("old-runtime operator edit\n")
-        self.git(self.source, "rm", "scripts/template_update.py")
-        previous = self.commit("Previous installer used the old updater")
-        self.git(self.template, "fetch", "origin")
-        self.git(self.template, "merge", "--ff-only", "origin/release")
-        shutil.copy2(ROOT / "scripts/template_update.py", self.source / "scripts/template_update.py")
-        (self.source / "managed-source").write_text("new upstream managed source\n")
-        upstream = self.next_release()
-        self.git(self.template, "fetch", "origin")
-        self.git(self.template, "merge", "--ff-only", "origin/release")
-        self.assertEqual(previous, self.git(self.template, "rev-parse", "ORIG_HEAD"))
-        result = subprocess.run(
-            [sys.executable, "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
-             "from template_update import update; raise SystemExit(update(*sys.argv[2:], legacy_entry=True))",
-             str(self.template / "scripts"), str(self.template), str(self.root)],
-            env={**os.environ, "UPDATE_TEST_RECEIPT": str(self.receipt)}, capture_output=True, text=True,
-        )
-        self.assertNotEqual(0, result.returncode)
-        self.assertIn("Resolve the conflicts", result.stderr)
-        self.assertEqual(previous, self.git(self.template, "rev-parse", "refs/hermes/runtime-source^"))
-        self.assertEqual(upstream, self.git(self.template, "rev-parse", "release"))
-        self.assertEqual(upstream, self.git(self.template, "rev-parse", "MERGE_HEAD"))
-        self.assertEqual("old-runtime operator edit", self.git(self.template, "show", "HEAD:managed-source"))
-        self.assertFalse(self.receipt.exists())
-
     def test_runtime_conflict_leaves_checkout_editable_and_resumes_after_abort_or_resolution(self):
         workspace = self.area / "workspace"
         workspace.mkdir()
@@ -562,7 +333,7 @@ else:
         protect_if_deployed(self.template, workspace, runtime)
         (self.source / "managed-source").write_text("changed upstream\n")
         self.commit("Change the same managed source upstream")
-        result = self.run_update("--deployment-root", self.root)
+        result = self.run_update()
         self.assertNotEqual(0, result.returncode)
         self.assertIn("Resolve the conflicts", result.stderr)
         self.assertFalse(self.receipt.exists())
@@ -572,14 +343,14 @@ else:
         captured = self.git(self.template, "rev-parse", "refs/hermes/runtime-source")
         self.assertEqual("", self.git(self.template, "for-each-ref", "refs/hermes/runtime-update-pending"))
         self.git(self.template, "merge", "--abort")
-        conflict = self.run_update("--deployment-root", self.root)
+        conflict = self.run_update()
         self.assertNotEqual(0, conflict.returncode)
         self.assertEqual(captured, self.git(self.template, "rev-parse", "refs/hermes/runtime-source"))
         (self.template / "managed-source").write_text("resolved source\n")
         self.git(self.template, "add", "managed-source")
         self.git(self.template, "commit", "-m", "Resolve the local adaptation")
         resolved = self.git(self.template, "rev-parse", "HEAD")
-        resumed = self.run_update("--deployment-root", self.root)
+        resumed = self.run_update()
         self.assertEqual(0, resumed.returncode, resumed.stderr)
         self.assertEqual(resolved, self.git(self.template, "rev-parse", "HEAD"))
         self.assertEqual(resolved, self.git(self.template, "rev-parse", "refs/hermes/runtime-source"))

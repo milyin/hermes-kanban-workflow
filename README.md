@@ -10,17 +10,17 @@ From an interactive terminal, run:
 curl -fsSL https://raw.githubusercontent.com/milyin/hermes-kanban-workflow/main/bootstrap.sh | bash
 ```
 
-Choose an installation directory, then enter a GitHub repository for the project workflow or press Enter to start with local Git. The branch defaults to `main`. Setup commits missing workflow defaults and pushes them if you chose a GitHub repository.
+Choose an installation directory, then enter a GitHub repository for the project workflow or press Enter to start with local Git. The starting branch defaults to `main`. Setup creates a dedicated branch for the installation and pushes it if the project workflow has a GitHub remote.
 
 ```text
 HERMES_KANBAN_PREBINDGEN/
 ├── env.sh                            opens this installation’s Hermes shell
-├── update.sh                         refreshes the shared workflow
+├── update.sh                         runs enabled maintenance now
 ├── session.sh                        opens a card’s Codex session
 ├── quota.sh                          shows the current Codex quota
-├── .hermes-kanban-workflow/           read-only base profiles, skills and card workflow
 ├── .hermes-kanban-project-workflow/   repository settings, prompts, and project memory
 └── .hermes-local/                     credentials, board, sessions, and runtime
+    ├── kanban-workflow/               shared workflow and its source checkout
     └── kanban/workspaces/<card-id>/   scratch directory on the default board
 ```
 
@@ -30,12 +30,14 @@ Interactive setup can guide you through registering a GitHub App, configuring an
 
 Project setup registers one Hermes cron job that runs the schedule proxy every five minutes. It loads the template and project `cron.yaml` files. By default, the Architect plans daily and creates cards four times a day, the Coordinator reconciles the board every ten minutes, and the four shipped profiles review memory daily. Additional Hermes profiles can join the schedule through the project configuration. Run `hermes gateway run` from the project shell to process the schedule.
 
-Run `./update.sh` from the installation directory. The updater commits local edits to managed workflow files on an installation branch in `.hermes-kanban-workflow/`, merges the upstream branch, and installs the result. If Git reports a conflict, resolve it before running the updater again. Use `./update.sh --create-pr` to push the installation branch and open a pull request for its changes. From the same directory, run `./session.sh CARD_ID` to open a live or saved Codex session. Pass `--board BOARD` to select a different board.
+During setup, enable either Field Service direction independently. **Upstream** captures local edits to managed workflow files and uses the `field_service` profile to explain them in a draft PR. **Downstream** merges upstream changes with local edits and refreshes the installed workflow. Both directions start disabled. The schedule proxy runs maintenance automatically, and `./update.sh` runs it on demand. [Field Service setup](doc/PROJECT.md#maintain-the-installed-workflow)
 
-Each automated role run starts a fresh conversation. In `.hermes-kanban-project-workflow/`, each profile can have a `prompt.md`, named facts under `memory/`, and active problems with occurrence logs under `escalate/`. The roles use `hermes_project_memory` to commit changes locally and review facts and escalations together each night. Push the project workflow repository when you want to share its commits. The same checkout holds `codex-sandbox.yaml` and `github-app.yaml`. New workers read the current sandbox settings.
+Run `./session.sh CARD_ID` from the installation directory to open a live or saved Codex session. Pass `--board BOARD` to select a different board.
+
+Each automated role run starts a fresh conversation. In `.hermes-kanban-project-workflow/`, each profile can have a `prompt.md`, named facts under `memory/`, and active problems with occurrence logs under `escalate/`. The roles use `hermes_project_memory` to commit and push changes to the installation branch. The schedule proxy also saves direct overrides and synchronizes that branch. The same checkout holds `codex-sandbox.yaml` and `github-app.yaml`. New workers read the current sandbox settings.
 
 The [project deployment guide](doc/PROJECT.md) covers repository settings, schedules, and upgrades. The [workflow specification](doc/WORKFLOW.md) describes card handoffs and release authority. The [installation guide](INSTALLATION.md) covers prerequisites, authentication and project setup.
 
 ## Optional direnv activation
 
-If you use direnv with its shell hook enabled, run `direnv allow` in the template checkout. Its `.envrc` loads the same project settings automatically when you enter that checkout. [Shell hook setup](https://direnv.net/docs/hook.html)
+If you use direnv with its shell hook enabled, copy `.hermes-local/kanban-workflow/source/.envrc` into the installation directory and run `direnv allow` there. [Shell hook setup](https://direnv.net/docs/hook.html)

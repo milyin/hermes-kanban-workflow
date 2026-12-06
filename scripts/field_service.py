@@ -21,8 +21,9 @@ def describe_changes(home, checkout, base, head):
     diff_args = ("--no-ext-diff", "--no-textconv", base, head, "--")
     stat = git(checkout, "diff", "--stat", *diff_args).stdout
     patch = git(checkout, "diff", "--unified=2", *diff_args).stdout
-    if re.search(r"^\+.*-----BEGIN [A-Z ]*PRIVATE KEY-----", patch, re.MULTILINE):
-        raise ValueError("The managed changes include private key material. Remove it before publishing.")
+    secret = r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_)[a-zA-Z0-9_]{20,}"
+    if re.search(rf"^\+.*(?:{secret})", patch, re.MULTILINE):
+        raise ValueError("The managed changes appear to include a credential. Remove it before publishing.")
     prompt = (
         "Prepare the upstream pull request for these installed workflow changes. "
         "Return a title on the first line and a Markdown description below it. "

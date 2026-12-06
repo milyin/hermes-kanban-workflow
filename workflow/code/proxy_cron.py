@@ -7,6 +7,8 @@ import json
 import math
 from pathlib import Path
 import re
+import subprocess
+import sys
 import tempfile
 import time
 from zoneinfo import ZoneInfo
@@ -19,7 +21,6 @@ from codex_runner import codex_env
 from codex_session import WorkflowError, app_server
 from profile_names import profile_name
 from deployment import environment
-from field_service import maintain
 from project_policy import read_yaml
 from roles import (WORKFLOW_TOOLSETS, command, fresh_role_chat, hermes_home, installation_root, load, lock,
                    private_role_directory, save, scheduled_run, workprompt_repository)
@@ -312,9 +313,9 @@ def main():
         project = workprompt_repository()
         if project is None:
             raise ValueError("Bind a project workflow checkout before running the proxy cron")
-        jobs = effective_jobs(Path(__file__).resolve().parent, project)
+        code = Path(__file__).resolve().parent
         if args.check:
-            for name, job in jobs.items():
+            for name, job in effective_jobs(code, project).items():
                 elements = ", ".join(f"{key}={item['profile']}" for key, item in job["elements"].items() if item["enabled"])
                 if job["enabled"]:
                     print(f"{name}: {job['schedule']} | {elements or 'no enabled elements'}")
@@ -330,11 +331,13 @@ def main():
                 return 0
             failure = False
             try:
-                failure = bool(maintain(root))
-                jobs = effective_jobs(Path(__file__).resolve().parent, project)
+                result = subprocess.run([sys.executable, "-B", str(code / "field_service.py"), "--root", str(root)],
+                                        cwd=root, env=env)
+                failure = result.returncode != 0
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                 print(f"Workflow maintenance failed: {error}", flush=True)
                 failure = True
+            jobs = effective_jobs(code, project)
             timezone_name = env.get("HERMES_TIMEZONE") or json.loads(
                 command(["hermes", "-p", "default", "config", "get", "timezone", "--json"], env=env))
             zone = ZoneInfo(timezone_name) if timezone_name else tzlocal()

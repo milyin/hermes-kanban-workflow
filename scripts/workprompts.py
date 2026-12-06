@@ -186,6 +186,10 @@ def _check_targets(path, head, names):
 
 
 def _commit_prompts(path, head, changes, message):
+    from project_branches import project_branch, require_branch
+
+    if branch := project_branch(path):
+        require_branch(path, branch)
     # Build the commit from HEAD plus only the requested files. The user's index is independent.
     with tempfile.TemporaryDirectory(prefix="hermes-workprompts-") as directory:
         index = Path(directory) / "index"

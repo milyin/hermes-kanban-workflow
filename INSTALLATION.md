@@ -1,6 +1,6 @@
 # Hermes Kanban Workflow setup
 
-The installer creates a local Hermes instance and installs the shared workflow in `.hermes-kanban-workflow/`. The Git repository in `.hermes-kanban-project-workflow/` holds project prompts, memory, and settings, including the Git repositories and branches used by cards. Hermes creates a scratch directory for each card. [Project deployment guide](doc/PROJECT.md)
+The installer creates a local Hermes instance and installs the shared workflow inside `.hermes-local/`. The Git repository in `.hermes-kanban-project-workflow/` holds project prompts, memory, and settings, including the Git repositories and branches used by cards. Hermes creates a scratch directory for each card. [Project deployment guide](doc/PROJECT.md)
 
 For the guided GitHub project setup, start the harness installer in an interactive terminal:
 
@@ -8,7 +8,7 @@ For the guided GitHub project setup, start the harness installer in an interacti
 curl -fsSL https://raw.githubusercontent.com/milyin/hermes-kanban-workflow/main/bootstrap.sh | bash
 ```
 
-Enter an absolute path or a path relative to the directory where you started the installer. For example, from `~/HERMES_DEV`, entering `HERMES_KANBAN_PREBINDGEN` installs the local Hermes instance in `~/HERMES_DEV/HERMES_KANBAN_PREBINDGEN/.hermes-local/`. Choose a dedicated directory for each installation. The installer refuses the home directory itself. The shared workflow and project workflow checkouts sit alongside the private `.hermes-local/` runtime. Run `./install.sh` from the shared workflow checkout to start the same wizard.
+Enter an absolute path or a path relative to the directory where you started the installer. For example, from `~/HERMES_DEV`, entering `HERMES_KANBAN_PREBINDGEN` installs the local Hermes instance in `~/HERMES_DEV/HERMES_KANBAN_PREBINDGEN/.hermes-local/`. Choose a dedicated directory for each installation. The installer refuses the home directory itself. The project workflow repository sits beside `.hermes-local/`. To reopen the wizard from the installation directory, run `.hermes-local/kanban-workflow/source/install.sh init`.
 
 ## 1. Prerequisites
 
@@ -29,7 +29,7 @@ curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --non-i
 
 ## 2. Choose the project workflow repository
 
-At the repository prompt, press Enter to start with local Git, or enter a GitHub `owner/repo` name or clone URL. The branch defaults to `main`. Setup commits missing defaults and pushes them if you chose a GitHub repository. If the branch is missing, setup starts it from the remote’s default branch.
+At the repository prompt, press Enter to start with local Git, or enter a GitHub `owner/repo` name or clone URL. The starting branch defaults to `main`. If it is missing, setup starts from the remote’s default branch. Each installation gets a branch named `hermes-project/<installation-id>`. Setup commits missing defaults there and pushes the branch if you chose a GitHub repository.
 
 Put the project's source repositories and target branches in `repositories.yaml` in the workflow checkout. Keep project-wide instructions in the workflow repository and code-specific instructions in each source repository's `AGENTS.md`. [Repository settings](doc/PROJECT.md#configure-repositories)
 
@@ -38,6 +38,8 @@ Choose **local** if the browser runs on the Hermes host, or **ssh** if the brows
 The installer creates four profiles using the `openai-codex` provider. The Developer runs Codex on assigned cards. The Reviewer checks the results. The Architect and Coordinator use the same project's workflow settings and Kanban board.
 
 First choose the Hermes model that manages cards for the Developer profile. The next prompt selects the default model for the Codex agent that the Developer profile launches to carry out each coding job. To override it for one job, put a line such as `model: gpt-6.2-astra` in the card description.
+
+Setup offers two separate Field Service options. Enable downstream updates to merge changes from the shared repository into this installation. Enable upstream publication to capture local workflow edits and explain them in draft PRs. Both default to off. Upstream PRs require Git push access to the shared repository and a signed-in `gh`. [Field Service setup](doc/PROJECT.md#maintain-the-installed-workflow)
 
 The installer prepares the runtime, creates the workflow virtual environment, and installs the profiles. Settings, credentials and Kanban data live in the installation directory’s `.hermes-local/`.
 
@@ -69,9 +71,9 @@ The installer installs Hermes’s bundled `sdlc-review` skill for the reviewer a
 
 For local GitHub PR work, install `gh` with `sudo apt install gh`, sign in with `gh auth login`, and configure Git credentials with `gh auth setup-git`. The account needs access to the target GitHub repository and a writable head branch.
 
-The installer seeds new worker sandbox policies with limited network access to GitHub, Cargo, and Gradle plugin hosts. Edit `.hermes-kanban-project-workflow/codex-sandbox.yaml` to allow another required host. Set its hostname to `"allow"` under `network.domains` and ensure `network.enabled` is true. The next worker launch reads those settings and translates them into a native Codex permission profile. Commit the edit for the project’s Git history. [Project settings](doc/PROJECT.md#edit-project-settings) · [Codex permission profiles](https://learn.chatgpt.com/docs/permissions)
+The installer seeds new worker sandbox policies with limited network access to GitHub, Cargo, and Gradle plugin hosts. Edit `.hermes-kanban-project-workflow/codex-sandbox.yaml` to allow another required host. Set its hostname to `"allow"` under `network.domains` and ensure `network.enabled` is true. The next worker launch reads those settings and translates them into a native Codex permission profile. The next schedule proxy run commits and pushes direct edits on the installation branch, or run `./update.sh` to synchronize immediately. [Project settings](doc/PROJECT.md#edit-project-settings) · [Codex permission profiles](https://learn.chatgpt.com/docs/permissions)
 
-For App-authored publication, use the optional App wizard during interactive setup. You can register a new App in your browser, configure one you already own, or skip setup. Rerun `./install.sh init` from the installed template checkout to open the wizard later and keep or change the current settings. `update` and non-interactive installation skip the wizard. The wizard commits public settings locally in `.hermes-kanban-project-workflow/github-app.yaml`. Give it the path to the PEM on the Hermes host, or defer the key until you need publication. [GitHub App setup](doc/GITHUB_APP.md)
+For App-authored publication, use the optional App wizard during interactive setup. You can register a new App in your browser, configure one you already own, or skip setup. Rerun `./install.sh init` from the installed template checkout to open the wizard later and keep or change the current settings. `update` and non-interactive installation skip the wizard. The wizard commits the public settings on the installation branch and pushes them if there is a remote. The settings file is `.hermes-kanban-project-workflow/github-app.yaml`. Give it the path to the PEM on the Hermes host, or defer the key until you need publication. [GitHub App setup](doc/GITHUB_APP.md)
 
 ## 5. Run a card
 
@@ -87,10 +89,10 @@ Add a standalone line such as `model: gpt-6.2-astra` to the card description to 
 hermes kanban comment CARD_ID 'model: gpt-6.2-astra' --author operator
 ```
 
-To create a PR task from a GitHub issue, run the helper below. It prints the exact Kanban command it runs. Project cards enter Triage for routing. Pass `--assignee PROFILE` before the issue URL to assign the card directly. Run the helper from the shared workflow checkout.
+To create a PR task from a GitHub issue, run the helper below. It prints the exact Kanban command it runs. Project cards enter Triage for routing. Pass `--assignee PROFILE` before the issue URL to assign the card directly. Run the installed helper from the project shell.
 
 ```bash
-./workflow/create-issue-task.sh https://github.com/owner/repo/issues/123
+"$HERMES_HOME/kanban-workflow/create-issue-task.sh" https://github.com/owner/repo/issues/123
 ```
 
 To verify a fresh installation, create a card that exercises the developer, Codex, and reviewer without needing GitHub access. Check that it reaches Done.

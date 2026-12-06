@@ -118,7 +118,7 @@ class ExternalLayoutTest(unittest.TestCase):
         proxy = self.home / "kanban-workflow" / "code" / "proxy_cron.py"
         proxy.parent.mkdir(exist_ok=True)
         proxy.write_text("import sys\nprint(' '.join(sys.argv[1:]))\n")
-        script = self.template / "quota.sh"
+        script = self.home / "kanban-workflow/quota.sh"
         shutil.copy(TEMPLATE / script.name, script)
         with patch.object(install, "TEMPLATE", self.template):
             launcher = install.install_root_launcher(self.home, script="quota.sh")

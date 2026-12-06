@@ -50,11 +50,13 @@ def require_branch(repo, branch):
 
 
 def configure_branch(repo, home):
-    branch = project_branch(repo)
-    if branch:
+    branch = f"hermes-project/{installation_id(home)}"
+    recorded = project_branch(repo)
+    if recorded:
+        if recorded != branch:
+            raise ValueError(f"{repo} is already assigned to another Hermes installation.")
         require_branch(repo, branch)
         return branch
-    branch = f"hermes-project/{installation_id(home)}"
     # Start at the current commit so adoption retains unpublished project changes.
     if git(repo, "rev-parse", "--verify", "HEAD", check=False).returncode:
         git(repo, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
