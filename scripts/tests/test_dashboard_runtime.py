@@ -76,6 +76,24 @@ class DashboardRuntimeTest(unittest.TestCase):
         self.assertNotIn("/kanban", stderr)
         launch.assert_called_once_with(self.workspace, self.home, 9421, self.home / "cache" / "dashboard.log")
 
+    def test_configured_url_checks_port_even_when_autostart_is_disabled(self):
+        self.settings.write_text("HERMES_DASHBOARD_ACCESS=local\n")
+        env = {"HERMES_DASHBOARD_PORT": "9421", "HERMES_DASHBOARD_AUTOSTART": "0"}
+        for port_in_use in (False, True):
+            with self.subTest(port_in_use=port_in_use):
+                conflict = dashboard.DashboardPortInUse("127.0.0.1:9421 is in use.") if port_in_use else None
+                with patch.object(dashboard, "dashboard_running", side_effect=conflict) as check:
+                    status, _, stderr, launch = self.run_dashboard(env)
+                check.assert_called_once_with(self.home, 9421)
+                launch.assert_not_called()
+                if port_in_use:
+                    self.assertEqual(1, status)
+                    self.assertIn("127.0.0.1:9421 is in use", stderr)
+                    self.assertNotIn("/kanban", stderr)
+                else:
+                    self.assertEqual(0, status)
+                    self.assertIn("Configured Hermes dashboard URL http://127.0.0.1:9421/kanban", stderr)
+
     def test_ssh_client_port_follows_runtime_when_omitted_and_is_independent_when_set(self):
         initial = ("HERMES_DASHBOARD_ACCESS=ssh\nHERMES_DASHBOARD_SSH_HOST=host.example\n"
                    "HERMES_DASHBOARD_SSH_USER=operator\nHERMES_DASHBOARD_SSH_PORT=22\n")
