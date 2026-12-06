@@ -431,6 +431,34 @@ class GitHubAppWizardTest(unittest.TestCase):
 
 
 class DashboardSetupTest(unittest.TestCase):
+    def test_dashboard_port_retries_invalid_and_occupied_ports(self):
+        settings = {}
+        home = Path("/installation/.hermes-local")
+        occupied = install.DashboardPortInUse("127.0.0.1:9119 is in use.")
+        errors = StringIO()
+        with patch("builtins.input", side_effect=("65536", "9119", "9121")) as prompt, \
+                patch.object(install, "dashboard_running", side_effect=(occupied, False)) as probe, \
+                redirect_stderr(errors):
+            install.select_dashboard_port(settings, home)
+        self.assertIn("Enter for CLI-only", prompt.call_args.args[0])
+        self.assertEqual({"HERMES_DASHBOARD_PORT": "9121"}, settings)
+        self.assertEqual([(home, 9119), (home, 9121)], [call.args for call in probe.call_args_list])
+        self.assertIn("Port must be an integer", errors.getvalue())
+        self.assertIn("9119 is in use", errors.getvalue())
+
+    def test_dashboard_port_can_be_declined_kept_or_cleared(self):
+        home = Path("/installation/.hermes-local")
+        cases = (({}, "", {}, 0),
+                 ({"HERMES_DASHBOARD_PORT": "9121"}, "", {"HERMES_DASHBOARD_PORT": "9121"}, 1),
+                 ({"HERMES_DASHBOARD_PORT": "9121"}, "off", {}, 0))
+        for settings, answer, expected, probe_count in cases:
+            with self.subTest(answer=answer, expected=expected):
+                with patch("builtins.input", return_value=answer), \
+                        patch.object(install, "dashboard_running", return_value=True) as probe:
+                    install.select_dashboard_port(settings, home)
+                self.assertEqual(expected, settings)
+                self.assertEqual(probe_count, probe.call_count)
+
     def test_prompts_for_ssh_with_an_optional_client_forwarding_port(self):
         for forwarded in ("", "9124"):
             with self.subTest(forwarded=forwarded):
@@ -658,6 +686,7 @@ class InstallRootLauncherTest(unittest.TestCase):
                 "slug": "workspace", "name": "Workspace", "board": "default",
             }))
             workprompts.register(home, workflow)
+        (self.home / "dashboard.env").write_text("HERMES_DASHBOARD_ACCESS=local\nHERMES_DASHBOARD_PORT=9121\n")
         with ExitStack() as stack:
             for name in ("check_prerequisites", "check_hermes_features", "initialize_workflow", "refresh_workflow",
                          "register_workspace", "select_dashboard"):
@@ -665,6 +694,8 @@ class InstallRootLauncherTest(unittest.TestCase):
             stack.enter_context(patch.object(install, "model_settings", return_value=({}, "test-model")))
             stack.enter_context(redirect_stdout(StringIO()))
             app = stack.enter_context(patch.object(install, "select_github_app"))
+            stack.enter_context(patch("builtins.input", return_value="9122"))
+            stack.enter_context(patch.object(install, "dashboard_running", return_value=False))
 
             def initialize(workspace, env):
                 app.assert_not_called()
@@ -676,6 +707,8 @@ class InstallRootLauncherTest(unittest.TestCase):
             install.install(self.workspace, None, "init", False, False, None)
         app.assert_called_once_with(self.workspace, self.home, None)
         jobs.assert_called_once_with(self.workspace)
+        settings = install.read_dashboard_settings(self.home / "dashboard.env")
+        self.assertEqual("9122", settings["HERMES_DASHBOARD_PORT"])
 
     def test_update_refreshes_existing_plain_deployment_without_registering_board_again(self):
         git(self.workspace, "init", "-b", "main")

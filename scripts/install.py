@@ -20,7 +20,8 @@ sys.path.insert(1, str(TEMPLATE / "workflow"))
 from cron_setup import ensure_default_jobs
 from github_app_setup import (PROJECT_KEY, configure_github_app, read_project_config, validate_private_key,
                               validate_project_config)
-from hermes_dashboard import parse_port, read_dashboard_settings, ssh_defaults
+from hermes_dashboard import (PORT_ENV, DashboardPortInUse, dashboard_running, parse_port,
+                              read_dashboard_settings, ssh_defaults)
 
 
 from project import (
@@ -169,6 +170,27 @@ def select_dashboard(settings):
         )
         if forward_port:
             settings["HERMES_DASHBOARD_FORWARD_PORT"] = forward_port
+
+
+def select_dashboard_port(settings, home):
+    current = settings.get(PORT_ENV, "")
+    choice = "Enter to keep, off for CLI-only" if current else "choose a free port, Enter for CLI-only"
+
+    def validate(value):
+        if not value or value.lower() == "off":
+            return ""
+        port = parse_port(value)
+        try:
+            dashboard_running(home, port)
+        except (DashboardPortInUse, OSError) as error:
+            raise ValueError(f"{error} Choose another dashboard port.") from error
+        return str(port)
+
+    port = ask(f"Dashboard port on this host ({choice})", current, validate)
+    if port:
+        settings[PORT_ENV] = port
+    else:
+        settings.pop(PORT_ENV, None)
 
 
 def save_settings(settings_file, settings):
@@ -547,11 +569,14 @@ def install(workspace, manifest, mode, non_interactive, legacy, project_ref, *, 
                 select_github_app(workspace, home, manifest)
         settings_file = home / "dashboard.env"
         settings = read_dashboard_settings(settings_file)
+        previous_settings = settings.copy()
         settings_exist = settings_file.is_file()
         if non_interactive or (settings_exist and not legacy):
             settings.setdefault("HERMES_DASHBOARD_ACCESS", "local")
         else:
             select_dashboard(settings)
+        if not non_interactive:
+            select_dashboard_port(settings, home)
         env = environment(workspace)
         check_hermes_features(env, not legacy)
         models, codex_model = model_settings(home, env, non_interactive)
@@ -575,7 +600,7 @@ def install(workspace, manifest, mode, non_interactive, legacy, project_ref, *, 
                 hermes(workspace, "config", "set", "kanban.dispatch_in_gateway", "false")
             project_id = register_workspace(workspace)
             print(f"Hermes project {project_id} is bound to board {plain_workspace(workspace)['board']}")
-        if not settings_exist or legacy:
+        if not settings_exist or settings != previous_settings:
             save_settings(settings_file, settings)
         launcher = install_root_launcher(workspace, home)
         install_root_launcher(workspace, home, script="update.sh")

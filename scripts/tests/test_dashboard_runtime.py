@@ -37,24 +37,26 @@ class DashboardRuntimeTest(unittest.TestCase):
             status = dashboard.main()
         return status, stdout.getvalue(), stderr.getvalue(), launch
 
-    def test_unset_runtime_port_skips_dashboard_and_url_even_with_saved_port(self):
-        self.settings.write_text("HERMES_DASHBOARD_PORT=9129\nHERMES_DASHBOARD_ACCESS=local\n")
+    def test_unset_port_skips_dashboard_and_url(self):
+        self.settings.write_text("HERMES_DASHBOARD_ACCESS=local\n")
         status, stdout, stderr, launch = self.run_dashboard()
         self.assertEqual((0, "", ""), (status, stdout, stderr))
         launch.assert_not_called()
 
-    def test_saved_port_is_ignored_in_exports_and_runtime(self):
-        self.settings.write_text("HERMES_DASHBOARD_PORT='stale invalid value\nHERMES_DASHBOARD_ACCESS=local\n")
+    def test_saved_port_applies_without_becoming_a_shell_override(self):
+        self.settings.write_text("HERMES_DASHBOARD_PORT=9129\nHERMES_DASHBOARD_ACCESS=local\n")
         status, settings, stderr, launch = self.run_dashboard(
             {"HERMES_DASHBOARD_PORT": "9421"}, ["--export-settings", str(self.settings)],
         )
         self.assertEqual((0, "export HERMES_DASHBOARD_ACCESS=local\n", ""), (status, settings, stderr))
         launch.assert_not_called()
 
-        status, _, stderr, launch = self.run_dashboard({"HERMES_DASHBOARD_PORT": "9421"})
-        self.assertEqual(0, status)
-        self.assertIn("http://127.0.0.1:9421/kanban", stderr)
-        launch.assert_called_once_with(self.workspace, self.home, 9421, self.home / "cache" / "dashboard.log")
+        for env, port in (({}, 9129), ({"HERMES_DASHBOARD_PORT": "9421"}, 9421)):
+            with self.subTest(port=port):
+                status, _, stderr, launch = self.run_dashboard(env)
+                self.assertEqual(0, status)
+                self.assertIn(f"http://127.0.0.1:{port}/kanban", stderr)
+                launch.assert_called_once_with(self.workspace, self.home, port, self.home / "cache" / "dashboard.log")
 
     def test_invalid_runtime_port_reports_that_variable_and_launches_nothing(self):
         for port in ("", "0", "65536", "bad-port"):

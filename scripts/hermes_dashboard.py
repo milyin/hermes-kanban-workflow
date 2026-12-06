@@ -39,8 +39,6 @@ def read_dashboard_settings(path):
             continue
         name, separator, value = line.partition("=")
         name = name.rstrip()
-        if name == PORT_ENV:
-            continue
         if not separator or not re.fullmatch(r"HERMES_DASHBOARD_[A-Z0-9_]+", name):
             raise ValueError(f"{path}:{number}: expected a HERMES_DASHBOARD_* setting")
         try:
@@ -170,23 +168,24 @@ def main():
             print(error, file=sys.stderr)
             return 1
         for name, value in settings.items():
-            print(f"export {name}={shlex.quote(value)}")
+            if name != PORT_ENV:
+                print(f"export {name}={shlex.quote(value)}")
         return 0
-
-    port_value = os.environ.get(PORT_ENV)
-    if port_value is None:
-        return 0
-    try:
-        port = parse_port(port_value)
-    except ValueError:
-        print(f"Hermes dashboard not started: {PORT_ENV} must be an integer from 1 to 65535.", file=sys.stderr)
-        return 1
 
     try:
         workspace, home = dashboard_context(Path(__file__).resolve().parents[1], args.workspace)
         settings = {**read_dashboard_settings(home / "dashboard.env"), **os.environ}
     except (OSError, ValueError) as error:
         print(f"Hermes dashboard not started: {error}", file=sys.stderr)
+        return 1
+
+    port_value = settings.get(PORT_ENV)
+    if port_value is None:
+        return 0
+    try:
+        port = parse_port(port_value)
+    except ValueError:
+        print(f"Hermes dashboard not started: {PORT_ENV} must be an integer from 1 to 65535.", file=sys.stderr)
         return 1
 
     try:
