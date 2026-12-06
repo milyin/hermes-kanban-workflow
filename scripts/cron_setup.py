@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from project import deployment_home, hermes
+from deployment import deployment_home, hermes
 
 
 DEFAULT_JOBS = (
@@ -64,10 +64,10 @@ def _has_recurring_job(home, runner):
     return any(_matches_runner(job, runner) and _is_recurring(job) for job in _scheduled_jobs(home))
 
 
-def ensure_default_jobs(workspace):
+def ensure_default_jobs(root):
     """Create missing workflow schedules while the caller holds its deployment lock."""
-    workspace = Path(workspace).resolve()
-    home = deployment_home(workspace)
+    root = Path(root).resolve()
+    home = deployment_home(root)
     scripts = home / "scripts"
     runners = {role: scripts / f"hermes-kanban-{role}.sh" for role, _, _ in DEFAULT_JOBS}
     for path in runners.values():
@@ -84,7 +84,7 @@ def ensure_default_jobs(workspace):
         # The default scheduler owns the deployment's scripts directory. The scripts
         # invoke the relevant profiles against the bound project without an outer agent turn.
         # With no --timezone, Hermes uses its configured timezone or the host timezone.
-        hermes(workspace, "cron", "create", schedule, "--script", runner.name, "--no-agent",
+        hermes(root, "cron", "create", schedule, "--script", runner.name, "--no-agent",
                "--name", name, "--deliver", "local", "--workdir", home.parent, profile="default")
         if not _has_recurring_job(home, runner):
             raise ValueError(f"Hermes did not register the cron job for {runner.name}")

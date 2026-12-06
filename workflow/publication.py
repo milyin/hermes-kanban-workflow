@@ -81,7 +81,7 @@ def parse_candidate(policy, component, card_id, title, *, body=None, verificatio
     repository = github_repo(component["repository"])
     if github_repo(component["target"]) != repository:
         raise WorkflowError("The verified component has a different publication target")
-    entry = next((repo for repo in [policy["workspace"], *policy.get("repositories", [])]
+    entry = next((repo for repo in policy["repositories"]
                   if github_repo(repo["url"]) == repository), None)
     if entry is None:
         raise WorkflowError("The component repository is outside the approved project")

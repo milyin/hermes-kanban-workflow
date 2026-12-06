@@ -48,8 +48,7 @@ owned_workflow_origin() {
 
 completed_deployment() {
     local settings=$1/.hermes-local/kanban-workflow
-    [[ -f $settings/workspace-root &&
-        ( -f $settings/project-ref || -f $settings/plain-repository.json ) &&
+    [[ -f $settings/workprompts-root && -f $settings/kanban.py &&
         ! -e $settings/fresh-install-pending && ! -L $settings/fresh-install-pending ]]
 }
 
@@ -153,17 +152,11 @@ main() {
     local installer_args=()
     while (( $# )); do
         case $1 in
-            --project-ref)
-                [[ $# -ge 2 && -n $2 ]] || fail "$1 requires a value"
-                [[ $2 == refs/remotes/origin/* && $2 != refs/remotes/origin/HEAD ]] && git check-ref-format "$2" ||
-                    fail "Use --project-ref refs/remotes/origin/BRANCH for the trusted project definition."
-                installer_args+=(--project-ref "$2")
-                shift 2 ;;
-            --workspace-repo|--workflow-repo)
+            --workflow-repo)
                 [[ $# -ge 2 ]] || fail "$1 requires a value"
                 installer_args+=("$1" "$2")
                 shift 2 ;;
-            --workspace-branch|--workflow-branch)
+            --workflow-branch)
                 [[ $# -ge 2 && -n $2 ]] || fail "$1 requires a value"
                 installer_args+=("$1" "$2")
                 shift 2 ;;
@@ -172,7 +165,7 @@ main() {
                 if [[ $1 == --parent ]]; then parent=$2; else ref=$2; fi
                 shift 2 ;;
             -h|--help)
-                printf 'Usage: bootstrap.sh [--parent DIRECTORY] [--ref BRANCH] [--workspace-repo OWNER/REPO] [--workspace-branch BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH] [--project-ref refs/remotes/origin/BRANCH]\n'
+                printf 'Usage: bootstrap.sh [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH]\n'
                 return ;;
             *) fail "Unknown option: $1" ;;
         esac
@@ -192,11 +185,10 @@ main() {
         'The directory you choose will be the root of this local Hermes instance.' \
         '  The .hermes-local/ directory stores the runtime and state.' \
         '  .hermes-kanban-workflow/ holds the workflow managed by the installer.' \
-        '  The project workspace supplies the code and project documents used by Kanban cards.' \
-        '    .hermes-kanban-project-workspace/ supplies the Git worktrees for those cards.' \
-        '  The project workflow supplies role prompts and settings in .hermes-kanban-project-workflow/' \
+        '  Hermes creates a scratch directory for each card to clone the repositories it needs.' \
+        '  The project workflow supplies repository settings, role prompts, and memory in .hermes-kanban-project-workflow/' \
         '    Setup commits missing workflow files and pushes them if you choose a GitHub workflow repository.' \
-        '  At either repository prompt, press Enter to start with local Git. Branches default to main.' >&2
+        '  At the repository prompt, press Enter to start with local Git. The branch defaults to main.' >&2
     while [[ -z $parent ]]; do
         printf 'Choose a dedicated installation directory, for example ~/HERMES_DEV/HERMES_KANBAN_PREBINDGEN.\n' >&2
         printf 'Enter an absolute path or a path relative to %s.\n' "$(pwd -P)" >&2
@@ -215,8 +207,8 @@ main() {
     printf 'Using %s as the local Hermes instance root.\n' "$parent" >&2
     template=$parent/$checkout_name
     if [[ ! -e $template && ! -L $template &&
-          ( -e $parent/.hermes-local/kanban-workflow/workspace-root ||
-            -L $parent/.hermes-local/kanban-workflow/workspace-root ) ]]; then
+          ( -e $parent/.hermes-local/kanban-workflow ||
+            -L $parent/.hermes-local/kanban-workflow ) ]]; then
         fail "An existing Hermes deployment is bound here. Update it from its existing workflow checkout or choose a separate installation directory."
     fi
     trap cleanup EXIT

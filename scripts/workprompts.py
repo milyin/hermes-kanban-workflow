@@ -237,6 +237,7 @@ def default_files(*, templates=None, sandbox_policy=None):
         import yaml
 
         defaults["codex-sandbox.yaml"] = _content_bytes(yaml.safe_dump(sandbox_policy, sort_keys=False))
+        defaults["repositories.yaml"] = b"repositories: {}\n"
     return defaults
 
 

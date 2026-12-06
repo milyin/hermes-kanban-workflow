@@ -106,95 +106,14 @@ def git_root(workspace):
         return None
 
 
-def verify_native_worktree(workspace, source, branch):
-    source = Path(source).resolve()
-    if workspace == source or git_root(workspace) != workspace or git_root(source) != source:
-        raise WorkflowError("Use the Hermes-created card worktree from this board's source checkout")
-    common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
-    workspace_common = Path(git(workspace, *common)).resolve()
-    workspace_git = Path(git(workspace, "rev-parse", "--absolute-git-dir")).resolve()
-    if workspace_git == workspace_common or workspace_common != Path(git(source, *common)).resolve():
-        raise WorkflowError("The card worktree does not belong to this board's source checkout")
-    actual = git(workspace, "branch", "--show-current")
-    if not branch or actual != branch:
-        raise WorkflowError(f"The card worktree is on {actual or 'a detached HEAD'}. Expected the Hermes branch {branch}.")
-
-
-def native_origin(workspace):
-    if "origin" in git(workspace, "remote").splitlines():
-        return git(workspace, "config", "--local", "--get", "remote.origin.url")
-    return None
-
-
-def native_pr_base(workspace, repository):
-    try:
-        tracking = git(workspace, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
-    except WorkflowError:
-        tracking = None
-    if tracking and tracking.startswith("refs/remotes/origin/"):
-        return tracking.removeprefix("refs/remotes/origin/")
-    info = json.loads(command(["gh", "repo", "view", repository, "--json", "defaultBranchRef"]))
-    branch = (info.get("defaultBranchRef") or {}).get("name")
-    if not branch:
-        raise WorkflowError("Specify the PR base branch in the card intake")
-    return branch
-
-
-def prepare_native_workspace(workspace, source, branch, intake, previous):
-    verify_native_worktree(workspace, source, branch)
-    if "components" in intake:
-        raise WorkflowError("Use one native card worktree for this single-repository board")
-    requested_repo, requested_branch, url = (intake.get(key) for key in ("repository", "branch", "pr"))
-    origin = native_origin(workspace)
-    if requested_repo and (not origin or remote_identity(requested_repo) != remote_identity(origin)):
-        raise WorkflowError("Use the board worktree's origin for a single-repository card")
-    publication = intake["deliverable"] == "pr"
-    if url and not publication:
-        raise WorkflowError("Select a PR deliverable to update an existing pull request")
-    if publication and not origin:
-        raise WorkflowError("Configure a GitHub origin on the source checkout or use a local-only deliverable")
-    target = github_repo(origin) if publication else None
-    if previous:
-        if (previous.get("workspace_mode") != "single-repository" or previous["cwd"] != str(workspace)
-                or previous["source_workspace"] != str(source) or previous["push_branch"] != branch
-                or previous["target"] != target):
-            raise WorkflowError("The saved session uses a different worktree, branch or deliverable")
-        known = previous.get("verified_pr") or previous["initial_pr"]
-        if url and (not known or url.rstrip("/").lower() != known.rstrip("/").lower()):
-            raise WorkflowError("The saved worktree is associated with a different pull request")
-        if publication and requested_branch and requested_branch not in {branch, previous["base_branch"]}:
-            raise WorkflowError("The saved pull request targets a different base branch")
-        return previous
-
-    base = None
-    if url:
-        pr = read_pr(url, target)
-        if (pr["state"] != "OPEN" or pr["headRefName"] != branch or head_repository(pr).lower() != target):
-            raise WorkflowError(f"Use an open pull request from this repository's Hermes branch {branch}")
-        if requested_branch and requested_branch not in {branch, pr["baseRefName"]}:
-            raise WorkflowError("The existing PR targets a different base branch")
-        base = pr["baseRefName"]
-        url = pr["url"]
-    elif publication:
-        base = requested_branch or native_pr_base(workspace, target)
-    if base:
-        if base == branch or base.startswith("-"):
-            raise WorkflowError("Choose a PR base different from the Hermes card branch")
-        git(workspace, "check-ref-format", f"refs/heads/{base}")
-    return {"workspace_mode": "single-repository", "source_workspace": str(source), "cwd": str(workspace),
-            "repository": origin, "branch": base, "target": target, "initial_pr": url,
-            "base_branch": base, "push_branch": branch, "push_repository": None,
-            "starting_head_sha": git(workspace, "rev-parse", "HEAD")}
-
-
-def prepare_workspace(card_workspace, kind, card_id, intake, previous_work):
+def prepare_workspace(card_workspace, card_id, intake, previous_work):
     repository, branch, pr_url = (intake.get(key) for key in ("repository", "branch", "pr"))
     if intake["deliverable"] == "pr" and not repository:
         raise WorkflowError("Which GitHub repository should receive the PR?")
     if pr_url and intake["deliverable"] != "pr":
         raise WorkflowError("Select a PR deliverable when updating an existing PR")
     if not repository:
-        if branch or kind == "worktree" or git_root(card_workspace) == card_workspace:
+        if branch or git_root(card_workspace) == card_workspace:
             raise WorkflowError("Identify the repository and branch for this Git workspace")
         if previous_work and previous_work["repository"]:
             raise WorkflowError("The saved session belongs to a repository. Restore its repository and branch on the card")
@@ -228,41 +147,19 @@ def prepare_workspace(card_workspace, kind, card_id, intake, previous_work):
         return previous_work
 
     head_url = remote_url(head_repository(head)) if head else repository
-    if kind == "worktree":
-        cwd = card_workspace
-        if git_root(cwd) != cwd:
-            raise WorkflowError("The native Hermes worktree is unavailable")
-        remotes = git(cwd, "remote").splitlines()
-        identities = set()
-        for name in remotes:
-            try:
-                identities.add(remote_identity(git(cwd, "config", "--get", f"remote.{name}.url")))
-            except (ValueError, WorkflowError):
-                continue
-        if not identities.intersection({remote_identity(repository), remote_identity(head_url)}):
-            raise WorkflowError("The native worktree is attached to a different repository")
-        evidence = git_evidence(cwd)
-        if evidence["local_changes"] or evidence["unpushed_commits"] != 0:
-            raise WorkflowError("The native worktree already contains local work; resolve it before starting")
-        git(cwd, "fetch", "--no-tags", "--", head_url, f"refs/heads/{branch}")
-        fetched = git(cwd, "rev-parse", "FETCH_HEAD")
-        if head and fetched != head["headRefOid"]:
-            raise WorkflowError("The PR head changed during setup; unblock the card to check the new revision")
-        git(cwd, "reset", "--keep", fetched)
-    else:
-        cwd = card_workspace / "repository"
-        if cwd.exists() and git_root(cwd) != cwd:
-            raise WorkflowError("The card's repository directory already exists and is not a Git checkout")
-        if not cwd.exists():
-            git(card_workspace, "clone", "--branch", branch, "--single-branch", "--", head_url, str(cwd), timeout=300)
-        if remote_identity(git(cwd, "config", "--get", "remote.origin.url")) != remote_identity(head_url):
-            raise WorkflowError("The existing scratch checkout belongs to a different repository")
-        if head and git(cwd, "rev-parse", "HEAD") != head["headRefOid"]:
-            raise WorkflowError("The scratch checkout differs from the current PR head")
-        if not head:
-            card_branch = f"kanban/{card_id}"
-            if git(cwd, "branch", "--show-current") != card_branch:
-                git(cwd, "switch", "--create", card_branch)
+    cwd = card_workspace / "repository"
+    if cwd.exists() and git_root(cwd) != cwd:
+        raise WorkflowError("The card's repository directory already exists and is not a Git checkout")
+    if not cwd.exists():
+        git(card_workspace, "clone", "--branch", branch, "--single-branch", "--", head_url, str(cwd), timeout=300)
+    if remote_identity(git(cwd, "config", "--get", "remote.origin.url")) != remote_identity(head_url):
+        raise WorkflowError("The existing scratch checkout belongs to a different repository")
+    if head and git(cwd, "rev-parse", "HEAD") != head["headRefOid"]:
+        raise WorkflowError("The scratch checkout differs from the current PR head")
+    if not head:
+        card_branch = f"kanban/{card_id}"
+        if git(cwd, "branch", "--show-current") != card_branch:
+            git(cwd, "switch", "--create", card_branch)
 
     local_branch = git(cwd, "branch", "--show-current")
     if not local_branch:
@@ -322,8 +219,6 @@ def verify_pr_checkout(work, evidence, proposed_url=None, declared_checkout=None
     evidence.update(pr_url=pr["pr_url"], published_head_sha=published)
     checkout = primary
     local = evidence
-    if work.get("workspace_mode") == "single-repository" and declared_checkout not in (None, "."):
-        raise WorkflowError("Verify the PR in the native Hermes card worktree")
     if declared_checkout is not None:
         relative = Path(declared_checkout)
         checkout = (primary / relative).resolve()

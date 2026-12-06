@@ -28,7 +28,7 @@ class DashboardRuntimeTest(unittest.TestCase):
         stdout, stderr = StringIO(), StringIO()
         with ExitStack() as context:
             context.enter_context(patch.dict(os.environ, env, clear=True))
-            args = ["--workspace", str(self.workspace)] if argv is None else argv
+            args = ["--deployment-root", str(self.workspace)] if argv is None else argv
             context.enter_context(patch.object(sys, "argv", ["hermes_dashboard.py", *args]))
             context.enter_context(patch.object(dashboard.shutil, "which", return_value="/mock/bin/tool"))
             launch = context.enter_context(patch.object(dashboard, "start_dashboard", side_effect=failure))

@@ -31,8 +31,7 @@ if [[ -n "$deployment_root" ]]; then
     home="$deployment_root/.hermes-local"
 else
     template=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-    workspace=$(python3 -B "$template/scripts/project.py" --default-workspace "$template")
-    home=$(python3 -B "$template/scripts/project.py" --home "$workspace")
+    home="${template%/*}/.hermes-local"
 fi
 python="$home/workflow-venv/bin/python"
 proxy="$home/kanban-workflow/code/proxy_cron.py"

@@ -34,38 +34,13 @@ template=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 if [[ -n "$deployment_root" ]]; then
     deployment_root=$(CDPATH= cd -- "$deployment_root" && pwd -P)
     workflow_home="$deployment_root/.hermes-local"
-    if [[ -L "$workflow_home" || ! -f "$workflow_home/kanban-workflow/workspace-root" ||
-          ( ! -f "$workflow_home/kanban-workflow/project-ref" &&
-            ! -f "$workflow_home/kanban-workflow/plain-repository.json" ) ]]; then
-        printf 'Initialize a Hermes project deployment in %s first.\n' "$deployment_root" >&2
-        exit 1
-    fi
 else
-    workflow_home=${HERMES_KANBAN_HOME:-${HERMES_HOME:-}}
-    if [[ -z "$workflow_home" ]]; then
-        workspace=$(python3 "$template/scripts/project.py" --default-workspace "$template")
-        workflow_home=$(python3 "$template/scripts/project.py" --home "$workspace")
-    fi
-fi
-board_option=
-for argument in "$@"; do
-    case $argument in
-        --board|--board=*) board_option=1 ;;
-    esac
-done
-resolve_board=
-if [[ -z "$board_option" && ( -n "$deployment_root" || -z ${HERMES_KANBAN_BOARD-} ) ]] &&
-   [[ -f "$workflow_home/kanban-workflow/project-ref" || -f "$workflow_home/kanban-workflow/plain-repository.json" ]]; then
-    resolve_board=1
+    workflow_home=${HERMES_KANBAN_HOME:-${HERMES_HOME:-${template%/*}/.hermes-local}}
 fi
 workflow_python="$workflow_home/workflow-venv/bin/python"
-if [[ -n "$deployment_root" || -n "$resolve_board" ]]; then
-    if [[ ! -f "$workflow_python" || ! -x "$workflow_python" ]]; then
-        printf 'Workflow Python is missing or not executable at %s. Run ./install.sh init from the workflow checkout.\n' \
-            "$workflow_python" >&2
-        exit 1
-    fi
-    workspace=$("$workflow_python" "$template/scripts/project.py" --workspace "$workflow_home")
+if [[ -L "$workflow_home" || ! -x "$workflow_python" || ! -f "$workflow_home/kanban-workflow/workprompts-root" ]]; then
+    printf 'Initialize a Hermes Kanban deployment at %s first.\n' "$workflow_home" >&2
+    exit 1
 fi
 if [[ -n "$deployment_root" ]]; then
     workflow_path=":$PATH:"
@@ -84,12 +59,9 @@ if [[ -n "$deployment_root" ]]; then
     unset HERMES_KANBAN_DB HERMES_KANBAN_BOARD HERMES_KANBAN_TASK HERMES_KANBAN_RUN_ID \
           HERMES_KANBAN_WORKSPACES_ROOT HERMES_KANBAN_ATTACHMENTS_ROOT
     export HERMES_HOME="$workflow_home" HERMES_KANBAN_HOME="$workflow_home" CODEX_HOME="$workflow_home/codex"
-    export HERMES_KANBAN_WORKSPACE="$workspace" HERMES_DASHBOARD_FILES_ROOT="$workspace"
-    export HERMES_KANBAN_WORKFLOW_ROOT="$template" HERMES_KANBAN_SHELL_ROOT="$deployment_root" \
-           HERMES_KANBAN_SHELL_WORKSPACE="$workspace"
 fi
-if [[ -n "$resolve_board" ]]; then
-    HERMES_KANBAN_BOARD=$("$workflow_python" "$template/scripts/project.py" --board "$workspace")
+if [[ -z ${HERMES_KANBAN_BOARD-} ]]; then
+    HERMES_KANBAN_BOARD=$("$workflow_python" "$template/scripts/deployment.py" --board "$workflow_home")
     export HERMES_KANBAN_BOARD
 fi
 python="${HERMES_WORKFLOW_PYTHON:-$workflow_python}"

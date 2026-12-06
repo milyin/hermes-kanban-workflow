@@ -18,7 +18,7 @@ def board_settings(repository=None):
             continue
         values = read_yaml(path)
         if not isinstance(values, dict) or set(values) - {
-            "review_profile", "model_override_comment_authors",
+            "board", "review_profile", "model_override_comment_authors",
         }:
             raise ValueError(f"Invalid board settings in {path}")
         settings.update(values)

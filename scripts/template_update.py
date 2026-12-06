@@ -12,7 +12,8 @@ import stat
 import subprocess
 import sys
 
-from project import deployment_home, github_repo, workspace_from_home
+from deployment import deployment_home
+from project import github_repo
 from template_guard import protect, protect_if_deployed, tracked_paths
 
 
@@ -230,7 +231,7 @@ def publish_pull_request(checkout, upstream, head, remote, source, branch, *, pr
     print(f"{label} pull request: {url}")
 
 
-def run_update(template, workspace, home, *, legacy_entry, create_pr=False):
+def run_update(template, root, home, *, legacy_entry, create_pr=False):
     from runtime_sources import capture_runtime
 
     require_clean(template)
@@ -267,9 +268,9 @@ def run_update(template, workspace, home, *, legacy_entry, create_pr=False):
     finally:
         if guarded and not git_path(template, "MERGE_HEAD").exists():
             protect(template)
-    protect_if_deployed(template, workspace, home)
+    protect_if_deployed(template, root, home)
 
-    if deployment_home(workspace) != home or workspace_from_home(home) != workspace:
+    if deployment_home(root) != home:
         raise ValueError("The deployment binding changed during the update.")
     project = update_project_workflow(home, branch)
     installer = template / "install.sh"
@@ -277,7 +278,7 @@ def run_update(template, workspace, home, *, legacy_entry, create_pr=False):
         raise ValueError("The updated template has no regular install.sh file.")
     installed = revision(template)
     git(template, "update-ref", PENDING_REF, installed)
-    result = subprocess.run(["bash", str(installer), "update", str(workspace)],
+    result = subprocess.run(["bash", str(installer), "update"],
                             env={**os.environ, UPDATE_ENV: installed})
     if result.returncode:
         return result.returncode
@@ -301,18 +302,20 @@ def run_update(template, workspace, home, *, legacy_entry, create_pr=False):
     return 0
 
 
-def update(template, workspace, *, legacy_entry=False, create_pr=False):
-    template, workspace = Path(template).resolve(), Path(workspace).resolve()
+def update(template, root, *, legacy_entry=False, create_pr=False):
+    template, root = Path(template).resolve(), Path(root).resolve()
     try:
+        if root != template.parent:
+            raise ValueError("The installation directory must contain the workflow checkout.")
         if Path(git(template, "rev-parse", "--show-toplevel").stdout.strip()).resolve() != template:
             raise ValueError(f"The template directory must be a Git checkout root: {template}")
-        home = deployment_home(workspace)
-        if not home.is_dir() or home.is_symlink() or workspace_from_home(home) != workspace:
-            raise ValueError(f"There is no Hermes deployment bound to {workspace}.")
+        home = deployment_home(root)
+        if not home.is_dir() or home.is_symlink():
+            raise ValueError(f"There is no Hermes deployment bound to {root}.")
         lock = git_path(template, "hermes-template-update.lock")
         with lock.open("a") as lease:
             fcntl.flock(lease, fcntl.LOCK_EX)
-            return run_update(template, workspace, home, legacy_entry=legacy_entry, create_pr=create_pr)
+            return run_update(template, root, home, legacy_entry=legacy_entry, create_pr=create_pr)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         if isinstance(error, subprocess.CalledProcessError) and error.stderr:
             detail = error.stderr.strip()
@@ -325,7 +328,7 @@ def update(template, workspace, *, legacy_entry=False, create_pr=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("template", type=Path)
-    parser.add_argument("workspace", type=Path)
+    parser.add_argument("root", type=Path)
     parser.add_argument("--create-pr", action="store_true")
     args = parser.parse_args()
-    raise SystemExit(update(args.template, args.workspace, create_pr=args.create_pr))
+    raise SystemExit(update(args.template, args.root, create_pr=args.create_pr))

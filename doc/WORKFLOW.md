@@ -2,9 +2,9 @@
 
 The workflow uses the standard Hermes dispatcher and one card from development through review. It supports repository work, PRs, and tasks with other deliverables. The read-only template supplies the base profiles, managed skills and shared card workflow. A separate repository for project workflow prompts supplies the project’s adaptations for each role. Each card identifies the work and its deliverables.
 
-## Worktree cards in an ordinary repository
+## Scratch cards
 
-The board uses the selected source checkout as its default working directory. Hermes creates a linked Git worktree for a card and launches the assigned worker there. The Developer runs Codex in that worktree, following the repository’s `AGENTS.md` and the card. The Reviewer opens the linked PR or reviews the local deliverable in the card workspace. A local result can go through review without a remote. The multi-repository component and GitHub App procedures below apply to installations explicitly configured with a project manifest.
+Hermes creates a scratch directory for each card and launches the assigned worker there. The Developer runs Codex, which clones the repositories the task needs inside that directory and reads their `AGENTS.md` files. Retries reuse the card's directory. The Reviewer checks linked PRs and non-PR deliverables. Before completing the card, preserve results as PRs, attachments, or durable links so Hermes can remove the directory.
 
 ## Default profiles
 
@@ -21,15 +21,15 @@ The developer uses its configured Hermes model to manage Codex. When launching a
 
 ## Intake and workspace
 
-In a standalone deployment, the operator creates a free-form card in the Kanban dashboard or CLI and assigns a developer. The developer reads the card and checks that it contains a clear task or issue link and enough context to act. Repository work needs an identifiable repository and branch. For a GitHub issue card, the developer identifies the repository from the issue path and checks its default branch if the card gives no starting branch. If the card asks to update a PR, the developer verifies the PR and its actual head repository and branch, including forks. If anything essential is missing, ambiguous, or conflicting, the developer blocks the card with a specific question before starting Codex. The operator can clarify the card and unblock it.
+The operator creates a free-form card in the Kanban dashboard or CLI and assigns a developer. The developer reads the card and checks that it contains a clear task or issue link and enough context to act. Repository work needs an identifiable repository and branch. For a GitHub issue card, the developer identifies the repository from the issue path and checks its default branch if the card gives no starting branch. If the card asks to update a PR, the developer verifies the PR and its actual head repository and branch, including forks. If anything essential is missing, ambiguous, or conflicting, the developer blocks the card with a specific question before starting Codex. The operator can clarify the card and unblock it.
 
-The Developer runs `codex_runner.py run CARD_ID RUN_ID --instruction-file TASK_FILE`, with the task and relevant excerpts in a Markdown file. Describe the expected work and any existing PR, required base, or predecessor in that file. Hermes owns the card's workspace and its cleanup. Codex prepares any additional checkouts inside that workspace and preserves deliverables as card attachments or durable links.
+The Developer runs `codex_runner.py run CARD_ID RUN_ID --instruction-file TASK_FILE`, with the task and relevant excerpts in a Markdown file. Describe the expected work and any existing PR, required base, or predecessor in that file. Hermes owns the card's workspace and its cleanup. Codex prepares the needed checkouts inside that workspace and preserves deliverables as card attachments or durable links.
 
 Codex returns its summary, test results, and a list of published PR URLs. A local deliverable has an empty list. The launcher passes the PR links to the Reviewer. The Reviewer examines each live PR head and records the head reviewed. The effective input and run results stay in the card's local run directory.
 
-## Manifest-based multi-repository work
+## Multi-repository work
 
-An approved project can span several repositories. Codex uses the task and project guidance to choose the checkouts and publishes PRs using the project's approved bases. When a GitHub App is configured, the launcher supplies authentication from the App's configured repository list, scoped to the project's PR repositories or the native board repository.
+An approved project can span several repositories. Codex uses the task and project guidance to choose the checkouts and publishes PRs using the project's approved bases. When a GitHub App is configured, the launcher supplies authentication from the App's configured repository list, scoped to the PR repositories configured in the project workflow.
 
 Include each PR link in the handoff. The Reviewer can inspect the diff on GitHub or check out the PR locally.
 
@@ -60,7 +60,7 @@ When the worker’s network policy blocks a required host, the Developer names t
 The Reviewer assesses the live PRs or the local deliverable. For PRs, the review records the exact heads accepted in `approved_prs`. The Coordinator checks those heads on GitHub before marking a draft ready or merging.
 
 - **Approved.** Call `kanban_complete`. A PR card is Done once it passes review.
-- **Fixable problem.** Call `kanban_request_changes` with specific findings. Hermes returns the card to the developer for a fresh run in the existing worktree.
+- **Fixable problem.** Call `kanban_request_changes` with specific findings. Hermes returns the card to the developer for a fresh run in the card's scratch directory.
 - **Unclear requirement or disputed decision.** Block the card with a specific question for the operator.
 
 ### Temporary PR bases

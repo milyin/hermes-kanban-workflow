@@ -76,10 +76,10 @@ class ProxyCronTest(unittest.TestCase):
         client.request.return_value = {"rateLimits": {"primary": {
             "usedPercent": 50, "windowDurationMins": 60, "resetsAt": 4000,
         }}}
-        with patch.object(proxy_cron, "workspace", return_value=Path("/test/workspace")), \
+        with patch.object(proxy_cron, "installation_root", return_value=Path("/test/workspace")), \
                 patch.object(proxy_cron, "codex_env", return_value={}), \
                 patch.object(proxy_cron, "app_server", return_value=nullcontext((client, None))), \
-                patch.object(proxy_cron, "policy", return_value={"quota_policy": "paced"}), \
+                patch.object(proxy_cron, "quota_settings", return_value=("codex", "paced")), \
                 patch.object(proxy_cron.time, "time", return_value=1500), \
                 patch.object(sys, "argv", ["proxy_cron.py", "--quota"]), redirect_stdout(StringIO()) as output:
             self.assertEqual(0, proxy_cron.main())
@@ -191,8 +191,8 @@ jobs:
         elements = jobs["strategic"]["elements"]
         plan, extra = elements["plan"], elements["extra-plan"]
         with patch.object(proxy_cron, "scheduled_run", return_value={"summary": "Planned work"}) as run:
-            self.assertEqual("Planned work", proxy_cron.run_element(plan, None, None, {}))
-            self.assertEqual("Planned work", proxy_cron.run_element(extra, None, None, {}))
+            self.assertEqual("Planned work", proxy_cron.run_element(plan, None, {}))
+            self.assertEqual("Planned work", proxy_cron.run_element(extra, None, {}))
         self.assertEqual([
             call("architect", "Review the project plan.", toolsets=plan["toolsets"]),
             call("5_ops-audit", "Review the project plan.", toolsets=plan["toolsets"]),
@@ -224,7 +224,7 @@ jobs:
                 proxy_cron.WorkflowError("hermes: Error: No profile named 'missing-profile'"), completed,
         ]) as chat, redirect_stdout(StringIO()) as output:
             result = proxy_cron.run_due(jobs, self.state, first, timezone.utc,
-                                       lambda element: proxy_cron.run_element(element, home, self.project, {}))
+                                       lambda element: proxy_cron.run_element(element, home, {}))
         self.assertEqual(1, result)
         self.assertEqual([
             ["hermes", "-p", "missing-profile", "chat"], ["hermes", "-p", "5_ops-audit", "chat"],
@@ -291,15 +291,15 @@ jobs:
                     {"admitted": False}, {"admitted": True}, {"admitted": False}, {"admitted": True},
                     proxy_cron.WorkflowError("Quota unavailable"),
                 ]) as quota:
-            self.assertEqual("Planned work", proxy_cron.run_element(plan, None, None, {}))
+            self.assertEqual("Planned work", proxy_cron.run_element(plan, None, {}))
             quota.assert_not_called()
-            self.assertIn("paused", proxy_cron.run_element(notes, None, None, {}))
+            self.assertIn("paused", proxy_cron.run_element(notes, None, {}))
             chat.assert_not_called()
-            self.assertEqual("Reviewed notes", proxy_cron.run_element(notes, None, None, {}))
-            self.assertIn("paused", proxy_cron.run_element(flow, None, None, {}))
-            self.assertEqual("Planned work", proxy_cron.run_element(flow, None, None, {}))
+            self.assertEqual("Reviewed notes", proxy_cron.run_element(notes, None, {}))
+            self.assertIn("paused", proxy_cron.run_element(flow, None, {}))
+            self.assertEqual("Planned work", proxy_cron.run_element(flow, None, {}))
             with self.assertRaisesRegex(proxy_cron.WorkflowError, "Quota unavailable"):
-                proxy_cron.run_element(flow, None, None, {})
+                proxy_cron.run_element(flow, None, {})
         self.assertEqual([
             call("architect", plan["prompt"], toolsets="kanban"),
             call("coordinator", flow["prompt"], toolsets=flow["toolsets"]),

@@ -14,7 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import github_app
-import project
+import deployment
 import roles
 import workprompts
 from codex_session import WorkflowError
@@ -23,9 +23,9 @@ from codex_session import WorkflowError
 HEAD = "a" * 40
 OLD_HEAD = "b" * 40
 URL = "https://github.com/example/project/pull/42"
-MANIFEST = {"board": "example", "operator": "operator", "workspace": {
+MANIFEST = {"board": "example", "operator": "operator", "repositories": [{
     "url": "example/project", "final_branch": "develop", "approvers": ["operator"],
-}}
+}]}
 
 
 def review(state="APPROVED", sha=HEAD, actor_type="User", review_id=1):
@@ -151,6 +151,11 @@ class RolesTest(unittest.TestCase):
             self.assertEqual(("merge_conflict", 2, "developer"),
                              (result["status"], result["review_run_id"], result["implementer"]))
             self.assertIn(f"example/project#42 at {HEAD}", result["reason"])
+            card["task"]["workspace_kind"] = "worktree"
+            pull.reset_mock()
+            with self.assertRaisesRegex(WorkflowError, "new scratch card"):
+                roles.conflict_handoff(args)
+            pull.assert_not_called()
 
     def test_reviewer_completion_readies_only_the_current_accepted_handoff(self):
         args = roles.parser().parse_args(["--role", "reviewer", "finish-review", "t_a", "2"])
@@ -223,34 +228,27 @@ class RolesTest(unittest.TestCase):
             for entry in ({"base_branch": "develop", "approvers": ["operator"]},
                           {"base_branch": "develop", "final_branch": "develop"}):
                 with self.subTest(entry=entry):
-                    policy = {**MANIFEST, "workspace": {"url": "example/project", **entry}}
+                    policy = {**MANIFEST, "repositories": [{"url": "example/project", **entry}]}
                     with self.assertRaisesRegex(WorkflowError, "No final-branch merge authority"):
                         roles.inspect_release(policy, URL, HEAD, merged=False)
         api.assert_not_called()
 
-    def test_plain_repository_plans_from_committed_agents(self):
+    def test_reads_committed_project_workflow_document(self):
         with TemporaryDirectory() as temporary:
-            root = Path(temporary).resolve() / "source"
-            root.mkdir()
-            roles.git(root, "init", "--initial-branch=main")
-            (root / "AGENTS.md").write_text("Review the parser first.\n")
-            roles.git(root, "add", "AGENTS.md")
-            roles.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+            root = Path(temporary).resolve()
+            home = deployment.deployment_home(root)
+            directory = workprompts.initialize(root / ".hermes-kanban-project-workflow")
+            workprompts.register(home, directory)
+            document = directory / "AGENTS.md"
+            document.write_text("Review the parser first.\n")
+            roles.git(directory, "add", "AGENTS.md")
+            roles.git(directory, "-c", "user.name=Test", "-c", "user.email=test@example.org",
                       "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-m", "Instructions")
-            (root / "AGENTS.md").write_text("Uncommitted draft")
-            with project.installation_lock(root, external=True) as home:
-                project.bind_workspace(root, home)
-                roles.save(home / project.PLAIN_REPOSITORY_FILE, {"slug": "source", "name": "Source", "board": "default",
-                                                                  "evidence_repositories": ["example/shared"]})
+            document.write_text("Uncommitted draft")
             with patch.object(roles, "hermes_home", return_value=home), \
-                    patch.object(roles, "command", return_value='{"type":"result","exit_code":0,"text":"Plan"}'):
-                settings, revision = roles.policy_and_revision()
-                self.assertEqual(["AGENTS.md"], settings["authoritative_docs"])
-                self.assertNotIn("url", settings["workspace"])
-                self.assertEqual("Review the parser first.\n",
+                    patch.object(roles, "workprompt_repository", return_value=directory):
+                self.assertEqual("Review the parser first.",
                                  roles.project_document(SimpleNamespace(path="AGENTS.md"))["text"])
-                self.assertEqual({"status": "reconciled", "summary": "Plan\n"},
-                                 roles.scheduled_run("architect", "Plan from project guidance."))
 
     def test_app_only_project_settings_keep_the_default_worker_sandbox(self):
         import codex_runner
@@ -295,8 +293,8 @@ class RolesTest(unittest.TestCase):
             workspace = Path(temporary).resolve() / "workspace"
             workspace.mkdir()
             (workspace / "AGENTS.md").write_text("UNAPPROVED LOCAL DIRECTIONS")
-            with project.installation_lock(workspace, external=True) as home:
-                project.bind_workspace(workspace, home)
+            home = deployment.deployment_home(workspace)
+            home.mkdir()
             state = home / "kanban-workflow" / "coordinator-scheduled-session.json"
             roles.save(state, {"session_id": "old-gateway-session", "cwd": str(workspace)})
 
@@ -304,7 +302,7 @@ class RolesTest(unittest.TestCase):
             prompts = []
 
             def launch(argv, *, cwd, env, timeout):
-                self.assertFalse(cwd.is_relative_to(workspace))
+                self.assertTrue(cwd.is_relative_to(home / "cache" / "scratch"))
                 self.assertFalse((cwd / "AGENTS.md").exists())
                 self.assertEqual(argv[argv.index("--in") + 1], str(cwd))
                 self.assertNotIn("--no-restore-cwd", argv)
@@ -316,35 +314,33 @@ class RolesTest(unittest.TestCase):
                 prompts.append(argv[argv.index("-q") + 1])
                 self.assertEqual(env["TERMINAL_CWD"], str(cwd))
                 self.assertEqual(env["HERMES_KANBAN_HOME"], str(home))
-                self.assertEqual(env["HERMES_KANBAN_WORKSPACE"], str(workspace))
                 return '{"type":"result","exit_code":0,"text":"Reconciled the board","session_id":"gateway-session-id"}'
 
-            with patch.object(project, "approved_ref", return_value="refs/remotes/origin/main"), \
-                    patch.object(roles, "hermes_home", return_value=home), \
+            with patch.object(roles, "hermes_home", return_value=home), \
                     patch.object(roles, "lock", return_value=nullcontext(object())), \
-                    patch.object(roles, "policy_and_revision",
-                                 side_effect=[(manifest, HEAD)] * 2 + [(manifest, OLD_HEAD)] * 4), \
-                    patch.object(roles, "git", side_effect=["https://github.com/example/project.git", ""] * 3) as git, \
+                    patch.object(roles, "policy", return_value=manifest), \
+                    patch.object(roles, "workprompt_repository", return_value=workspace), \
+                    patch.object(roles, "git") as git, \
                     patch.object(roles, "command", side_effect=launch):
                 self.assertEqual(roles.scheduled_run("coordinator", "Project coordination prompt.")["status"], "reconciled")
                 self.assertEqual(roles.scheduled_run("queue-audit", "Project coordination prompt.")["status"], "reconciled")
                 self.assertEqual(roles.scheduled_run("architect", "Plan the project.")["status"], "reconciled")
             self.assertEqual(3, len(launches))
-            self.assertEqual(f"Kanban board: {manifest['board']}\nProject checkout: {workspace}\n"
-                             f"Project revision: {HEAD}\n\nProject coordination prompt.", prompts[0])
+            self.assertTrue(prompts[0].startswith(f"Kanban board: {manifest['board']}\nProject workflow: {workspace}\n"))
+            self.assertIn("Project repositories:", prompts[0])
             self.assertTrue(prompts[1].endswith("\n\nProject coordination prompt."))
             self.assertTrue(all(not path.exists() for path in launches))
             self.assertEqual("old-gateway-session", roles.load(state)["session_id"])
             self.assertFalse((home / "kanban-workflow" / "coordinator-scheduled-revision.json").exists())
-            self.assertTrue(all(call.args[0] == workspace for call in git.call_args_list))
+            git.assert_not_called()
 
     def test_manual_memory_review_discovers_profiles_and_reports_failures(self):
         with TemporaryDirectory() as temporary, patch.dict(os.environ):
             parent = Path(temporary).resolve()
             workspace = parent / "workspace"
             workspace.mkdir()
-            with project.installation_lock(workspace, external=True) as home:
-                project.bind_workspace(workspace, home)
+            home = deployment.deployment_home(workspace)
+            home.mkdir()
             workprompts.register(home, workprompts.initialize(parent / "project-workflow"))
             profiles = ("architect", "coordinator", "developer", "qa-checker", "reviewer")
             for profile in profiles:
@@ -356,7 +352,7 @@ class RolesTest(unittest.TestCase):
             def launch(argv, *, cwd, env, timeout):
                 self.assertEqual(["hermes", "-p"], argv[:2])
                 profile = argv[2]
-                self.assertFalse(cwd.is_relative_to(workspace))
+                self.assertTrue(cwd.is_relative_to(home / "cache" / "scratch"))
                 self.assertEqual(str(cwd), env["TERMINAL_CWD"])
                 self.assertEqual("0", env["HERMES_ENABLE_PROJECT_PLUGINS"])
                 self.assertEqual(f"skills,{roles.MEMORY_TOOLSET}", argv[argv.index("--toolsets") + 1])
@@ -384,10 +380,10 @@ class RolesTest(unittest.TestCase):
             roles.save(home / "kanban-workflow" / "coordinator-scheduled-revision.json", "obsolete state")
             with patch.object(roles, "hermes_home", return_value=home), \
                     patch.object(sys, "argv", ["roles.py", "--role", "coordinator", "project"]), \
-                    patch.object(roles, "policy_and_revision", return_value=(MANIFEST, HEAD)), \
+                    patch.object(roles, "policy", return_value=MANIFEST), \
                     redirect_stdout(StringIO()) as output:
                 self.assertEqual(0, roles.main())
-            self.assertIn(HEAD, output.getvalue())
+            self.assertIn("example/project", output.getvalue())
 
     def test_retarget_changes_only_app_draft_base_after_verified_merge(self):
         parent = {"card": "t_b", "pr_url": URL.replace("42", "41"), "head_sha": OLD_HEAD, "branch": "kanban/t_b"}
