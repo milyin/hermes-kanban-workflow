@@ -448,7 +448,7 @@ def select_github_app(home):
         print(f"GitHub App setup could not finish. {error}", file=sys.stderr)
         return
     if action != "import":
-        print(f"GitHub App settings recorded locally at {revision}.")
+        print(f"GitHub App settings committed at {revision}.")
     if key_path is not None:
         print("Installed the GitHub App PEM in the host credentials directory.")
     elif not key_exists:
@@ -630,6 +630,8 @@ def main(argv=None):
             raise ValueError(f"HERMES_INSTALL_PARENT must match the template's parent directory {root}")
         home = deployment_home(root)
         require_dedicated_install_parent(home)
+        if args.mode == "init" and TEMPLATE != source_checkout(home):
+            raise ValueError("Run ./bootstrap.sh to install the shared workflow inside the Hermes runtime.")
         pending = home / FRESH_INSTALL_PENDING
         if pending.is_symlink():
             raise ValueError(f"The installation recovery marker must be a regular file inside {home}")

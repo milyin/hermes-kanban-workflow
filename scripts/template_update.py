@@ -106,7 +106,7 @@ def merge(repository, target, *, kind="template"):
                  f"user.name=Hermes {kind} update", "-c", "user.email=hermes@localhost", "merge",
                  "--no-edit", "--no-overwrite-ignore", "--", target, check=False)
     if result.stdout:
-        print(result.stdout, end="")
+        print(result.stdout, end="", flush=True)
     if result.returncode:
         if git_path(repository, "MERGE_HEAD").exists():
             raise ValueError(conflict_instructions(repository, kind))

@@ -133,12 +133,24 @@ class WorkspaceSetupTest(unittest.TestCase):
         self.assertEqual(sorted(["AGENTS.md", "README.md", *DEFAULTS]), self.repo_names(first))
         self.assertEqual(sorted(["README.md", *DEFAULTS]), self.repo_names(second))
         (self.workflow / "developer/prompt.md").write_text("New project guidance\n")
+        (self.workflow / "GOALS.md").write_text("Project goals\n")
         (self.workflow / "unrelated.txt").write_text("Keep local")
         commit_workflow_edits(self.workflow)
         sync_project_branch(self.workflow)
         self.assertEqual("New project guidance", git(self.bare, "show", f"{first}:developer/prompt.md"))
+        self.assertIn("GOALS.md", self.repo_names(first))
         self.assertNotIn("unrelated.txt", self.repo_names(first))
         self.assertNotEqual("New project guidance", git(self.bare, "show", f"{second}:developer/prompt.md"))
+
+    def test_memory_tool_publishes_immediately_on_the_installation_branch(self):
+        self.push_origin()
+        branch = self.initialize_installation(self.workflow, "main")
+        start = git(self.workflow, "rev-parse", "HEAD")
+        new = workprompts.edit_memory(self.workflow, "developer", expected_commit=start,
+                                     facts={"example": "Remember the project rule.\n"}, escalations={})
+        self.assertEqual(new, git(self.bare, "rev-parse", branch))
+        self.assertEqual("Remember the project rule.", git(self.bare, "show", f"{branch}:developer/memory/example.md"))
+        self.assertEqual(["README.md"], self.repo_names("main"))
 
     def test_empty_remote_gets_the_installation_branch_only(self):
         branch = self.initialize_installation(self.workflow, "main")

@@ -85,11 +85,14 @@ def commit_workflow_edits(repo):
         state, name = record[:2], record[3:]
         if state[0] not in (" ", "?"):
             raise ValueError("Commit or unstage the staged project workflow changes before automatic synchronization.")
-        if not (name in {"board.yaml", "codex-sandbox.yaml", "cron.yaml", "github-app.yaml", "repositories.yaml"}
-                or re.fullmatch(r"cron-prompts/.+\.md", name)
-                or re.fullmatch(r"[a-z0-9][a-z0-9_-]*/(?:prompt\.md|memory/[^/]+\.md|escalate/[^/]+\.(?:md|log))", name)):
-            continue
         path = repo / name
+        override = Path(name)
+        if any(part.startswith(".") for part in override.parts):
+            continue
+        if override.suffix not in {".md", ".yaml", ".yml"} and not (
+            re.fullmatch(r"[a-z0-9][a-z0-9_-]*/escalate/[^/]+\.log", name)
+        ):
+            continue
         if path.resolve() != path or state[1] not in ("M", "D", "?"):
             continue
         paths.append(name)

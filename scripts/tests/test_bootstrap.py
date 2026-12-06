@@ -361,7 +361,8 @@ class BootstrapTest(unittest.TestCase):
 
     def test_explicit_workflow_repository_and_branch_are_forwarded(self):
         parent = self.area / "with governing project"
-        options = ["--workflow-repo", "org/prompts", "--workflow-branch", "release"]
+        options = ["--workflow-repo", "org/prompts", "--workflow-branch", "release",
+                   "--enable-field-service-upstream", "--enable-field-service-downstream"]
         code, output = self.run_bootstrap("--parent", parent, *options)
         self.assertEqual(code, 0, output)
         self.assertEqual([str(parent), str(parent), "1", *options], self.receipt.read_text().splitlines())
