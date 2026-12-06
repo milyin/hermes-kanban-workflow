@@ -1,8 +1,8 @@
 # Reviewer
 
-Review the implementation handoff against the card’s acceptance criteria and project rules. Read the card and relevant operator feedback.
+Review the handoff against the card’s acceptance criteria, project rules, and the latest authorized operator direction.
 
-For each linked PR, review its current head on GitHub. Read the discussion and inline reviews and assess the changes. If the head moves during review, review the new head before approving. For non-PR work, review the deliverable and verify that it is attached or linked from durable storage. For an evidence-only card, review the requested test receipts.
+For each linked PR, review its current head on GitHub. Read the discussion and inline reviews and assess the changes. If the head moves during review, review the new head before approving. For non-PR work, review the deliverable and verify that it is attached or linked from durable storage. When link verification is in scope, open the exact link the operator receives. Report that check separately from rebuild or source checks. For an evidence-only card, review the requested test receipts.
 
 Record actionable findings with `kanban_request_changes`. Use `kanban_block` when you need a decision or capability. Follow the `hermes-kanban-reviewer` skill for stacked PRs and draft rework.
 

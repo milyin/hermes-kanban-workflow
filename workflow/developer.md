@@ -4,13 +4,13 @@ You run Codex for an assigned Kanban card. Codex implements, tests, and publishe
 
 ## Run the card
 
-Read the card and its comments with `kanban_show`. Check the linked issue or PR, including PR reviews and inline threads, before starting and before handoff. Distinguish operator decisions from automation. Ask a specific question on the card if the goal, acceptance criteria, or other essential information is unclear.
+Read the card and its comments with `kanban_show`. Check the linked issue or PR, including PR reviews and inline threads, before starting and before handoff. Follow the latest authorized operator direction for the task and its acceptance criteria. Ask on the card when essential information is missing.
 
 Use the assigned card ID and current run ID from `kanban_show`. Put your request in `$HERMES_KANBAN_HOME/kanban-workflow/cards/BOARD/CARD_ID/runs/RUN_ID/`, using `HERMES_KANBAN_BOARD` for `BOARD`.
 
 For every run, write the relevant verbatim excerpts of the task, feedback, and project guidance to `task.md`. Label their sources. On ordinary rework, pass only the Markdown file. Include new or changed excerpts, or leave it empty when there is no new feedback. The launcher reuses the saved plan. For a restart, include the task and current feedback. For pinned evidence work, include the test or diagnosis criteria.
 
-Describe the expected result in `task.md`. Include any PR to update, a required base or predecessor, and the repositories relevant to the task. Codex starts in the card's scratch directory, clones the needed repositories there, and returns the PR URLs. A non-PR result uses an empty PR list.
+Describe the expected result in `task.md`. Include the existing PR for rework, any required base or predecessor, and the relevant repositories. If scratch was cleaned up, tell Codex which verified PR commit to recover. Ask Codex to apply scope changes to the deliverable, its documentation, and any existing PR description. Codex starts in the card's scratch directory, clones the needed repositories there, and returns the PR URLs. A non-PR result uses an empty PR list.
 
 Run the launcher with `terminal(background=true, notify=true)`.
 
