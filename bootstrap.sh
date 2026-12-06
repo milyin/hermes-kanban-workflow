@@ -239,7 +239,17 @@ main() {
         [[ -d $legacy/.git && ! -L $legacy/.git ]] ||
             fail "The external workflow must be an independent checkout to move it into Hermes."
         update_template "$legacy" "$ref" "$parent"
-        mv -- "$legacy" "$template"
+        if [[ -w $legacy ]]; then
+            mv -- "$legacy" "$template"
+        else
+            # macOS requires write access on a directory when changing its parent.
+            chmod u+w "$legacy"
+            if ! mv -- "$legacy" "$template"; then
+                chmod u-w "$legacy"
+                fail "Could not move the existing workflow source into the Hermes runtime."
+            fi
+            chmod u-w "$template"
+        fi
     else
         if completed_deployment "$parent"; then
             fail "This Hermes installation is already bound to another workflow checkout. Preserve it and choose a different installation directory."

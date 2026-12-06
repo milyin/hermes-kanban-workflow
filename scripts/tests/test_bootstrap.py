@@ -247,11 +247,15 @@ class BootstrapTest(unittest.TestCase):
         self.assertFalse((parent / TEMPLATE).exists())
 
         self.env["BOOTSTRAP_UPDATE_STATUS"] = "0"
+        legacy.chmod(0o500)
         code, output = self.run_bootstrap("--parent", parent)
         self.assertEqual(0, code, output)
         self.assertEqual(["0", "--deployment-root", str(parent)], self.update_receipt.read_text().splitlines())
         self.assertFalse(legacy.exists())
-        self.assertEqual(previous, self.git(parent / TEMPLATE, "rev-parse", "HEAD"))
+        migrated = parent / TEMPLATE
+        self.addCleanup(migrated.chmod, 0o700)
+        self.assertEqual(0, migrated.stat().st_mode & 0o200)
+        self.assertEqual(previous, self.git(migrated, "rev-parse", "HEAD"))
 
     def test_completed_checkout_remains_installed_and_pending_setup_fast_forwards(self):
         parent = self.area / "bound tracking branch"
