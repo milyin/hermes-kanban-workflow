@@ -100,7 +100,21 @@ update_template() {
         require_update_upstream "$template" "$branch" "$ref"
         [[ -f $template/update.sh && ! -L $template/update.sh ]] ||
             fail "The existing template has no updater: $template"
-        bash "$template/update.sh" --deployment-root "$parent" </dev/null
+        if [[ -f "$template/scripts/field_service.py" ]]; then
+            # The old updater may already have merged the new layout before setup was interrupted.
+            revision=$(git -C "$template" rev-parse HEAD)
+            if [[ $(git -C "$template" rev-parse --verify --quiet refs/hermes/runtime-update-pending) == "$revision" ]]; then
+                HERMES_TEMPLATE_UPDATE_COMMIT=$revision bash "$template/install.sh" update </dev/null
+                git -C "$template" update-ref --stdin <<EOF
+update refs/hermes/runtime-source $revision
+delete refs/hermes/runtime-update-pending $revision
+EOF
+            elif [[ ! -r "$parent/.hermes-local/kanban-workflow/code/field_service.py" ]]; then
+                fail "The previous update has no recovery checkpoint. Restore its workflow source commit before retrying."
+            fi
+        else
+            bash "$template/update.sh" --deployment-root "$parent" </dev/null
+        fi
         return
     fi
     [[ $branch == "$ref" ]] ||
@@ -222,9 +236,9 @@ main() {
             update_template "$template" "$ref" "$parent"
         fi
     elif [[ -e $legacy || -L $legacy ]]; then
-        update_template "$legacy" "$ref" "$parent"
         [[ -d $legacy/.git && ! -L $legacy/.git ]] ||
             fail "The external workflow must be an independent checkout to move it into Hermes."
+        update_template "$legacy" "$ref" "$parent"
         mv -- "$legacy" "$template"
     else
         if completed_deployment "$parent"; then
