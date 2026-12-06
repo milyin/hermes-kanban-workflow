@@ -5,8 +5,7 @@ set -euo pipefail
 
 repository=https://github.com/milyin/hermes-kanban-workflow.git
 checkout_name=.hermes-kanban-workflow
-# Set this to main when the bootstrap is released on that branch.
-default_ref=project-aware-kanban
+default_ref=main
 staging=
 reserved=
 
@@ -160,7 +159,11 @@ main() {
                     fail "Use --project-ref refs/remotes/origin/BRANCH for the trusted project definition."
                 installer_args+=(--project-ref "$2")
                 shift 2 ;;
-            --workspace-repo|--workspace-branch|--workflow-repo|--workflow-branch)
+            --workspace-repo|--workflow-repo)
+                [[ $# -ge 2 ]] || fail "$1 requires a value"
+                installer_args+=("$1" "$2")
+                shift 2 ;;
+            --workspace-branch|--workflow-branch)
                 [[ $# -ge 2 && -n $2 ]] || fail "$1 requires a value"
                 installer_args+=("$1" "$2")
                 shift 2 ;;
@@ -189,11 +192,11 @@ main() {
         'The directory you choose will be the root of this local Hermes instance.' \
         '  The .hermes-local/ directory stores the runtime and state.' \
         '  .hermes-kanban-workflow/ holds the workflow managed by the installer.' \
-        '  The workspace GitHub repository supplies the code and project documents used by Kanban cards.' \
+        '  The project workspace supplies the code and project documents used by Kanban cards.' \
         '    .hermes-kanban-project-workspace/ supplies the Git worktrees for those cards.' \
-        '  The workflow GitHub repository supplies role prompts and settings in .hermes-kanban-project-workflow/' \
-        '    Setup adds, commits, and pushes missing workflow files to the chosen branch.' \
-        '  You choose a branch for each repository. Press Enter to use main.' >&2
+        '  The project workflow supplies role prompts and settings in .hermes-kanban-project-workflow/' \
+        '    Setup commits missing workflow files and pushes them if you choose a GitHub workflow repository.' \
+        '  At either repository prompt, press Enter to start with local Git. Branches default to main.' >&2
     while [[ -z $parent ]]; do
         printf 'Choose a dedicated installation directory, for example ~/HERMES_DEV/HERMES_KANBAN_PREBINDGEN.\n' >&2
         printf 'Enter an absolute path or a path relative to %s.\n' "$(pwd -P)" >&2

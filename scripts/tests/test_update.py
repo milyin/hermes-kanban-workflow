@@ -233,6 +233,21 @@ else:
         self.assertEqual("", self.git(self.source, "for-each-ref", "refs/heads/hermes-local"))
         self.assertEqual("", self.git(source, "for-each-ref", "refs/heads/hermes-project"))
 
+    def test_update_refreshes_template_when_project_workflow_uses_local_git(self):
+        _, checkout = self.project_workflow(self.runtime(self.template))
+        self.git(checkout, "remote", "remove", "project-origin")
+        local = self.commit_workflow_file(checkout, "reviewer/memory/regression.md", "Remember the local regression\n")
+        upstream = self.next_release()
+        log, env = self.fake_github()
+
+        updated = self.run_update("--create-pr", extra_env=env)
+
+        self.assertEqual(0, updated.returncode, updated.stderr)
+        self.assertIn("Project workflow uses local Git", updated.stdout)
+        self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD"))
+        self.assertEqual(local, self.git(checkout, "rev-parse", "HEAD"))
+        self.assertFalse(log.exists())
+
     def test_project_workflow_update_preserves_local_commits_and_fetches_the_tracked_branch(self):
         source, checkout = self.project_workflow(self.runtime(self.template))
         local = self.commit_workflow_file(checkout, "reviewer/memory/regression.md", "Remember the local regression\n")

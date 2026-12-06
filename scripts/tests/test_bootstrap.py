@@ -16,7 +16,8 @@ import unittest
 BOOTSTRAP = Path(__file__).resolve().parents[2] / "bootstrap.sh"
 ORIGIN = "https://github.com/milyin/hermes-kanban-workflow.git"
 OLD_ORIGIN = "git@github.com:milyin/HERMES_KANBAN_TEMPLATE.git"
-CURRENT = "project-aware-kanban"
+CURRENT = "main"
+ALTERNATE = "project-aware-kanban"
 TEMPLATE = ".hermes-kanban-workflow"
 OLD_TEMPLATE = "HERMES_KANBAN_TEMPLATE"
 
@@ -55,7 +56,7 @@ class BootstrapTest(unittest.TestCase):
         (self.remote / ".gitignore").write_text("/.hermes-local/\n")
         (self.remote / "version").write_text("first\n")
         self.commit("First release")
-        self.git(self.remote, "branch", "main")
+        self.git(self.remote, "branch", ALTERNATE)
 
     def git(self, checkout, *args):
         return subprocess.check_output(
@@ -120,8 +121,9 @@ class BootstrapTest(unittest.TestCase):
         self.assertIn("The directory you choose will be the root of this local Hermes instance.", output)
         self.assertIn(".hermes-local/ directory stores the runtime and state", output)
         self.assertIn(".hermes-kanban-workflow/ holds the workflow managed by the installer.", output)
-        self.assertIn("The workflow GitHub repository supplies role prompts and settings in .hermes-kanban-project-workflow/", output)
+        self.assertIn("The project workflow supplies role prompts and settings in .hermes-kanban-project-workflow/", output)
         self.assertIn(".hermes-kanban-project-workspace/ supplies the Git worktrees for those cards.", output)
+        self.assertIn("press Enter to start with local Git", output)
         self.assertIn(f"absolute path or a path relative to {self.area}", output)
         self.assertIn(f"Using {parent} as the local Hermes instance root.", output)
         self.assertNotIn(f"Using {self.area} as the local Hermes instance root.", output)
@@ -227,7 +229,7 @@ class BootstrapTest(unittest.TestCase):
 
         self.receipt.unlink()
         self.update_receipt.unlink()
-        code, output = self.run_bootstrap("--parent", parent, "--ref", "main")
+        code, output = self.run_bootstrap("--parent", parent, "--ref", ALTERNATE)
         self.assertNotEqual(0, code, output)
         self.assertIn(f"The existing template follows {CURRENT}", output)
         self.assertFalse(self.update_receipt.exists())
@@ -357,12 +359,19 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertEqual([str(parent), str(parent), "1", *options], self.receipt.read_text().splitlines())
 
-    def test_explicit_main_and_no_terminal_behavior(self):
+    def test_empty_repository_arguments_are_forwarded_to_the_wizard(self):
+        parent = self.area / "with local repositories"
+        options = ["--workspace-repo", "", "--workflow-repo", ""]
+        code, output = self.run_bootstrap("--parent", parent, *options)
+        self.assertEqual(code, 0, output)
+        self.assertEqual([str(parent), str(parent), "1", *options], self.receipt.read_text().splitlines())
+
+    def test_explicit_alternate_branch_and_no_terminal_behavior(self):
         parent = self.area / "future"
-        code, output = self.run_bootstrap("--parent", parent, "--ref", "main")
+        code, output = self.run_bootstrap("--parent", parent, "--ref", ALTERNATE)
         self.assertEqual(code, 0, output)
         self.assertIn(f"Using {parent} as the local Hermes instance root.", output)
-        self.assertEqual(self.git(parent / TEMPLATE, "branch", "--show-current"), "main")
+        self.assertEqual(self.git(parent / TEMPLATE, "branch", "--show-current"), ALTERNATE)
         unattended = self.area / "unattended"
         result = subprocess.run(
             ["bash", "-s", "--", "--parent", str(unattended)], input=BOOTSTRAP.read_bytes(),

@@ -85,19 +85,18 @@ class InstallerWizardTest(unittest.TestCase):
                 return self.workflow
 
             install_call = stack.enter_context(patch.object(install, "install", side_effect=lambda *a, **k: calls.append("install")))
-            clone_source = stack.enter_context(patch.object(install, "clone_workspace", side_effect=acquire_workspace))
-            clone_workflow = stack.enter_context(patch.object(install, "clone_workprompts", side_effect=acquire_workflow))
+            clone_source = stack.enter_context(patch.object(install, "acquire_workspace", side_effect=acquire_workspace))
+            clone_workflow = stack.enter_context(patch.object(install, "acquire_workprompts", side_effect=acquire_workflow))
             publish = stack.enter_context(patch.object(install, "publish_workprompts"))
-            create = stack.enter_context(patch.object(install, "create_workspace", return_value=self.workspace))
 
             stack.enter_context(redirect_stdout(out))
             stack.enter_context(redirect_stderr(err))
             self.assertEqual(status, install.main(list(argv)), err.getvalue())
-        return prompt, install_call, clone_source, clone_workflow, publish, create, calls, out.getvalue(), err.getvalue()
+        return prompt, install_call, clone_source, clone_workflow, publish, calls, out.getvalue(), err.getvalue()
 
     def test_interactive_setup_requests_each_git_repo_and_defaults_each_branch_to_main(self):
         result = self.run_installer(answers=("Example/code", "", "git@github.com:Example/roles.git", ""))
-        prompt, install_call, source, workflow, publish, create, calls, output, _ = result
+        prompt, install_call, source, workflow, publish, calls, output, _ = result
         labels = [call.args[0] for call in prompt.call_args_list]
         self.assertIn("source code", labels[0])
         self.assertIn("Project workspace branch [main]", labels[1])
@@ -107,18 +106,17 @@ class InstallerWizardTest(unittest.TestCase):
         source.assert_called_once_with(self.root, "https://github.com/Example/code.git", "main")
         workflow.assert_called_once_with(self.workflow, "git@github.com:Example/roles.git", "main")
         publish.assert_not_called()
-        create.assert_not_called()
         self.assertEqual(["workspace", "workflow", "install"], calls)
         install_call.assert_called_once_with(self.workspace, None, "init", False, False, None,
                                              workprompts=self.workflow, workflow_branch="main")
         self.assertIn(project.WORKSPACE_NAME, output)
         self.assertIn(install.WORKPROMPTS_NAME, output)
-        self.assertIn("commits and pushes missing role prompts and sandbox settings", output)
+        self.assertIn("commits missing role prompts and sandbox settings", output)
 
     def test_bootstrap_setup_allows_same_repo_and_branch_in_separate_checkouts(self):
         result = self.run_installer(answers=("example/common", "feature/policy", "example/common", "feature/policy"),
                                     managed=True)
-        _, _, source, workflow, _, _, _, output, _ = result
+        _, _, source, workflow, _, _, output, _ = result
         source.assert_called_once_with(self.root, "https://github.com/example/common.git", "feature/policy")
         workflow.assert_called_once_with(self.workflow, "https://github.com/example/common.git", "feature/policy")
         self.assertNotIn("Hermes Kanban Workflow setup", output)
@@ -127,7 +125,7 @@ class InstallerWizardTest(unittest.TestCase):
     def test_unattended_requires_both_repositories_before_cloning(self):
         for flags in ([], self.flags[:4]):
             with self.subTest(flags=flags):
-                prompt, installer, source, workflow, _, _, _, _, error = self.run_installer(flags, tty=False, status=1)
+                prompt, installer, source, workflow, _, _, _, error = self.run_installer(flags, tty=False, status=1)
                 self.assertIn("Unattended setup requires", error)
                 self.assertIn("--workflow-repo", error)
                 for operation in (prompt, installer, source, workflow):
@@ -139,7 +137,7 @@ class InstallerWizardTest(unittest.TestCase):
                 ([], "main", "main"), (["--workspace-branch", "develop"], "develop", "main"),
                 (["--workflow-branch", "policy/stable"], "main", "policy/stable")):
             with self.subTest(extra=extra):
-                prompt, installer, source, workflow, _, _, _, _, _ = self.run_installer([*flags, *extra])
+                prompt, installer, source, workflow, _, _, _, _ = self.run_installer([*flags, *extra])
                 prompt.assert_not_called()
                 source.assert_called_once_with(self.root, "https://github.com/Example/code.git", workspace_branch)
                 workflow.assert_called_once_with(self.workflow, "https://github.com/Example/roles.git", workflow_branch)
@@ -147,7 +145,7 @@ class InstallerWizardTest(unittest.TestCase):
 
     def test_unattended_setup_uses_explicit_distinct_branches(self):
         result = self.run_installer(["init", "--non-interactive", *self.flags])
-        prompt, installer, source, workflow, publish, _, calls, _, _ = result
+        prompt, installer, source, workflow, publish, calls, _, _ = result
         prompt.assert_not_called()
         source.assert_called_once_with(self.root, "https://github.com/Example/code.git", "develop")
         workflow.assert_called_once_with(self.workflow, "https://github.com/Example/roles.git", "policy/stable")
@@ -197,19 +195,39 @@ class InstallerWizardTest(unittest.TestCase):
         workflow_local[2].assert_not_called()
         workflow_local[3].assert_not_called()
 
-    def test_workspace_creation_requires_github_identity_and_confirmation(self):
-        answers = ("create", "develop", "example/roles", "main", "example/source", "", "yes")
-        result = self.run_installer(answers=answers)
-        prompt, installer, source, workflow, _, creation, _, _, _ = result
-        source.assert_not_called()
-        creation.assert_called_once_with(self.root, "example/source", "private", branch="develop")
-        workflow.assert_called_once_with(self.workflow, "https://github.com/example/roles.git", "main")
-        self.assertIn("Create private GitHub repository example/source and push develop", prompt.call_args.args[0])
-        installer.assert_called_once()
-        declined = self.run_installer(answers=(*answers[:-1], ""), status=1)
-        self.assertIn("Installation cancelled", declined[-1])
-        declined[5].assert_not_called()
-        declined[3].assert_not_called()
+    def test_blank_repository_prompts_select_local_git_independently(self):
+        for workspace, workflow in (("", ""), ("example/code", ""), ("", "example/roles")):
+            with self.subTest(workspace=workspace, workflow=workflow):
+                result = self.run_installer(answers=(workspace, "", workflow, ""))
+                prompt, installer, source, prompts, _, _, _, _ = result
+                for index in (0, 2):
+                    label = prompt.call_args_list[index].args[0]
+                    self.assertIn("press Enter for a new local Git repository", label)
+                    self.assertNotIn("create", label)
+                source.assert_called_once_with(self.root, f"https://github.com/{workspace}.git" if workspace else None,
+                                               "main")
+                prompts.assert_called_once_with(self.workflow, f"https://github.com/{workflow}.git" if workflow else None,
+                                                "main")
+                installer.assert_called_once()
+
+    def test_blank_repository_choices_initialize_workspace_and_workflow(self):
+        def publish_inside_install(*args, workprompts, workflow_branch):
+            install.publish_workprompts(workprompts, workflow_branch, sandbox_policy=install.default_sandbox_policy())
+
+        with patch.dict(os.environ, {"HERMES_INSTALL_PARENT": ""}), \
+                patch.object(install, "install", side_effect=publish_inside_install), redirect_stdout(StringIO()):
+            self.assertEqual(0, install.main(["init", "--non-interactive", "--workspace-repo", "",
+                                             "--workspace-branch", "develop", "--workflow-repo", "",
+                                             "--workflow-branch", "policy/stable"]))
+        self.assertEqual("develop", git(self.workspace, "branch", "--show-current"))
+        self.assertEqual("policy/stable", git(self.workflow, "branch", "--show-current"))
+        self.assertEqual("", git(self.workspace, "remote"))
+        self.assertEqual("", git(self.workflow, "remote"))
+        worktree = self.root / "card worktree"
+        git(self.workspace, "worktree", "add", "--detach", str(worktree), "HEAD")
+        self.assertEqual(git(self.workspace, "rev-parse", "HEAD"), git(worktree, "rev-parse", "HEAD"))
+        self.assertEqual({"codex-sandbox.yaml", *(f"{role}/prompt.md" for role in install.PROFILE_DISTRIBUTIONS)},
+                         set(git(self.workflow, "ls-tree", "-r", "--name-only", "HEAD").splitlines()))
 
     def bind_existing(self, *, manifest=False):
         checkout(self.workspace, "example/workspace")
@@ -233,7 +251,7 @@ class InstallerWizardTest(unittest.TestCase):
         self.bind_existing()
         for mode in ("update", "check"):
             with self.subTest(mode=mode):
-                prompt, installer, clone_source, clone_workflow, _, _, _, _, _ = self.run_installer([mode])
+                prompt, installer, clone_source, clone_workflow, _, _, _, _ = self.run_installer([mode])
                 for operation in (prompt, clone_source, clone_workflow):
                     operation.assert_not_called()
                 installer.assert_called_once_with(self.workspace, None, mode, False, False, None, workprompts=None)
@@ -279,7 +297,7 @@ class InstallerWizardTest(unittest.TestCase):
 
     def test_existing_manifest_deployment_keeps_its_pinned_ref_without_prompting(self):
         self.bind_existing(manifest=True)
-        prompt, installer, clone_source, clone_workflow, _, _, _, _, _ = self.run_installer(["check"])
+        prompt, installer, clone_source, clone_workflow, _, _, _, _ = self.run_installer(["check"])
         for operation in (prompt, clone_source, clone_workflow):
             operation.assert_not_called()
         installer.assert_called_once_with(self.workspace, MANIFEST, "check", False, False,
@@ -289,7 +307,7 @@ class InstallerWizardTest(unittest.TestCase):
         home = self.bind_existing()
         (home / install.FRESH_INSTALL_PENDING).write_text("pending\n")
         result = self.run_installer(["init", *self.flags], tty=False)
-        self.assertEqual(["workspace", "workflow", "install"], result[6])
+        self.assertEqual(["workspace", "workflow", "install"], result[5])
         result[1].assert_called_once_with(self.workspace, None, "init", True, False, None,
                                          workprompts=self.workflow, workflow_branch="policy/stable")
         self.assertIn("Finish the interrupted setup", self.run_installer(["check"], status=1)[-1])
