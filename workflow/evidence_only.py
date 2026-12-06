@@ -123,14 +123,14 @@ def evidence_dispatch(home, board_slug):
 
 def dispatch_main():
     # Run a normal Hermes dispatch tick against the deployment home.
-    board_slug, limit = sys.argv[1:]
+    board_slug, = sys.argv[1:]
     home = Path(os.environ["HERMES_KANBAN_HOME"])
     os.environ["HERMES_HOME"] = str(home)
     from hermes_cli.kanban import kanban_command
 
     with evidence_dispatch(home, board_slug):
         return kanban_command(Namespace(kanban_action="dispatch", board=board_slug,
-                                        max=int(limit), dry_run=False, json=True))
+                                        max=None, dry_run=False, json=True))
 
 
 if __name__ == "__main__":

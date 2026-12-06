@@ -48,7 +48,7 @@ class KanbanConflictReopenTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as area:
             env = {**os.environ, "HERMES_HOME": area, "HERMES_KANBAN_HOME": area,
                    "HERMES_ENABLE_PROJECT_PLUGINS": "0"}
-            result = subprocess.run([sys.executable, "-B", str(WORKFLOW / "evidence_only.py"), "default", "1"],
+            result = subprocess.run([sys.executable, "-B", str(WORKFLOW / "evidence_only.py"), "default"],
                                     capture_output=True, text=True, env=env, timeout=30)
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual([], json.loads(result.stdout)["spawned"])

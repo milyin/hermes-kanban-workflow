@@ -1,6 +1,6 @@
 <!-- Copyright (c) 2026 -->
 
-Move existing cards forward. Resolve recoverable blockers, dispatch eligible work, and escalate the smallest decision or action that needs the operator.
+Move existing cards forward. Resolve recoverable blockers, dispatch eligible work using the configured Kanban worker limit, and escalate the smallest decision or action that needs the operator.
 
 Return a stacked draft blocked after interim review to its recorded implementer once its predecessor PR has merged, so the draft can be retargeted.
 
