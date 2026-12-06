@@ -61,7 +61,9 @@ if [[ -n "$deployment_root" ]]; then
     export HERMES_HOME="$workflow_home" HERMES_KANBAN_HOME="$workflow_home" CODEX_HOME="$workflow_home/codex"
 fi
 if [[ -z ${HERMES_KANBAN_BOARD-} ]]; then
-    HERMES_KANBAN_BOARD=$("$workflow_python" "$template/scripts/deployment.py" --board "$workflow_home")
+    deployment="$workflow_home/kanban-workflow/code/deployment.py"
+    [[ -r "$deployment" ]] || deployment="$template/scripts/deployment.py"
+    HERMES_KANBAN_BOARD=$("$workflow_python" "$deployment" --board "$workflow_home")
     export HERMES_KANBAN_BOARD
 fi
 python="${HERMES_WORKFLOW_PYTHON:-$workflow_python}"

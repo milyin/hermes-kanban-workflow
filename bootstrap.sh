@@ -4,7 +4,6 @@
 set -euo pipefail
 
 repository=https://github.com/milyin/hermes-kanban-workflow.git
-checkout_name=.hermes-kanban-workflow
 default_ref=main
 staging=
 reserved=
@@ -148,7 +147,7 @@ except (OSError, RuntimeError) as error:
 }
 
 main() {
-    local parent= ref=$default_ref template input status
+    local parent= ref=$default_ref template legacy input status
     local installer_args=()
     while (( $# )); do
         case $1 in
@@ -160,12 +159,15 @@ main() {
                 [[ $# -ge 2 && -n $2 ]] || fail "$1 requires a value"
                 installer_args+=("$1" "$2")
                 shift 2 ;;
+            --enable-field-service-upstream|--enable-field-service-downstream)
+                installer_args+=("$1")
+                shift ;;
             --parent|--ref)
                 [[ $# -ge 2 && -n $2 ]] || fail "$1 requires a value"
                 if [[ $1 == --parent ]]; then parent=$2; else ref=$2; fi
                 shift 2 ;;
             -h|--help)
-                printf 'Usage: bootstrap.sh [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH]\n'
+                printf 'Usage: bootstrap.sh [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH] [--enable-field-service-upstream] [--enable-field-service-downstream]\n'
                 return ;;
             *) fail "Unknown option: $1" ;;
         esac
@@ -184,11 +186,11 @@ main() {
         'Hermes Kanban Workflow setup' \
         'The directory you choose will be the root of this local Hermes instance.' \
         '  The .hermes-local/ directory stores the runtime and state.' \
-        '  .hermes-kanban-workflow/ holds the workflow managed by the installer.' \
+        '  The shared workflow is installed inside .hermes-local/.' \
         '  Hermes creates a scratch directory for each card to clone the repositories it needs.' \
         '  The project workflow supplies repository settings, role prompts, and memory in .hermes-kanban-project-workflow/' \
         '    Setup commits missing workflow files and pushes them if you choose a GitHub workflow repository.' \
-        '  At the repository prompt, press Enter to start with local Git. The branch defaults to main.' >&2
+        '  The workflow starting branch defaults to main. Setup creates a branch for this installation.' >&2
     while [[ -z $parent ]]; do
         printf 'Choose a dedicated installation directory, for example ~/HERMES_DEV/HERMES_KANBAN_PREBINDGEN.\n' >&2
         printf 'Enter an absolute path or a path relative to %s.\n' "$(pwd -P)" >&2
@@ -205,16 +207,28 @@ main() {
     mkdir -p -- "$parent"
     parent=$(resolve_parent "$parent") || exit "$?"
     printf 'Using %s as the local Hermes instance root.\n' "$parent" >&2
-    template=$parent/$checkout_name
-    if [[ ! -e $template && ! -L $template &&
-          ( -e $parent/.hermes-local/kanban-workflow ||
-            -L $parent/.hermes-local/kanban-workflow ) ]]; then
-        fail "An existing Hermes deployment is bound here. Update it from its existing workflow checkout or choose a separate installation directory."
-    fi
+    [[ ! -L "$parent/.hermes-local" && ! -L "$parent/.hermes-local/kanban-workflow" ]] ||
+        fail "The Hermes runtime must use regular directories."
+    template=$parent/.hermes-local/kanban-workflow/source
+    legacy=$parent/.hermes-kanban-workflow
     trap cleanup EXIT
+    mkdir -p -- "${template%/*}"
     if [[ -e $template || -L $template ]]; then
-        update_template "$template" "$ref" "$parent"
+        [[ -d $template && ! -L $template ]] || fail "The workflow source path is occupied: $template"
+        if completed_deployment "$parent"; then
+            require_update_upstream "$template" "$(git -C "$template" branch --show-current)" "$ref"
+        else
+            update_template "$template" "$ref" "$parent"
+        fi
+    elif [[ -e $legacy || -L $legacy ]]; then
+        update_template "$legacy" "$ref" "$parent"
+        [[ -d $legacy/.git && ! -L $legacy/.git ]] ||
+            fail "The external workflow must be an independent checkout to move it into Hermes."
+        mv -- "$legacy" "$template"
     else
+        if completed_deployment "$parent"; then
+            fail "This Hermes installation is already bound to another workflow checkout. Preserve it and choose a different installation directory."
+        fi
         clone_template "$parent" "$template" "$ref"
     fi
     [[ -f $template/install.sh && ! -L $template/install.sh ]] ||

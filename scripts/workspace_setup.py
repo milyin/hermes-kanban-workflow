@@ -1,4 +1,4 @@
-"""Acquire and publish the project workflow repository."""
+"""Acquire the project workflow repository."""
 # Copyright (c) 2026
 
 from pathlib import Path
@@ -10,7 +10,6 @@ from project import github_repo, run_git, validate_git_checkout
 
 
 ORIGIN_REFS = "refs/remotes/origin/"
-TEMPLATE_NAME = ".hermes-kanban-workflow"
 WORKPROMPTS_NAME = ".hermes-kanban-project-workflow"
 
 
@@ -24,8 +23,6 @@ def github_clone_url(value):
     if "://" in value or value.startswith("git@"):
         return value
     return f"https://github.com/{without_git_suffix(value)}.git"
-
-
 
 
 
@@ -114,10 +111,6 @@ def clean_checkout(checkout):
         raise ValueError(f"Could not inspect local Git changes in {checkout}.")
     if result.stdout:
         raise ValueError(f"{checkout} has local changes. Commit or stash them before switching branches or installing defaults.")
-
-
-def fast_forwardable(checkout, local, remote):
-    return run_git(checkout, "merge-base", "--is-ancestor", local, remote).returncode == 0
 
 
 def _git_checked(checkout, *args, error):
@@ -260,97 +253,3 @@ def _acquire_checkout(destination, source, branch):
 
 def acquire_workprompts(destination, source, branch="main"):
     return _acquire_checkout(Path(destination), source, branch)
-
-
-def _verify_workprompts_lineage(stage, checkout, branch, before, base):
-    if before is None or before == base:
-        return
-    _git_checked(stage, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", checkout.as_uri(),
-                 f"refs/heads/{branch}", error=f"Could not inspect local branch {branch} in {checkout}.")
-    if not base or not fast_forwardable(stage, before, base):
-        raise ValueError(f"Local branch {branch} in {checkout} contains work outside the remote history. "
-                         "Preserve or publish those commits yourself, then retry with a reconciled branch.")
-
-
-def _sync_workprompts(checkout, stage, branch, previous, revision):
-    if current_branch(checkout) != branch or git_commit(checkout) != previous:
-        raise ValueError(f"The local branch in {checkout} changed during setup. Review it and retry.")
-    if previous == revision:
-        return
-    clean_checkout(checkout)
-    staged_ref = "refs/hermes/verified-workflow"
-    _git_checked(stage, "update-ref", staged_ref, revision, error="Could not retain the verified workflow revision.")
-    _git_checked(checkout, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", stage.as_uri(),
-                 f"+{staged_ref}:{ORIGIN_REFS}{branch}",
-                 error=f"The workflow branch was verified on GitHub but could not be fetched into {checkout}.")
-    if previous is None:
-        _switch(checkout, "-C", branch, "--no-track", revision)
-    else:
-        _git_checked(checkout, "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false",
-                     "merge", "--ff-only", "--no-overwrite-ignore", revision,
-                     error=f"Could not update {checkout} without overwriting local work. Resolve the conflicts and retry.")
-    _track_branch(checkout, branch)
-
-
-def _workflow_publish_error(branch, result):
-    message = f"Could not publish or verify the project workflow defaults on {branch}."
-    if not result.returncode:
-        return f"{message} The push completed, but GitHub readback did not confirm the defaults. Retry setup."
-    detail = result.stderr.lower()
-    if any(marker in detail for marker in ("gh006", "gh013", "protected branch", "repository rule")):
-        return f"{message} GitHub branch protection or repository rules rejected the push. Choose a writable branch or ask an administrator for access."
-    if any(marker in detail for marker in ("authentication failed", "permission denied", "write access", "could not read username", "repository not found", "403")):
-        return f"{message} GitHub denied authentication or write access. Sign in with a Git credential that can push to this repository, then retry."
-    return f"{message} Check that the selected branch allows pushes, then retry setup."
-
-
-def publish_workprompts(checkout, branch="main", *, sandbox_policy):
-    """Commit missing defaults locally or seed and verify the selected GitHub branch."""
-    from workprompts import initialize, missing_defaults
-
-    if not isinstance(sandbox_policy, dict):
-        raise ValueError("Provide the default Codex sandbox policy for the project workflow repository.")
-    checkout = Path(checkout).resolve(strict=True)
-    branch = branch_name(branch)
-    validate_git_checkout(checkout)
-    verify_independent_checkout(checkout)
-    if current_branch(checkout) != branch:
-        raise ValueError(f"Check out {branch} in {checkout} before publishing project workflow defaults.")
-    if not _has_origin(checkout):
-        return initialize(checkout, sandbox_policy=sandbox_policy)
-    source = _git_checked(checkout, "config", "--local", "--get", "remote.origin.url",
-                          error=f"Configure the GitHub origin for {checkout} before publishing workflow defaults.")
-    github_repo(source)
-    before = git_commit(checkout)
-    ref = f"refs/heads/{branch}"
-    for last_attempt in (False, True):
-        with tempfile.TemporaryDirectory(dir=checkout.parent, prefix=".workflow-publish-") as temporary:
-            stage = Path(temporary) / "repository"
-            _clone(source, stage)
-            _checkout_branch(stage, branch)
-            base = git_commit(stage)
-            remote = git_commit(stage, ORIGIN_REFS + branch)
-            if remote and not missing_defaults(stage, remote, sandbox_policy=sandbox_policy):
-                if before and not missing_defaults(checkout, before, sandbox_policy=sandbox_policy):
-                    # No seed is required. Preserve an existing checkout and its local revisions.
-                    return checkout
-                clean_checkout(checkout)
-                _verify_workprompts_lineage(stage, checkout, branch, before, base)
-                _sync_workprompts(checkout, stage, branch, before, remote)
-                return checkout
-            clean_checkout(checkout)
-            _verify_workprompts_lineage(stage, checkout, branch, before, base)
-            initialize(stage, sandbox_policy=sandbox_policy)
-            seed = git_commit(stage)
-            pushed = run_git(stage, "push", "--no-verify", "--", "origin", f"{seed}:{ref}")
-            verified = run_git(stage, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", "origin", ref)
-            published = git_commit(stage, "FETCH_HEAD") if verified.returncode == 0 else None
-            if published and not missing_defaults(stage, published, sandbox_policy=sandbox_policy):
-                if pushed.returncode or fast_forwardable(stage, seed, published):
-                    _sync_workprompts(checkout, stage, branch, before, published)
-                    print(f"Verified the project workflow defaults on the GitHub branch {branch}.")
-                    return checkout
-            if not published or published == remote or last_attempt:
-                raise ValueError(_workflow_publish_error(branch, pushed))
-            # A concurrent push moved the branch. Start again from the live branch,
-            # filling only the defaults still absent there.

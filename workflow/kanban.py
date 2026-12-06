@@ -129,12 +129,13 @@ def cmd_install(args):
     try:
         from profile_names import installed_profile_names, profile_directory
         from project_policy import read_yaml
-        from runtime_packages import (PROFILE_DISTRIBUTIONS, SKILL_ROOTS, check_parents, deploy, distribution_yaml,
-                                      prepare, write_atomic)
+        from runtime_packages import (SKILL_ROOTS, check_parents, deploy, distribution_yaml,
+                                      prepare, profile_distributions, write_atomic)
     finally:
         sys.path.pop(0)
+    distributions = profile_distributions(home)
     models = dict(getattr(args, "profile_model", None) or ())
-    if unknown := models.keys() - PROFILE_DISTRIBUTIONS.keys():
+    if unknown := models.keys() - distributions.keys():
         raise WorkflowError(f"No shipped distribution for {', '.join(sorted(unknown))}")
     packages = prepare(SOURCE.parent, home)
     destination = home / "kanban-workflow"
@@ -146,7 +147,7 @@ def cmd_install(args):
         if not (destination / CODEX_MODEL_FILE).exists():
             write_file(destination / CODEX_MODEL_FILE, args.codex_model.strip() + "\n")
     existing = set(installed_profile_names(home))
-    for profile in PROFILE_DISTRIBUTIONS:
+    for profile in distributions:
         directory = destination / "profiles" / profile
         write_file(directory / "distribution.yaml", distribution_yaml(profile))
         write_atomic(directory / "SOUL.md", (SOURCE / f"{profile}.md").read_bytes(), 0o600)
@@ -163,13 +164,13 @@ def cmd_install(args):
     retired_native_toolsets = {"hermes_kanban_role", "hermes_kanban_planning"}
     retired_toolsets = {"hermes_workprompt", *retired_native_toolsets}
     # Hermes can register a distribution that owns only SOUL.md without creating config.yaml.
-    installed = sorted(set(installed_profile_names(home)) | PROFILE_DISTRIBUTIONS.keys())
+    installed = sorted(set(installed_profile_names(home)) | distributions.keys())
     provider = getattr(args, "provider", None)
     for profile in installed:
         profile_home = profile_directory(home, profile)
         profile_cli = ["hermes", "-p", profile]
         profile_config = [*profile_cli, "config", "set"]
-        distribution = PROFILE_DISTRIBUTIONS.get(profile)
+        distribution = distributions.get(profile)
         settings = read_yaml(profile_home / "config.yaml") or {}
         model = settings.get("model")
         if distribution is not None and provider and (model is None or isinstance(model, dict)):

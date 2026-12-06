@@ -19,6 +19,7 @@ from codex_runner import codex_env
 from codex_session import WorkflowError, app_server
 from profile_names import profile_name
 from deployment import environment
+from field_service import maintain
 from project_policy import read_yaml
 from roles import (WORKFLOW_TOOLSETS, command, fresh_role_chat, hermes_home, installation_root, load, lock,
                    private_role_directory, save, scheduled_run, workprompt_repository)
@@ -327,11 +328,18 @@ def main():
         with lock(runtime / "proxy-cron.lock", blocking=False) as lease:
             if lease is None:
                 return 0
+            failure = False
+            try:
+                failure = bool(maintain(root))
+                jobs = effective_jobs(Path(__file__).resolve().parent, project)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                print(f"Workflow maintenance failed: {error}", flush=True)
+                failure = True
             timezone_name = env.get("HERMES_TIMEZONE") or json.loads(
                 command(["hermes", "-p", "default", "config", "get", "timezone", "--json"], env=env))
             zone = ZoneInfo(timezone_name) if timezone_name else tzlocal()
             return run_due(jobs, runtime / "proxy-cron-state.json", time.time(), zone,
-                           lambda element: run_element(element, home, env))
+                           lambda element: run_element(element, home, env)) or int(failure)
     except (OSError, KeyError, ValueError, WorkflowError, WebSocketException) as error:
         context = "Codex quota" if args.quota_text else "Kanban cron"
         parser.exit(1, f"{context}: {error}\n")

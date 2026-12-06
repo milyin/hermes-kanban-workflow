@@ -16,14 +16,18 @@ if [[ -L "$hermes_home" || ! -x "$hermes_python" ]]; then
     unset hermes_template hermes_root hermes_home hermes_python
     return 1
 fi
+hermes_tools="$hermes_home/kanban-workflow/code"
+if [[ ! -r "$hermes_tools/deployment.py" ]]; then
+    hermes_tools="$hermes_template/scripts"
+fi
 hermes_dashboard_exports=
 if [[ ${HERMES_DASHBOARD_PORT+x} && -f "$hermes_home/dashboard.env" ]]; then
-    hermes_dashboard_exports=$("$hermes_python" "$hermes_template/scripts/hermes_dashboard.py" \
+    hermes_dashboard_exports=$("$hermes_python" "$hermes_tools/hermes_dashboard.py" \
         --export-settings "$hermes_home/dashboard.env" 2>/dev/null) || hermes_dashboard_exports=
 fi
 
-if ! hermes_project_board=$("$hermes_python" "$hermes_template/scripts/deployment.py" --board "$hermes_home"); then
-    unset hermes_template hermes_root hermes_dashboard_exports hermes_home hermes_python hermes_project_board
+if ! hermes_project_board=$("$hermes_python" "$hermes_tools/deployment.py" --board "$hermes_home"); then
+    unset hermes_template hermes_root hermes_dashboard_exports hermes_home hermes_python hermes_tools hermes_project_board
     return 1
 fi
 
@@ -64,6 +68,6 @@ fi
 eval "$hermes_dashboard_exports"
 if [[ ( ${HERMES_DASHBOARD_PORT+x} || -f "$hermes_home/dashboard.env" ) &&
       ( ${HERMES_DASHBOARD_AUTOSTART:-1} != 0 || $- == *i* || ${DIRENV_IN_ENVRC:-0} == 1 ) ]]; then
-    "$hermes_python" "$hermes_template/scripts/hermes_dashboard.py" --deployment-root "$hermes_root" || true
+    "$hermes_python" "$hermes_tools/hermes_dashboard.py" --deployment-root "$hermes_root" || true
 fi
-unset hermes_template hermes_root hermes_dashboard_exports hermes_home hermes_python
+unset hermes_template hermes_root hermes_dashboard_exports hermes_home hermes_python hermes_tools

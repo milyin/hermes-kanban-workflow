@@ -111,8 +111,11 @@ def _directory_exists(root, directory):
 
 
 def _sources(root):
-    for profile in PROFILE_DISTRIBUTIONS:
+    for profile in (*PROFILE_DISTRIBUTIONS, "field_service"):
         # The installer regenerates its staging copy after capturing the active prompt.
+        if profile == "field_service" and _runtime_file(root,
+                "kanban-workflow/profiles/field_service/distribution.yaml") is None:
+            continue
         yield f"workflow/{profile}.md", (f"profiles/{profile}/SOUL.md",)
     locations = [Path()]
     with ExitStack() as stack:
@@ -137,9 +140,12 @@ def _sources(root):
 
 
 def _check_generated(root, home):
-    for profile in PROFILE_DISTRIBUTIONS:
+    for profile in (*PROFILE_DISTRIBUTIONS, "field_service"):
         name = f"kanban-workflow/profiles/{profile}/distribution.yaml"
-        if _runtime_file(root, name) != distribution_yaml(profile).encode():
+        current = _runtime_file(root, name)
+        if profile == "field_service" and current is None:
+            continue
+        if current != distribution_yaml(profile).encode():
             raise ValueError(f"Generated runtime file {name} has changed or is missing. "
                              "Save any local edits separately and restore the installed version before updating.")
     name = "scripts/hermes-kanban-proxy.sh"

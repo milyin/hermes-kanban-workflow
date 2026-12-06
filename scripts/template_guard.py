@@ -42,7 +42,8 @@ def protect(root):
 
 def protect_if_deployed(template, workspace, home):
     root, source, runtime = map(Path, (template, workspace, home))
-    if (root != source and root.parent == runtime.parent and runtime.name == ".hermes-local"
+    if (root != source and root in (runtime / "kanban-workflow" / "source", runtime.parent / root.name)
+            and runtime.name == ".hermes-local"
             and not (root / ".hermes-local").exists() and (root / ".git").is_dir()):
         protect(root)
 
