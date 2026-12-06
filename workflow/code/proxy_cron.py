@@ -211,6 +211,28 @@ def quota_windows(result, limit_id, checked_at, quota_policy="paced"):
             "catches_up_at": latest["catches_up_at"], "catches_up_at_utc": latest["catches_up_at_utc"], "windows": windows}
 
 
+def format_quota(quota):
+    def timestamp(seconds):
+        return f"{datetime.fromtimestamp(seconds, timezone.utc):%Y-%m-%d %H:%M:%S UTC}"
+
+    status = "allows a run" if quota["admitted"] else "would pause a run"
+    lines = [
+        f"Codex quota policy {status}",
+        f"Latest catch-up time  {timestamp(quota['catches_up_at'])}",
+    ]
+    for window in quota["windows"]:
+        used = window["used_percent"]
+        elapsed = window["elapsed_percent"]
+        lines.extend((
+            "",
+            f"{window['window'].capitalize()} window",
+            f"  {used:g}% used, {100 - used:g}% remaining, {elapsed:g}% elapsed",
+            f"  Resets at      {timestamp(window['resets_at'])}",
+            f"  Catches up at  {timestamp(window['catches_up_at'])}",
+        ))
+    return "\n".join(lines)
+
+
 def read_quota():
     with tempfile.TemporaryDirectory(prefix="hermes-quota-") as directory:
         path = Path(directory)
@@ -265,10 +287,12 @@ def main():
     diagnostics = parser.add_mutually_exclusive_group()
     diagnostics.add_argument("--check", action="store_true", help="show effective schedules without running jobs")
     diagnostics.add_argument("--quota", action="store_true", help="show Codex quota and catch-up times as JSON")
+    diagnostics.add_argument("--quota-text", action="store_true", help="show Codex quota in a readable report")
     args = parser.parse_args()
     try:
-        if args.quota:
-            print(json.dumps(read_quota()))
+        if args.quota or args.quota_text:
+            quota = read_quota()
+            print(format_quota(quota) if args.quota_text else json.dumps(quota))
             return 0
         home, root = hermes_home(), workspace()
         project = workprompt_repository()
@@ -296,7 +320,8 @@ def main():
             return run_due(jobs, runtime / "proxy-cron-state.json", time.time(), zone,
                            lambda element: run_element(element, home, root, env))
     except (OSError, KeyError, ValueError, WorkflowError, WebSocketException) as error:
-        parser.exit(1, f"Kanban cron: {error}\n")
+        context = "Codex quota" if args.quota_text else "Kanban cron"
+        parser.exit(1, f"{context}: {error}\n")
 
 
 if __name__ == "__main__":

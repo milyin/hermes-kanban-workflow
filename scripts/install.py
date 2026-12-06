@@ -216,6 +216,7 @@ def install_root_launcher(workspace, home, *, script="env.sh"):
         "env.sh": ("shell", "env.sh", "Run ./env.sh to open the project shell. Type exit to return."),
         "update.sh": ("update", "update.sh", "Run ./update.sh to update the Hermes Kanban deployment."),
         "session.sh": ("session", "workflow/session.sh", "Run ./session.sh to open a project session."),
+        "quota.sh": ("quota", "quota.sh", "Run ./quota.sh to show the current Codex quota."),
     }[script]
     launcher = parent / script
     template_script = shlex.quote(os.path.relpath(TEMPLATE / source, parent))
@@ -502,6 +503,7 @@ def install(workspace, manifest, mode, non_interactive, legacy, project_ref, *, 
             launcher = install_root_launcher(workspace, home)
             install_root_launcher(workspace, home, script="update.sh")
             install_root_launcher(workspace, home, script="session.sh")
+            install_root_launcher(workspace, home, script="quota.sh")
             protect_if_deployed(TEMPLATE, workspace, home)
             if not legacy:
                 configure_cron_jobs(workspace)
@@ -568,6 +570,7 @@ def install(workspace, manifest, mode, non_interactive, legacy, project_ref, *, 
         launcher = install_root_launcher(workspace, home)
         install_root_launcher(workspace, home, script="update.sh")
         install_root_launcher(workspace, home, script="session.sh")
+        install_root_launcher(workspace, home, script="quota.sh")
         protect_if_deployed(TEMPLATE, workspace, home)
         if not legacy:
             configure_cron_jobs(workspace)

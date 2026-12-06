@@ -17,6 +17,7 @@ HERMES_KANBAN_PREBINDGEN/
 ├── env.sh                            opens this installation’s Hermes shell
 ├── update.sh                         refreshes the shared workflow
 ├── session.sh                        opens a card’s Codex session
+├── quota.sh                          shows the current Codex quota
 ├── .hermes-kanban-workflow/           read-only base profiles, skills and card workflow
 ├── .hermes-kanban-project-workflow/   role prompts, worker sandbox and GitHub App settings
 ├── .hermes-kanban-project-workspace/  project workspace used as the board source
