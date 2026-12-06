@@ -26,6 +26,8 @@ PENDING_REF = "refs/hermes/runtime-update-pending"
 PUBLICATION_REF = "refs/hermes/field-service-publication"
 UPSTREAM_KEY = "hermes.templateUpstream"
 UPDATE_ENV = "HERMES_TEMPLATE_UPDATE_COMMIT"
+MERGE_IDENTITY = ("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                  "-c", "user.name=Hermes workflow update", "-c", "user.email=hermes@localhost")
 
 
 def git(template, *args, check=True, data=None, raw=False, index=None):
@@ -172,13 +174,16 @@ def resolve_text_conflict(repository, path):
     return True
 
 
-def merge(repository, target, *, keep_local=None):
+def matching_paths(names, patterns):
+    return [path for path in names.split("\0") if path and any(fnmatchcase(path, rule) for rule in patterns)]
+
+
+def merge(repository, target, *, keep_local=None, pinned_from="HEAD"):
     if ancestor(repository, target, "HEAD"):
         return
-    identity = ("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
-                "-c", "user.name=Hermes workflow update", "-c", "user.email=hermes@localhost")
-    staged = ("--no-ff", "--no-commit") if keep_local else ()
-    result = git(repository, *identity, "merge", "--no-edit", "--no-overwrite-ignore",
+    needs_pins = keep_local and (pinned_from != target or not ancestor(repository, "HEAD", target))
+    staged = ("--no-ff", "--no-commit") if needs_pins else ()
+    result = git(repository, *MERGE_IDENTITY, "merge", "--no-edit", "--no-overwrite-ignore",
                  *staged, "--", target, check=False)
     if result.stdout:
         print(result.stdout, end="", flush=True)
@@ -192,12 +197,14 @@ def merge(repository, target, *, keep_local=None):
     try:
         if keep_local:
             changed = git(repository, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD").stdout
-            pinned = [path for path in changed.split("\0") if path and any(fnmatchcase(path, rule) for rule in keep_local)]
+            pinned = matching_paths(changed, keep_local)
             if pinned:
-                git(repository, "--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--", *pinned)
+                git(repository, "--literal-pathspecs", "restore", "--source=" + pinned_from,
+                    "--staged", "--worktree", "--", *pinned)
         unresolved = [path for path in unmerged_paths(repository) if not resolve_text_conflict(repository, path)]
         if not unresolved:
-            git(repository, *identity, "commit", "--no-edit")
+            git(repository, *MERGE_IDENTITY, "commit", "--no-edit")
+            print("Merged workflow changes after resolving conflicts and applying local rules.", flush=True)
             return
     except (OSError, ValueError, subprocess.SubprocessError):
         git(repository, "merge", "--abort")
@@ -234,10 +241,11 @@ def verify_runtime_capture(template, home):
 def publication_tip(repository, upstream, head, keep_local):
     """Build a publishable tree without including paths reserved for this installation."""
     previous = revision(repository, PUBLICATION_REF)
-    changed = git(repository, "diff", "--name-only", "--no-renames", "-z", upstream, head).stdout
-    pinned = [path for path in changed.split("\0") if path and any(fnmatchcase(path, rule) for rule in keep_local)]
-    bridge = previous and not ancestor(repository, previous, head)
-    if not pinned and not bridge:
+    pinned = ()
+    if keep_local:
+        changed = git(repository, "diff", "--name-only", "--no-renames", "-z", upstream, head).stdout
+        pinned = matching_paths(changed, keep_local)
+    if not pinned and (not previous or ancestor(repository, previous, head)):
         return head
     with tempfile.TemporaryDirectory(prefix="hermes-publication-") as directory:
         index = Path(directory) / "index"
@@ -246,17 +254,17 @@ def publication_tip(repository, upstream, head, keep_local):
             git(repository, "--literal-pathspecs", "restore", "--source=" + upstream, "--staged",
                 "--ignore-skip-worktree-bits", "--", *pinned, index=index)
         tree = git(repository, "write-tree", index=index).stdout.strip()
-    if previous and ancestor(repository, head, previous):
+
+    if previous and ancestor(repository, upstream, previous):
         old_tree = git(repository, "rev-parse", previous + "^{tree}").stdout.strip()
         if old_tree == tree:
             return previous
-    parents = ["-p", head]
-    if bridge:
+    # Keep the installed branch out of the public ancestry as well as out of the patch.
+    parents = ["-p", upstream]
+    if previous and not ancestor(repository, previous, upstream):
         parents.extend(("-p", previous))
-    commit = git(repository, "-c", "user.name=Hermes", "-c", "user.email=hermes@localhost",
-                 "commit-tree", tree, *parents, "-m", "Prepare shared workflow changes for publication").stdout.strip()
-    git(repository, "update-ref", PUBLICATION_REF, commit)
-    return commit
+    return git(repository, "-c", "user.name=Hermes", "-c", "user.email=hermes@localhost",
+               "commit-tree", tree, *parents, "-m", "Prepare shared workflow changes for publication").stdout.strip()
 
 
 def publish_pull_request(checkout, upstream, head, remote, source, branch, describe):
@@ -295,11 +303,13 @@ def publish_pull_request(checkout, upstream, head, remote, source, branch, descr
     pr = find_open_pr()
     receipt = f"<!-- hermes-field-service:{head} -->"
     if pr and pr["headRefOid"] == head and receipt in (pr["body"] or ""):
+        git(checkout, "update-ref", PUBLICATION_REF, head)
         print(f"Workflow pull request: {pr['url']}")
         return
     title, body = describe(checkout, upstream, head)
     body = body.rstrip() + f"\n\n{receipt}\n"
     git(checkout, "push", "--no-follow-tags", "--", remote, f"{head}:refs/heads/{branch}")
+    git(checkout, "update-ref", PUBLICATION_REF, head)
     if pr:
         gh("edit", pr["url"], "--repo", f"github.com/{repository}", "--title", title, "--body-file", "-", body=body)
     else:
@@ -327,8 +337,7 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
         raise ValueError("The template has a detached HEAD. Switch to its tracking branch before updating.")
     from project_branches import installation_id
 
-    identity = installation_id(home) if template == source_checkout(home) else home.parent.name
-    settings = upstream_settings(template, checkout_branch, identity)
+    settings = upstream_settings(template, checkout_branch, installation_id(home))
     remote, source, tracking, branch = (settings[key] for key in ("remote", "source", "tracking", "branch"))
     upstream = fetch_upstream(template, remote, source, tracking, head, checkout_branch)
 
@@ -355,8 +364,16 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
         if checkout_branch != branch:
             start = baseline if not saved else head
             git(template, "-c", "core.hooksPath=/dev/null", "switch", "--no-track", "-c", branch, start)
-        merge(template, captured, keep_local=() if downstream else None)
-        merge(template, upstream, keep_local=keep_local if downstream else None)
+        merge(template, captured, keep_local=keep_local if downstream else None, pinned_from=captured)
+        merge(template, upstream, keep_local=keep_local if downstream else None, pinned_from=captured)
+        if downstream and keep_local:
+            # An upstream-only pass may have merged changes before these rules were configured.
+            changed = git(template, "diff", "--name-only", "--no-renames", "-z", captured, "HEAD").stdout
+            pinned = matching_paths(changed, keep_local)
+            if pinned:
+                git(template, "--literal-pathspecs", "restore", "--source=" + captured,
+                    "--staged", "--worktree", "--", *pinned)
+                git(template, *MERGE_IDENTITY, "commit", "-m", "Retain installation-specific workflow files")
         require_clean(template)
     finally:
         if guarded and not git_path(template, "MERGE_HEAD").exists():

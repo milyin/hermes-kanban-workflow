@@ -643,7 +643,8 @@ def main(argv=None):
         if pending.exists() and args.mode != "init":
             raise ValueError(f"Finish the interrupted setup with ./install.sh init at {root} first")
         if args.mode == "update" and not os.environ.get("HERMES_TEMPLATE_UPDATE_COMMIT"):
-            return subprocess.run([str(root / "update.sh")], cwd=root).returncode
+            launcher = home / "kanban-workflow/update.sh"
+            return subprocess.run([str(launcher), "--deployment-root", str(root)], cwd=root).returncode
         interactive = not args.non_interactive and sys.stdin.isatty()
         supplied = args.workflow_repo is not None or args.workflow_branch is not None
         workprompts = None

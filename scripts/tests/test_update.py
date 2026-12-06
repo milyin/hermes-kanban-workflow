@@ -162,6 +162,20 @@ class TemplateUpdateTest(unittest.TestCase):
         self.assertEqual(self.git(self.template, "rev-parse", "HEAD"),
                          self.git(self.template, "rev-parse", "refs/hermes/runtime-installed"))
 
+    def test_new_rules_keep_installed_files_after_an_upstream_only_pass(self):
+        self.runtime(self.root)
+        (self.source / "managed-source").write_text("new upstream setting\n")
+        self.next_release()
+        staged = self.run_update(downstream=False, publish=True)
+        self.assertEqual(0, staged.returncode, staged.stderr)
+        self.assertFalse(self.receipt.exists())
+        self.assertEqual("new upstream setting\n", (self.template / "managed-source").read_text())
+
+        installed = self.run_update(keep_local=("managed-source",))
+        self.assertEqual(0, installed.returncode, installed.stderr)
+        self.assertTrue(self.receipt.exists())
+        self.assertEqual("upstream baseline\n", (self.template / "managed-source").read_text())
+
     def test_upstream_pr_omits_files_reserved_for_the_installation(self):
         runtime = self.runtime(self.root)
         (runtime / "managed-source").write_text("only for this installation\n")
@@ -177,6 +191,7 @@ class TemplateUpdateTest(unittest.TestCase):
         branch = self.git(self.template, "branch", "--show-current")
         self.assertEqual("only for this installation", self.git(self.template, "show", "HEAD:managed-source"))
         self.assertEqual("managed-extra", self.git(self.source, "diff", "--name-only", upstream, branch))
+        self.assertEqual(upstream, self.git(self.source, "rev-parse", branch + "^"))
 
     def fake_github(self):
         commands = self.area / "fake github bin"
