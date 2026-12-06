@@ -71,7 +71,7 @@ if [[ -d "$HERMES_HOME/bin" && ${PATH%%:*} != "$HERMES_HOME/bin" ]]; then
 fi
 
 eval "$hermes_dashboard_exports"
-if [[ ${HERMES_DASHBOARD_PORT+x} &&
+if [[ ( ${HERMES_DASHBOARD_PORT+x} || -f "$hermes_home/dashboard.env" ) &&
       ( ${HERMES_DASHBOARD_AUTOSTART:-1} != 0 || $- == *i* || ${DIRENV_IN_ENVRC:-0} == 1 ) ]]; then
     "$hermes_python" "$hermes_template/scripts/hermes_dashboard.py" --workspace "$hermes_workspace" || true
 fi

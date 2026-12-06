@@ -388,7 +388,7 @@ with connect_closing(board="default") as db:
                 with self.subTest(shell=shell, arguments=arguments):
                     env = {"HOME": str(user_home), "SHELL": shell, "PATH": os.environ.get("PATH", os.defpath),
                            "HERMES_DASHBOARD_AUTOSTART": "0"}
-                    if runtime == self.home:
+                    if cwd == self.workspace:
                         env["HERMES_DASHBOARD_PORT"] = "9132"
                     launch = subprocess.run(
                         ["bash", str(self.template / "env.sh"), *arguments],
@@ -399,8 +399,8 @@ with connect_closing(board="default") as db:
                          str(runtime / "codex"), board, "kanban", "list"], launch.stdout.splitlines(),
                     )
                     if runtime == self.home:
-                        self.assertIn("127.0.0.1:9132/kanban", launch.stderr)
-                        self.assertNotIn("127.0.0.1:9129/kanban", launch.stderr)
+                        port = env.get("HERMES_DASHBOARD_PORT", "9129")
+                        self.assertIn(f"127.0.0.1:{port}/kanban", launch.stderr)
                     else:
                         self.assertNotIn("dashboard URL", launch.stderr)
 
@@ -409,7 +409,7 @@ with connect_closing(board="default") as db:
         self.copy_shell_launch_files()
         user_home = self.parent / "user home"
         user_home.mkdir()
-        (self.home / "dashboard.env").write_text("HERMES_DASHBOARD_PORT=9129\n")
+        (self.home / "dashboard.env").write_text("HERMES_DASHBOARD_ACCESS=local\n")
         hermes = self.home / "bin" / "hermes"
         hermes.parent.mkdir()
         hermes.write_text('#!/bin/sh\nprintf "%s\\n" "$HERMES_HOME"\n')
