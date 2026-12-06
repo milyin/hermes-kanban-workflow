@@ -5,7 +5,6 @@ import argparse
 from datetime import datetime, timezone
 import json
 import math
-import os
 from pathlib import Path
 import re
 import tempfile
@@ -19,10 +18,10 @@ from websockets.exceptions import WebSocketException
 from codex_runner import codex_env
 from codex_session import WorkflowError, app_server
 from profile_names import profile_name
-from project import environment
+from deployment import environment
 from project_policy import read_yaml
-from roles import (WORKFLOW_TOOLSETS, command, fresh_role_chat, hermes_home, load, lock, policy,
-                   private_role_directory, save, scheduled_run, workspace, workprompt_repository)
+from roles import (WORKFLOW_TOOLSETS, command, fresh_role_chat, hermes_home, installation_root, load, lock,
+                   private_role_directory, save, scheduled_run, workprompt_repository)
 
 
 CONFIG = "cron.yaml"
@@ -86,7 +85,7 @@ def effective_jobs(system, project):
             if root == system:
                 raise ValueError(f"Missing system schedule: {root / CONFIG}")
             continue
-        mapping(data, str(root / CONFIG), {"jobs", "modes", "check_quota"})
+        mapping(data, str(root / CONFIG), {"jobs", "modes", "check_quota", "quota_limit_id", "quota_policy"})
         if "check_quota" in data:
             check_quota = boolean(data["check_quota"], f"{root / CONFIG}.check_quota")
         if "modes" in data:
@@ -233,24 +232,38 @@ def format_quota(quota):
     return "\n".join(lines)
 
 
+def quota_settings(system, project):
+    limit, policy = "codex", "exhaustion"
+    for root in (system, project):
+        if root is None:
+            continue
+        data = read_yaml(root / CONFIG) or {}
+        limit = data.get("quota_limit_id", limit)
+        policy = data.get("quota_policy", policy)
+        if not isinstance(limit, str) or not limit.strip():
+            raise ValueError(f"{root / CONFIG} quota_limit_id must be a nonempty string")
+        if policy not in ("exhaustion", "paced"):
+            raise ValueError(f"{root / CONFIG} quota_policy must be exhaustion or paced")
+    return limit, policy
+
+
 def read_quota():
     with tempfile.TemporaryDirectory(prefix="hermes-quota-") as directory:
         path = Path(directory)
         with (path / "lease").open("a") as lease:
-            with app_server(workspace(), codex_env(), path / "probe.log", lease_fd=lease.fileno()) as (client, _):
+            with app_server(installation_root(), codex_env(), path / "probe.log", lease_fd=lease.fileno()) as (client, _):
                 result = client.request("account/rateLimits/read", {}, timeout=20)
-    manifest = policy()
-    return quota_windows(result, manifest.get("quota_limit_id", "codex"), time.time(),
-                         manifest.get("quota_policy", "exhaustion"))
+    limit, policy = quota_settings(Path(__file__).resolve().parent, workprompt_repository())
+    return quota_windows(result, limit, time.time(), policy)
 
 
-def run_element(element, home, root, env):
+def run_element(element, home, env):
     profile, prompt, toolsets = (element[key] for key in ("profile", "prompt", "toolsets"))
     if element["check_quota"] and not read_quota()["admitted"]:
         return "Codex quota paused this scheduled run. The proxy will check again on the next scheduled pass."
     if toolsets is None or BOARD_TOOLSET in toolsets.split(","):
         return scheduled_run(profile, prompt, toolsets=toolsets)["summary"]
-    with private_role_directory(home, root) as folder:
+    with private_role_directory(home) as folder:
         return fresh_role_chat(profile, Path(folder), prompt, env, toolsets=toolsets, timeout=300)
 
 
@@ -294,7 +307,7 @@ def main():
             quota = read_quota()
             print(format_quota(quota) if args.quota_text else json.dumps(quota))
             return 0
-        home, root = hermes_home(), workspace()
+        home, root = hermes_home(), installation_root()
         project = workprompt_repository()
         if project is None:
             raise ValueError("Bind a project workflow checkout before running the proxy cron")
@@ -318,7 +331,7 @@ def main():
                 command(["hermes", "-p", "default", "config", "get", "timezone", "--json"], env=env))
             zone = ZoneInfo(timezone_name) if timezone_name else tzlocal()
             return run_due(jobs, runtime / "proxy-cron-state.json", time.time(), zone,
-                           lambda element: run_element(element, home, root, env))
+                           lambda element: run_element(element, home, env))
     except (OSError, KeyError, ValueError, WorkflowError, WebSocketException) as error:
         context = "Codex quota" if args.quota_text else "Kanban cron"
         parser.exit(1, f"{context}: {error}\n")

@@ -1,4 +1,4 @@
-"""Configure this checkout as an isolated Hermes Kanban workspace."""
+"""Configure an isolated Hermes Kanban deployment."""
 
 import argparse
 import importlib.util
@@ -24,24 +24,18 @@ from hermes_dashboard import (PORT_ENV, DashboardPortInUse, dashboard_running, p
                               read_dashboard_settings, ssh_defaults)
 
 
-from project import (
-    HOME_NAME, PLAIN_REPOSITORY_FILE, WORKSPACE_NAME, PROJECT_REF_FILE, PROJECT_SOURCE_FILE, approved_file, approved_manifest,
-    approved_ref,
-    bind_workspace, default_workspace, deployment_home, environment, github_repo, hermes,
-    installation_lock, migrate_workspace, plain_workspace, prepare_repositories, register, register_workspace,
-    require_dedicated_install_parent, run_git, validate_git_workspace, validate_workspace, verify_registration,
-    verify_workspace_registration, write_runtime_text,
-)
+from deployment import (configured_board, deployment_home, environment, hermes,
+                        installation_lock, prepare_board, read_board)
+from project import (github_repo, require_dedicated_install_parent, validate_git_checkout,
+                     write_runtime_text)
+from project_policy import project_repositories
 from profile_names import installed_profile_names
 from runtime_packages import PROFILE_DISTRIBUTIONS
 from template_guard import protect_if_deployed
 from workprompts import prompt_commit, register as register_workprompts
 from workprompts import registered_repository
-from workspace_setup import (
-    DEPLOYMENT_NAMES, ORIGIN_REFS, TEMPLATE_NAME, WORKPROMPTS_NAME, acquire_workspace, acquire_workprompts,
-    branch_name, destination_key, github_clone_url, publish_workprompts,
-    workprompts_destination,
-)
+from workspace_setup import (TEMPLATE_NAME, WORKPROMPTS_NAME, acquire_workprompts, branch_name,
+                             github_clone_url, publish_workprompts, workprompts_destination)
 
 
 FRESH_INSTALL_PENDING = Path("kanban-workflow/fresh-install-pending")
@@ -57,8 +51,8 @@ DEFAULT_NETWORK_DOMAINS = (
 )
 
 
-def check_prerequisites(workspace):
-    env = environment(workspace)
+def check_prerequisites(root):
+    env = environment(root)
     missing = [name for name in ("bash", "flock", "git", "hermes", "codex", "python3")
                if not shutil.which(name, path=env.get("PATH"))]
     if sys.version_info < (3, 9):
@@ -83,14 +77,11 @@ def probe(env, *command):
     return result.stdout
 
 
-def check_hermes_features(env, project):
+def check_hermes_features(env):
     if "--isolated" not in probe(env, "hermes", "-p", "default", "dashboard", "--help"):
         raise RuntimeError("Upgrade Hermes to a version with hermes dashboard --isolated support.")
-    probe(env, "hermes", "-p", "default", "kanban", "boards", "set-default-workdir", "--help")
-    if project:
-        probe(env, "hermes", "-p", "default", "project", "bind-board", "--help")
-        if "--project" not in probe(env, "hermes", "-p", "default", "kanban", "create", "--help"):
-            raise RuntimeError("Upgrade Hermes to a version with project-linked Kanban cards.")
+    if "--workspace" not in probe(env, "hermes", "-p", "default", "kanban", "create", "--help"):
+        raise RuntimeError("Upgrade Hermes to a version with Kanban scratch workspaces.")
 
 
 def profile_model(home, profile, env):
@@ -205,12 +196,8 @@ def save_settings(settings_file, settings):
             temp.unlink(missing_ok=True)
 
 
-def refresh_workflow(workspace, env, models=None, codex_model=None):
-    home = deployment_home(workspace)
-    if models is None and env.get("HERMES_TEMPLATE_UPDATE_COMMIT"):
-        from template_update import verify_runtime_capture
-
-        verify_runtime_capture(TEMPLATE, home)
+def refresh_workflow(root, env, models=None, codex_model=None):
+    home = deployment_home(root)
     venv_python = home / "workflow-venv" / "bin" / "python"
     if not venv_python.is_file():
         raise ValueError(f"Workflow Python is missing at {venv_python}. Run ./install.sh init.")
@@ -221,12 +208,12 @@ def refresh_workflow(workspace, env, models=None, codex_model=None):
         command.extend(("--provider", HERMES_PROVIDER, "--codex-model", codex_model))
         for profile, model in models.items():
             command.extend(("--profile-model", profile, model))
-    subprocess.run(command, cwd=workspace, env=env, check=True)
+    subprocess.run(command, cwd=root, env=env, check=True)
 
 
-def initialize_workflow(workspace, env):
-    home = deployment_home(workspace)
-    subprocess.run(["hermes", "-p", "default", "pm", "install"], cwd=workspace, env=env, check=True)
+def initialize_workflow(root, env):
+    home = deployment_home(root)
+    subprocess.run(["hermes", "-p", "default", "pm", "install"], cwd=root, env=env, check=True)
     venv = home / "workflow-venv"
     venv_python = venv / "bin" / "python"
     if not venv_python.is_file():
@@ -235,13 +222,16 @@ def initialize_workflow(workspace, env):
         [str(venv_python), "-m", "pip", "install", "-r", str(TEMPLATE / "workflow" / "requirements.txt")],
         env=env, check=True,
     )
-    site.addsitedir(str(venv / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"))
+    load_workflow_site(home)
 
 
-def install_root_launcher(workspace, home, *, script="env.sh"):
+def load_workflow_site(home):
+    for directory in (home / "workflow-venv" / "lib").glob("python*/site-packages"):
+        site.addsitedir(str(directory))
+
+
+def install_root_launcher(home, *, script="env.sh"):
     parent = home.parent
-    if home != workspace.parent / HOME_NAME:
-        return None
     action, source, source_message = {
         "env.sh": ("shell", "env.sh", "Run ./env.sh to open the project shell. Type exit to return."),
         "update.sh": ("update", "update.sh", "Run ./update.sh to update the Hermes Kanban deployment."),
@@ -285,18 +275,16 @@ exec "$root"/{template_script} --deployment-root "$root" "$@"
     return None
 
 
-def shell_entry_command(workspace, launcher):
+def shell_entry_command(launcher):
     directory = launcher.parent if launcher else TEMPLATE
     command = ["./env.sh"]
-    if launcher is None and workspace != TEMPLATE:
-        command.append(str(workspace))
     return f"{shlex.join(['cd', str(directory)])} && {shlex.join(command)}"
 
 
-def show_next_steps(workspace, settings_file, project, launcher=None):
-    print(f"\nWorkspace prepared. Dashboard settings saved to {settings_file}")
+def show_next_steps(settings_file, launcher=None):
+    print(f"\nInstallation prepared. Dashboard settings saved to {settings_file}")
     print("\nOpen the project shell.")
-    print(f"  {shell_entry_command(workspace, launcher)}")
+    print(f"  {shell_entry_command(launcher)}")
     print("Your prompt will show (hermes). Type exit to return to your previous shell.")
     print("\nCheck the shared Hermes login for the Hermes profiles.")
     print(f"  hermes -p default auth status {HERMES_PROVIDER}")
@@ -306,10 +294,7 @@ def show_next_steps(workspace, settings_file, project, launcher=None):
     print("  codex login status")
     print("\nSign in to Codex if it is logged out.")
     print("  codex login")
-    if project:
-        print("\nIf the workspace gateway is stopped, start it to run the scheduled jobs.")
-    else:
-        print("\nIf the workspace gateway is stopped, start it and leave it running.")
+    print("\nStart the Hermes gateway to run the scheduled jobs.")
     print("  hermes gateway run")
 
 
@@ -338,10 +323,7 @@ def model_settings(home, env, non_interactive):
     return models, codex
 
 
-def check_managed_runtime(workspace, *, manifest):
-    home = deployment_home(workspace)
-    if manifest and (not (home / PROJECT_REF_FILE).is_file() or not (home / PROJECT_SOURCE_FILE).is_file()):
-        raise ValueError("Trusted project settings are missing. Run ./install.sh init.")
+def check_managed_runtime(home):
     for artifact in ("workflow-venv/bin/python", "kanban-workflow/kanban.py"):
         if not (home / artifact).is_file():
             raise ValueError(f"Missing installed workflow file: {home / artifact}. Run ./install.sh init.")
@@ -357,37 +339,20 @@ def default_sandbox_policy():
                                   "domains": dict.fromkeys(DEFAULT_NETWORK_DOMAINS, "allow")}}
 
 
-def configure_workprompts(workspace, home, new_checkout=None):
+def configure_workprompts(root, home, new_checkout=None):
     current = registered_repository(home)
+    destination = workprompts_destination(root, TEMPLATE)
     if current is not None:
-        if new_checkout is not None and current != new_checkout:
-            raise ValueError(f"This Hermes deployment already uses project workflow checkout {current}")
-        return workprompts_destination(workspace, TEMPLATE, current)
-    if new_checkout is None:
-        raise ValueError(f"No project workflow checkout is bound to the existing Hermes deployment at {home}")
-    destination = workprompts_destination(workspace, TEMPLATE, workspace.parent / WORKPROMPTS_NAME)
-    if destination != new_checkout:
-        raise ValueError(f"The project workflow checkout must be at {destination}")
-    validate_git_workspace(destination)
-    path = register_workprompts(home, destination)
-    print(f"Project workflow prompts are stored at {path}.")
-    return path
+        if current != destination:
+            raise ValueError(f"This deployment uses a different project workflow checkout: {current}")
+        return current
+    if new_checkout != destination:
+        raise ValueError(f"No project workflow checkout is bound to the deployment at {home}")
+    validate_git_checkout(destination)
+    return register_workprompts(home, destination)
 
 
-def default_app_repositories(workspace, manifest):
-    if manifest:
-        targets = [manifest["workspace"], *manifest.get("repositories", [])]
-        return sorted({github_repo(target["url"]) for target in targets})
-    origin = run_git(workspace, "config", "--local", "--get", "remote.origin.url")
-    if origin.returncode == 0:
-        try:
-            return [github_repo(origin.stdout.rstrip("\n"))]
-        except ValueError:
-            pass
-    return []
-
-
-def select_github_app(workspace, home, manifest):
+def select_github_app(home):
     try:
         current = read_project_config(home)
     except (OSError, ValueError) as error:
@@ -446,7 +411,7 @@ def select_github_app(workspace, home, manifest):
 
         config = {"app_id": ask("GitHub App ID (numeric)", identity.get("app_id", ""), app_id),
                   "slug": ask("GitHub App slug (without [bot])", identity.get("slug", ""), app_slug)}
-        allowed = defaults.get("repositories") or default_app_repositories(workspace, manifest)
+        allowed = defaults.get("repositories") or [entry["url"] for entry in project_repositories(home)["repositories"]]
         config["repositories"] = ask("GitHub repositories for App publication (owner/repo, comma-separated)",
                                      ", ".join(allowed), repositories)
 
@@ -482,294 +447,145 @@ def select_github_app(workspace, home, manifest):
         print("GitHub App publication is unavailable until a host PEM key is installed.")
 
 
-def check_deployment(workspace, manifest):
-    check_managed_runtime(workspace, manifest=manifest)
-    prompts = registered_repository(deployment_home(workspace))
-    if prompts is None:
-        raise ValueError(f"No project workflow checkout is bound to the existing Hermes deployment at {workspace}")
-    workprompts_destination(workspace, TEMPLATE, prompts)
-    prompt_commit(prompts)
-    if manifest:
-        prepare_repositories(workspace, manifest)
-        return verify_registration(workspace, manifest)
-    return verify_workspace_registration(workspace)
-
-
-def configure_cron_jobs(workspace):
-    for job, status in ensure_default_jobs(workspace).items():
+def configure_cron_jobs(root):
+    for job, status in ensure_default_jobs(root).items():
         print(f"{status.capitalize()} the {job.replace('-', ' ').capitalize()} cron job.")
     print("View the schedules and next run times in the project shell with `hermes -p default cron list`.")
 
 
-def install(workspace, manifest, mode, non_interactive, legacy, project_ref, *, workprompts=None, workflow_branch=None):
-    external = not legacy and mode == "init" and workspace != TEMPLATE
-    home = deployment_home(workspace, external=external)
-    if mode == "init":
-        require_dedicated_install_parent(home)
-    if not legacy and mode != "update":
-        if manifest:
-            validate_workspace(workspace, manifest, home=home)
-        else:
-            validate_git_workspace(workspace)
+def install(root, mode, non_interactive, *, workprompts=None, workflow_branch=None):
+    home = deployment_home(root)
+    require_dedicated_install_parent(home)
     if mode == "check":
-        if legacy:
-            raise ValueError(f"No installed project workspace at {workspace}")
-        project_id = check_deployment(workspace, manifest)
-        board = manifest["board"] if manifest else plain_workspace(workspace)["board"]
-        print(f"Hermes project {project_id} is bound to board {board} at {workspace}")
+        check_managed_runtime(home)
+        load_workflow_site(home)
+        prompt_commit(configure_workprompts(root, home))
+        project_repositories(home)
+        board = configured_board(home)
+        info = read_board(root, board)
+        if info and (info["archived"] or info.get("project_id") or info.get("default_workdir")):
+            raise ValueError(f"Run ./update.sh to prepare Kanban board {board} for scratch cards")
+        if info is None and board != "default":
+            raise ValueError(f"Kanban board {board} is missing")
+        print(f"Kanban board {board} is ready for scratch cards in {root}")
         return
-    if not external:
-        env = check_prerequisites(workspace)
+
     if mode == "update":
-        if not home.is_dir():
-            raise ValueError(f"Deployment is missing at {home}. Run ./install.sh init.")
-        with installation_lock(workspace):
-            check_hermes_features(env, not legacy)
-            if not legacy:
-                check_managed_runtime(workspace, manifest=manifest)
-            elif not (home / "kanban-workflow/kanban.py").is_file():
-                raise ValueError(f"No installed standalone workflow at {home}")
-            if not legacy:
-                configure_workprompts(workspace, home)
-            refresh_workflow(workspace, env)
-            launcher = install_root_launcher(workspace, home)
-            install_root_launcher(workspace, home, script="update.sh")
-            install_root_launcher(workspace, home, script="session.sh")
-            install_root_launcher(workspace, home, script="quota.sh")
-            protect_if_deployed(TEMPLATE, workspace, home)
-            if not legacy:
-                configure_cron_jobs(workspace)
-        print(f"Updated managed workflow files in {home}")
-        print("\nOpen the project shell.")
-        print(f"  {shell_entry_command(workspace, launcher)}")
-        print("\nIf the Hermes gateway is running, restart it after active runs finish.")
-        print("  hermes gateway restart")
-        if not legacy:
-            print("\nIf the workspace gateway is stopped, start it to run the scheduled jobs.")
-            print("  hermes gateway run")
-        return
-    with installation_lock(workspace, external=external) as home:
-        if not legacy:
-            bind_workspace(workspace, home)
+        check_managed_runtime(home)
+    with installation_lock(root):
         pending = home / FRESH_INSTALL_PENDING
         if workprompts is not None:
             write_runtime_text(pending, "pending\n")
-        if manifest:
-            # Serialize ref selection with init, and refuse a raced change to the trusted ref.
-            approved_ref(workspace, project_ref)
-        if external:
-            env = check_prerequisites(workspace)
-        initialize_workflow(workspace, env)
-        if workprompts is not None and workflow_branch is not None:
-            publish_workprompts(workprompts, workflow_branch, sandbox_policy=default_sandbox_policy())
-            print(f"Project workspace for card worktrees is {workspace}.")
-        if not legacy:
-            configure_workprompts(workspace, home, workprompts)
-            if not non_interactive:
-                select_github_app(workspace, home, manifest)
-        settings_file = home / "dashboard.env"
-        settings = read_dashboard_settings(settings_file)
-        previous_settings = settings.copy()
-        settings_exist = settings_file.is_file()
-        if non_interactive or (settings_exist and not legacy):
-            settings.setdefault("HERMES_DASHBOARD_ACCESS", "local")
+        env = check_prerequisites(root)
+        check_hermes_features(env)
+        if mode == "init":
+            initialize_workflow(root, env)
         else:
-            select_dashboard(settings)
-        if not non_interactive:
-            select_dashboard_port(settings, home)
-        env = environment(workspace)
-        check_hermes_features(env, not legacy)
-        models, codex_model = model_settings(home, env, non_interactive)
-        if manifest:
-            prepare_repositories(workspace, manifest, clone=True)
-        refresh_workflow(workspace, env, models, codex_model)
-        if manifest:
-            pin = home / PROJECT_REF_FILE
-            source = home / PROJECT_SOURCE_FILE
-            if not pin.exists():
-                hermes(workspace, "config", "set", "kanban.dispatch_in_gateway", "false")
-            if not source.exists():
-                repo = manifest["workspace"]
-                source.write_text(github_repo(repo.get("source_url", repo["url"])) + "\n", encoding="utf-8")
-            if not pin.exists():
-                pin.write_text(project_ref + "\n", encoding="utf-8")
-            project_id = register(workspace, manifest)
-            print(f"Hermes project {project_id} is bound to board {manifest['board']}")
-        elif not legacy:
-            if plain_workspace(workspace) is None:
-                hermes(workspace, "config", "set", "kanban.dispatch_in_gateway", "false")
-            project_id = register_workspace(workspace)
-            print(f"Hermes project {project_id} is bound to board {plain_workspace(workspace)['board']}")
-        if not settings_exist or settings != previous_settings:
-            save_settings(settings_file, settings)
-        launcher = install_root_launcher(workspace, home)
-        install_root_launcher(workspace, home, script="update.sh")
-        install_root_launcher(workspace, home, script="session.sh")
-        install_root_launcher(workspace, home, script="quota.sh")
-        protect_if_deployed(TEMPLATE, workspace, home)
-        if not legacy:
-            configure_cron_jobs(workspace)
+            load_workflow_site(home)
         if workprompts is not None:
-            pending.unlink()
-    show_next_steps(workspace, settings_file, not legacy, launcher)
+            publish_workprompts(workprompts, workflow_branch, sandbox_policy=default_sandbox_policy())
+        configure_workprompts(root, home, workprompts)
+        project_repositories(home)
+        if mode == "update" and env.get("HERMES_TEMPLATE_UPDATE_COMMIT"):
+            from template_update import verify_runtime_capture
+
+            verify_runtime_capture(TEMPLATE, home)
+        board = prepare_board(root)
+        settings_file = home / "dashboard.env"
+        if mode == "init":
+            if not non_interactive:
+                select_github_app(home)
+            settings = read_dashboard_settings(settings_file)
+            previous_settings = settings.copy()
+            settings_exist = settings_file.is_file()
+            if settings_exist or non_interactive:
+                settings.setdefault("HERMES_DASHBOARD_ACCESS", "local")
+            else:
+                select_dashboard(settings)
+            if not non_interactive:
+                select_dashboard_port(settings, home)
+            models, codex_model = model_settings(home, env, non_interactive)
+            hermes(root, "config", "set", "kanban.dispatch_in_gateway", "false")
+            refresh_workflow(root, env, models, codex_model)
+            if not settings_exist or settings != previous_settings:
+                save_settings(settings_file, settings)
+        else:
+            refresh_workflow(root, env)
+        launcher = install_root_launcher(home)
+        for script in ("update.sh", "session.sh", "quota.sh"):
+            install_root_launcher(home, script=script)
+        protect_if_deployed(TEMPLATE, root, home)
+        configure_cron_jobs(root)
+        pending.unlink(missing_ok=True)
+    print(f"Kanban board {board} uses per-card scratch directories.")
+    if mode == "update":
+        print(f"Updated managed workflow files in {home}")
+        print("\nIf the Hermes gateway is running, restart it after active runs finish.")
+        print("  hermes gateway restart")
+    else:
+        show_next_steps(settings_file, launcher)
 
 
-def select_project(args, *, interactive):
-    parent = TEMPLATE.parent
-    install_parent = os.environ.get("HERMES_INSTALL_PARENT")
-    if install_parent and Path(install_parent).resolve(strict=True) != parent:
-        raise ValueError(f"HERMES_INSTALL_PARENT must match the template's parent directory {parent}")
-    require_dedicated_install_parent(parent / HOME_NAME)
-    if interactive and not install_parent:
+def select_project_workflow(args, root, *, interactive):
+    if interactive and not os.environ.get("HERMES_INSTALL_PARENT"):
         print(
             "Hermes Kanban Workflow setup\n"
-            f"{parent} will contain the Hermes runtime and the two project checkouts.\n"
-            f"  {WORKSPACE_NAME}/ supplies code and AGENTS.md to Kanban worktrees.\n"
-            f"  {WORKPROMPTS_NAME}/ supplies role prompts and project policy.\n"
-            "Setup commits missing role prompts and sandbox settings and pushes them when you select a GitHub workflow repository.",
+            f"{root} will contain the Hermes runtime and the project workflow repository.\n"
+            f"  {WORKPROMPTS_NAME}/ holds repository settings, prompts, and project memory.\n"
+            "Hermes gives each card its own scratch directory for any source checkouts it needs.",
             flush=True,
         )
-
-    def setting(key, label, validate, default=""):
-        value = getattr(args, key)
-        if value is None:
-            return ask(label, default, validate) if interactive else validate(default)
-        return validate(value)
-
-    def repository(value):
-        return github_clone_url(value) if value else None
-
-    workspace_repo = setting("workspace_repo", "Project workspace repository "
-                             "(source code, GitHub owner/repo or URL, press Enter for a new local Git repository)", repository)
-    workspace_branch = setting("workspace_branch", "Project workspace branch", branch_name, "main")
-    workflow_repo = setting("workflow_repo", "Project workflow prompts repository "
-                            "(role prompts and policy, GitHub owner/repo or URL, press Enter for a new local Git repository)", repository)
-    workflow_branch = setting("workflow_branch", "Project workflow prompts branch", branch_name, "main")
-    if args.project_ref and workspace_repo is None:
-        raise ValueError("--project-ref requires a GitHub project workspace repository.")
-    destination = parent / WORKSPACE_NAME
-    prompts = workprompts_destination(destination, TEMPLATE, parent / WORKPROMPTS_NAME)
-    workspace = acquire_workspace(parent, workspace_repo, workspace_branch)
-    acquire_workprompts(prompts, workflow_repo, workflow_branch)
-    return workspace, prompts, workflow_branch
-
-
-def ensure_project_ref(workspace, ref):
-    if run_git(workspace, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode == 0:
-        return
-    validate_git_workspace(workspace)
-    origin = run_git(workspace, "config", "--local", "--get", "remote.origin.url")
-    if origin.returncode:
-        raise ValueError(f"Set a GitHub origin on {workspace} to fetch the trusted project definition")
-    github_repo(origin.stdout.rstrip("\n"))
-    branch = ref.removeprefix(ORIGIN_REFS)
-    subprocess.run(
-        ["git", "-C", str(workspace), "fetch", "--no-tags", "--no-recurse-submodules", "origin",
-         f"refs/heads/{branch}:{ref}"], check=True,
-    )
-
-
-def delegate_template_update(workspace, home):
-    if TEMPLATE.name != TEMPLATE_NAME or workspace == TEMPLATE or home != TEMPLATE.parent / HOME_NAME:
-        return None
-    commit = os.environ.get("HERMES_TEMPLATE_UPDATE_COMMIT")
-    if commit:
-        current = run_git(TEMPLATE, "rev-parse", "--verify", "HEAD^{commit}")
-        if current.returncode == 0 and current.stdout.strip() == commit:
-            return None
-
-    # Older installed wrappers fast-forwarded the template before reaching this installer.
-    from template_update import update
-
-    return update(TEMPLATE, workspace, legacy_entry=True)
+    source, branch = args.workflow_repo, args.workflow_branch
+    if interactive:
+        if source is None:
+            source = ask("Project workflow repository (GitHub owner/repo or URL, Enter for local Git)", "",
+                         lambda value: github_clone_url(value) if value else "")
+        if branch is None:
+            branch = ask("Project workflow branch", "main", branch_name)
+    if source is None:
+        raise ValueError("Unattended setup requires --workflow-repo (give an empty value for local Git)")
+    branch = branch_name(branch or "main")
+    destination = workprompts_destination(root, TEMPLATE)
+    acquire_workprompts(destination, source or None, branch)
+    return destination, branch
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("init", "update", "check", "migrate"), nargs="?")
-    parser.add_argument("workspace", type=Path, nargs="?", help="project Git checkout")
-    parser.add_argument("--project-ref", help="trusted refs/remotes/origin/<branch> for manifest-based init or migration")
-    parser.add_argument("--clone-components", action="store_true", help="clone missing component repositories during migration")
-    parser.add_argument("--workspace-repo", help="GitHub repository containing the project source code, or an empty value for local Git")
-    parser.add_argument("--workspace-branch", help="branch of the project workspace repository (default: main)")
-    parser.add_argument("--workflow-repo", help="GitHub repository containing role prompts and project policy, or an empty value for local Git")
-    parser.add_argument("--workflow-branch", help="branch of the project workflow repository (default: main)")
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("mode", choices=("init", "update", "check"), nargs="?", default="init")
+    parser.add_argument("--workflow-repo", help="GitHub project workflow repository, or empty for local Git")
+    parser.add_argument("--workflow-branch", help="project workflow branch (default: main)")
     parser.add_argument("--non-interactive", action="store_true", help="use defaults for new settings")
-    argv = sys.argv[1:] if argv is None else argv
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # The updater running during the first refresh may still pass its previous positional path.
+    if len(argv) == 2 and argv[0] == "update" and os.environ.get("HERMES_TEMPLATE_UPDATE_COMMIT"):
+        argv = argv[:1]
     args = parser.parse_args(argv)
-    repository_flags = ("workspace_repo", "workspace_branch", "workflow_repo", "workflow_branch")
-    requested_repositories = any(getattr(args, flag) is not None for flag in repository_flags)
-    if args.mode == "migrate" and args.project_ref is None:
-        parser.error("migrate requires --project-ref")
-    if args.clone_components and args.mode != "migrate":
-        parser.error("--clone-components requires migrate")
-    if args.mode in ("update", "check", "migrate") and requested_repositories:
-        parser.error("Repository and branch flags are for fresh init. Existing deployments keep their bindings.")
     try:
-        interactive = not args.non_interactive and sys.stdin.isatty()
-        selected = args.workspace.resolve(strict=True) if args.workspace is not None else default_workspace(TEMPLATE)
-        if selected != TEMPLATE and destination_key(selected.name) in DEPLOYMENT_NAMES:
-            raise ValueError(f"{selected} is reserved for the Hermes installation. Choose a separate project workspace.")
-        workspace = selected
-        home = deployment_home(workspace)
+        root = TEMPLATE.parent
+        specified = os.environ.get("HERMES_INSTALL_PARENT")
+        if specified and Path(specified).resolve(strict=True) != root:
+            raise ValueError(f"HERMES_INSTALL_PARENT must match the template's parent directory {root}")
+        home = deployment_home(root)
+        require_dedicated_install_parent(home)
         pending = home / FRESH_INSTALL_PENDING
         if pending.is_symlink():
             raise ValueError(f"The installation recovery marker must be a regular file inside {home}")
-        incomplete = pending.is_file()
-        if incomplete and args.mode in ("update", "check", "migrate"):
-            raise ValueError(f"Finish the interrupted setup with ./install.sh init at {home.parent} first")
-        legacy_installed = home.parent == workspace and (home / "kanban-workflow/kanban.py").is_file()
-        registered = not incomplete and ((home / PLAIN_REPOSITORY_FILE).is_file()
-                                         or (home / PROJECT_REF_FILE).is_file() or legacy_installed)
-        prompts = None
-        workflow_branch = None
-        if args.mode in (None, "init") and not registered:
-            if args.workspace is not None:
-                raise ValueError("Fresh setup takes repository choices and branches. Omit the workspace path.")
-            if not interactive:
-                missing = ["--" + flag.replace("_", "-") for flag in ("workspace_repo", "workflow_repo")
-                           if getattr(args, flag) is None]
-                if missing:
-                    raise ValueError("Unattended setup requires " + ", ".join(missing))
-            workspace, prompts, workflow_branch = select_project(args, interactive=interactive)
-            home = deployment_home(workspace)
-        elif requested_repositories:
-            raise ValueError("Existing deployments keep their repository bindings. Use ./install.sh update.")
-        if args.mode == "migrate":
-            check_managed_runtime(workspace, manifest=None)
-            with installation_lock(workspace):
-                installed_policy = home / "kanban-workflow" / "project.py"
-                if (not installed_policy.is_file()
-                        or installed_policy.read_bytes() != (TEMPLATE / "scripts" / "project.py").read_bytes()):
-                    raise ValueError("Update the installed workflow from this template before migration")
-                project_id = migrate_workspace(workspace, args.project_ref, clone=args.clone_components)
-            print(f"Hermes project {project_id} uses the trusted project definition at {args.project_ref}")
-            return 0
-        plain = plain_workspace(workspace)
-        pin = home / PROJECT_REF_FILE
-        manifest_mode = not plain and (args.project_ref is not None or pin.exists() or pin.is_symlink())
-        if args.project_ref is not None and (plain or args.mode in ("check", "update")):
-            parser.error("Use migrate --project-ref for an existing plain deployment, or init --project-ref for a new one")
-        if args.mode == "update":
-            delegated = delegate_template_update(workspace, home)
-            if delegated is not None:
-                return delegated
-        legacy = not manifest_mode and not plain and (
-            workspace == TEMPLATE or args.mode == "update" and home.parent == workspace
-        )
-        manifest = None
-        project_ref = None
-        if manifest_mode:
-            project_ref = approved_ref(workspace, args.project_ref)
-            if args.project_ref is not None:
-                ensure_project_ref(workspace, project_ref)
-            manifest, revision = approved_manifest(workspace, ref=project_ref)
-            for doc in manifest.get("authoritative_docs", []):
-                approved_file(workspace, revision, doc)
-        options = {"workprompts": prompts}
-        if workflow_branch is not None:
-            options["workflow_branch"] = workflow_branch
-        install(workspace, manifest, args.mode or "init", not interactive, legacy, project_ref, **options)
+        if pending.exists() and args.mode != "init":
+            raise ValueError(f"Finish the interrupted setup with ./install.sh init at {root} first")
+        if args.mode == "update" and TEMPLATE.name == TEMPLATE_NAME and not os.environ.get("HERMES_TEMPLATE_UPDATE_COMMIT"):
+            from template_update import update
+
+            return update(TEMPLATE, root)
+        interactive = not args.non_interactive and sys.stdin.isatty()
+        supplied = args.workflow_repo is not None or args.workflow_branch is not None
+        workprompts = None
+        branch = None
+        if args.mode == "init" and (registered_repository(home) is None or pending.exists()):
+            workprompts, branch = select_project_workflow(args, root, interactive=interactive)
+        elif supplied:
+            raise ValueError("Repository and branch flags are for fresh init. Existing deployments keep their workflow.")
+        install(root, args.mode, not interactive, workprompts=workprompts, workflow_branch=branch)
     except (EOFError, KeyboardInterrupt):
         print("\nInstallation cancelled.", file=sys.stderr)
         return 1

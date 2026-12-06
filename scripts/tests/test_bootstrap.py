@@ -121,8 +121,8 @@ class BootstrapTest(unittest.TestCase):
         self.assertIn("The directory you choose will be the root of this local Hermes instance.", output)
         self.assertIn(".hermes-local/ directory stores the runtime and state", output)
         self.assertIn(".hermes-kanban-workflow/ holds the workflow managed by the installer.", output)
-        self.assertIn("The project workflow supplies role prompts and settings in .hermes-kanban-project-workflow/", output)
-        self.assertIn(".hermes-kanban-project-workspace/ supplies the Git worktrees for those cards.", output)
+        self.assertIn("The project workflow supplies repository settings, role prompts, and memory in .hermes-kanban-project-workflow/", output)
+        self.assertIn("Hermes creates a scratch directory for each card", output)
         self.assertIn("press Enter to start with local Git", output)
         self.assertIn(f"absolute path or a path relative to {self.area}", output)
         self.assertIn(f"Using {parent} as the local Hermes instance root.", output)
@@ -193,13 +193,10 @@ class BootstrapTest(unittest.TestCase):
         self.assertFalse(self.receipt.exists())
 
     def bind_project(self, parent, *, manifest=False):
-        workspace = parent / "fixture-source"
-        workspace.mkdir()
         settings = parent / ".hermes-local" / "kanban-workflow"
         settings.mkdir(parents=True)
-        (settings / "workspace-root").write_text(f"{workspace}\n")
-        marker = "project-ref" if manifest else "plain-repository.json"
-        (settings / marker).write_text("refs/remotes/origin/main\n" if manifest else "{}\n")
+        (settings / "workprompts-root").write_text(f"{parent}/.hermes-kanban-project-workflow\n")
+        (settings / "kanban.py").touch()
         return settings
 
     def test_completed_managed_branch_uses_saved_upstream_before_the_installer(self):
@@ -350,18 +347,16 @@ class BootstrapTest(unittest.TestCase):
         self.assertFalse((missing / TEMPLATE).exists())
         self.assertEqual(list(missing.iterdir()), [])
 
-    def test_explicit_governing_project_ref_is_forwarded_to_the_wizard(self):
+    def test_explicit_workflow_repository_and_branch_are_forwarded(self):
         parent = self.area / "with governing project"
-        ref = "refs/remotes/origin/project-definition"
-        options = ["--workspace-repo", "org/code", "--project-ref", ref, "--workflow-repo", "org/prompts",
-                   "--workspace-branch", "feature/code", "--workflow-branch", "release"]
+        options = ["--workflow-repo", "org/prompts", "--workflow-branch", "release"]
         code, output = self.run_bootstrap("--parent", parent, *options)
         self.assertEqual(code, 0, output)
         self.assertEqual([str(parent), str(parent), "1", *options], self.receipt.read_text().splitlines())
 
     def test_empty_repository_arguments_are_forwarded_to_the_wizard(self):
         parent = self.area / "with local repositories"
-        options = ["--workspace-repo", "", "--workflow-repo", ""]
+        options = ["--workflow-repo", ""]
         code, output = self.run_bootstrap("--parent", parent, *options)
         self.assertEqual(code, 0, output)
         self.assertEqual([str(parent), str(parent), "1", *options], self.receipt.read_text().splitlines())

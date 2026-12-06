@@ -23,29 +23,8 @@ require_clean_template() {
     [[ -z $changes ]] || fail "The template checkout has local changes. Keep them before updating: $template"
 }
 
-deployed_workspace() {
-    local root=$1 runtime workspace
-    local project=$template/scripts/project.py
-    if [[ -n $root ]]; then
-        root=$(CDPATH= cd -- "$root" && pwd -P) || fail "The deployment root is unavailable: $root"
-        runtime=$root/.hermes-local
-        [[ -d $runtime && ! -L $runtime ]] || fail "There is no Hermes deployment at $runtime"
-        workspace=$(python3 "$project" --workspace "$runtime") || exit "$?"
-        [[ $workspace != "$root" && ${workspace%/*} == "$root" ]] ||
-            fail "There is no project workspace bound to $runtime"
-        [[ $(python3 "$project" --home "$workspace") == "$runtime" ]] ||
-            fail "The workspace does not use this Hermes deployment: $workspace"
-    else
-        workspace=$(python3 "$project" --default-workspace "$template") || exit "$?"
-        runtime=$(python3 "$project" --home "$workspace") || exit "$?"
-        [[ -d $runtime && ! -L $runtime ]] || fail "There is no Hermes deployment at $runtime. Run install.sh first."
-    fi
-    [[ -d $workspace ]] || fail "The deployed workspace is unavailable: $workspace"
-    printf '%s\n' "$workspace"
-}
-
 main() {
-    local root= template workspace create_pr=false show_help=false
+    local root= template create_pr=false show_help=false
     while (( $# )); do
         case $1 in
             --deployment-root)
@@ -74,11 +53,15 @@ main() {
         fail "A template merge is unresolved. Resolve and commit it, or run git merge --abort in $template. Then rerun the update."
     fi
     require_clean_template
-    workspace=$(deployed_workspace "$root")
+    root=$(CDPATH= cd -- "${root:-$template/..}" && pwd -P)
+    [[ $root == "${template%/*}" ]] || fail "The installation directory must contain the workflow checkout."
+    [[ -d $root/.hermes-local && ! -L $root/.hermes-local ]] ||
+        fail "There is no Hermes deployment at $root/.hermes-local. Run install.sh first."
+    set --
     if [[ $create_pr == true ]]; then
         set -- --create-pr
     fi
-    exec python3 -B "$template/scripts/template_update.py" "$template" "$workspace" "$@"
+    exec python3 -B "$template/scripts/template_update.py" "$template" "$root" "$@"
 }
 
 main "$@"

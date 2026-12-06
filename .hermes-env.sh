@@ -7,22 +7,14 @@ fi
 
 hermes_template=$(CDPATH= cd -- "$(dirname -- "$hermes_env_file")" && pwd -P) || return 1
 unset hermes_env_file
-hermes_workspace=${HERMES_KANBAN_SHELL_WORKSPACE:-${HERMES_KANBAN_SHELL_ROOT:-}}
-if [[ -z "$hermes_workspace" ]]; then
-    hermes_workspace=$(python3 "$hermes_template/scripts/project.py" --default-workspace "$hermes_template") || return 1
-fi
-hermes_home=$(python3 "$hermes_template/scripts/project.py" --home "$hermes_workspace") || return 1
+hermes_root=$(CDPATH= cd -- "${HERMES_KANBAN_SHELL_ROOT:-$hermes_template/..}" && pwd -P) || return 1
+hermes_home="$hermes_root/.hermes-local"
 hermes_python="$hermes_home/workflow-venv/bin/python"
-if [[ ! -f "$hermes_python" || ! -x "$hermes_python" ]]; then
-    if [[ -f "$hermes_home/kanban-workflow/project-ref" ||
-          -f "$hermes_home/kanban-workflow/plain-repository.json" ||
-          -f "$hermes_home/kanban-workflow/codex_runner.py" ]]; then
-        printf 'Workflow Python is missing or not executable at %s. Run ./install.sh init from the workflow checkout.\n' \
-            "$hermes_python" >&2
-        unset hermes_template hermes_workspace hermes_home hermes_python
-        return 1
-    fi
-    hermes_python=python3
+if [[ -L "$hermes_home" || ! -x "$hermes_python" ]]; then
+    printf 'Workflow Python is missing at %s. Run ./install.sh init from the workflow checkout.\n' \
+        "$hermes_python" >&2
+    unset hermes_template hermes_root hermes_home hermes_python
+    return 1
 fi
 hermes_dashboard_exports=
 if [[ ${HERMES_DASHBOARD_PORT+x} && -f "$hermes_home/dashboard.env" ]]; then
@@ -30,8 +22,8 @@ if [[ ${HERMES_DASHBOARD_PORT+x} && -f "$hermes_home/dashboard.env" ]]; then
         --export-settings "$hermes_home/dashboard.env" 2>/dev/null) || hermes_dashboard_exports=
 fi
 
-if ! hermes_project_board=$("$hermes_python" "$hermes_template/scripts/project.py" --board "$hermes_workspace"); then
-    unset hermes_template hermes_workspace hermes_dashboard_exports hermes_home hermes_python hermes_project_board
+if ! hermes_project_board=$("$hermes_python" "$hermes_template/scripts/deployment.py" --board "$hermes_home"); then
+    unset hermes_template hermes_root hermes_dashboard_exports hermes_home hermes_python hermes_project_board
     return 1
 fi
 
@@ -49,8 +41,7 @@ if [[ -n ${HERMES_KANBAN_HOME-} && "$HERMES_KANBAN_HOME" != "$hermes_home" ]]; t
 fi
 export HERMES_HOME="$hermes_home"
 export HERMES_KANBAN_HOME="$HERMES_HOME"
-export HERMES_KANBAN_WORKSPACE="$hermes_workspace"
-export HERMES_DASHBOARD_FILES_ROOT="$hermes_workspace"
+export HERMES_DASHBOARD_FILES_ROOT="$hermes_root/.hermes-kanban-project-workflow"
 export CODEX_HOME="$HERMES_HOME/codex"
 export HERMES_KANBAN_PROMPT='(hermes) '
 
@@ -73,6 +64,6 @@ fi
 eval "$hermes_dashboard_exports"
 if [[ ( ${HERMES_DASHBOARD_PORT+x} || -f "$hermes_home/dashboard.env" ) &&
       ( ${HERMES_DASHBOARD_AUTOSTART:-1} != 0 || $- == *i* || ${DIRENV_IN_ENVRC:-0} == 1 ) ]]; then
-    "$hermes_python" "$hermes_template/scripts/hermes_dashboard.py" --workspace "$hermes_workspace" || true
+    "$hermes_python" "$hermes_template/scripts/hermes_dashboard.py" --deployment-root "$hermes_root" || true
 fi
-unset hermes_template hermes_workspace hermes_dashboard_exports hermes_home hermes_python
+unset hermes_template hermes_root hermes_dashboard_exports hermes_home hermes_python

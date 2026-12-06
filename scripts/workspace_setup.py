@@ -1,23 +1,17 @@
-"""Acquire a project workspace checkout alongside the template."""
+"""Acquire and publish the project workflow repository."""
 # Copyright (c) 2026
 
-import os
 from pathlib import Path
 import stat
 import subprocess
 import tempfile
-import unicodedata
 
-from project import (
-    HOME_NAME, WORKSPACE_NAME, deployment_home, github_repo, run_git, require_dedicated_install_parent,
-    validate_git_workspace,
-)
+from project import github_repo, run_git, validate_git_checkout
 
 
 ORIGIN_REFS = "refs/remotes/origin/"
 TEMPLATE_NAME = ".hermes-kanban-workflow"
 WORKPROMPTS_NAME = ".hermes-kanban-project-workflow"
-DEPLOYMENT_NAMES = frozenset((HOME_NAME, TEMPLATE_NAME, WORKPROMPTS_NAME))
 
 
 def without_git_suffix(value):
@@ -32,40 +26,21 @@ def github_clone_url(value):
     return f"https://github.com/{without_git_suffix(value)}.git"
 
 
-def workspace_destination(parent):
-    parent = Path(parent).resolve(strict=True)
-    require_dedicated_install_parent(parent / HOME_NAME)
-    destination = parent / WORKSPACE_NAME
-    if destination.is_symlink() or destination.exists() and not destination.is_dir():
-        raise ValueError(f"The workspace destination {destination} is occupied.")
-    deployment_home(destination, external=True)
-    return destination
 
 
-def destination_key(name):
-    return unicodedata.normalize("NFC", name).casefold()
 
 
-def workprompts_destination(workspace, template, value):
-    parent = workspace.parent
-    path = Path(os.path.abspath(parent / Path(value).expanduser()))
-    if path.parent.resolve() != parent:
-        raise ValueError(f"Choose a project workflow prompts checkout directly under {parent}.")
-    path = parent / path.name
-    reserved = {destination_key(workspace.name), HOME_NAME, TEMPLATE_NAME}
-    if template.parent == parent:
-        reserved.add(destination_key(template.name))
-    if (destination_key(path.name) in reserved or path.is_relative_to(template) or template.is_relative_to(path)):
-        raise ValueError("Choose a project workflow prompts checkout alongside the project workspace and template.")
-    if path.is_symlink() or path.exists() and not path.is_dir():
+def workprompts_destination(root, template):
+    path = root / WORKPROMPTS_NAME
+    if path == template or path.is_symlink() or path.exists() and not path.is_dir():
         raise ValueError(f"The project workflow prompts path {path} is occupied.")
     if path.is_dir() and any(path.iterdir()):
-        validate_git_workspace(path)
+        validate_git_checkout(path)
+        verify_independent_checkout(path)
         common = git_common_directory(path)
-        for checkout in (workspace, template):
-            checkout_common = git_common_directory(checkout)
-            if checkout_common is not None and common is not None and checkout_common.samefile(common):
-                raise ValueError(f"Project workflow prompts must use a separate Git repository from {checkout}.")
+        template_common = git_common_directory(template)
+        if template_common is not None and common.samefile(template_common):
+            raise ValueError("Use a separate Git repository for the project workflow.")
     return path
 
 
@@ -74,15 +49,15 @@ def git_common_directory(path):
     return None if result.returncode else Path(result.stdout.rstrip("\n"))
 
 
-def verify_independent_workspace(path):
+def verify_independent_checkout(path):
     own = run_git(path, "rev-parse", "--absolute-git-dir")
     shared = git_common_directory(path)
     if own.returncode or shared is None or Path(own.stdout.rstrip("\n")).resolve() != shared.resolve():
-        raise ValueError(f"The workspace destination {path} must be an independent Git checkout.")
+        raise ValueError(f"The project workflow destination {path} must be an independent Git checkout.")
 
 
 def validate_download_checkout(checkout, url):
-    validate_git_workspace(checkout)
+    validate_git_checkout(checkout)
     origin = run_git(checkout, "config", "--local", "--get", "remote.origin.url")
     if origin.returncode or github_repo(origin.stdout.rstrip("\n")) != github_repo(url):
         raise ValueError(f"{checkout} must have origin {github_repo(url)}")
@@ -104,12 +79,12 @@ def destination_state(destination, source):
         return "empty"
     try:
         if source is None:
-            validate_git_workspace(destination)
+            validate_git_checkout(destination)
             if _has_origin(destination):
                 raise ValueError(f"{destination} already has an origin. Enter its GitHub repository to reuse it.")
         else:
             validate_download_checkout(destination, source)
-        verify_independent_workspace(destination)
+        verify_independent_checkout(destination)
     except ValueError as error:
         raise ValueError(f"The destination {destination} is occupied by a different checkout or files.") from error
     return "checkout"
@@ -254,7 +229,7 @@ def _select_local_branch(checkout, branch):
                      error=f"Could not select branch {branch} in {checkout}.")
 
 
-def _acquire_checkout(destination, source, branch, *, workspace):
+def _acquire_checkout(destination, source, branch):
     branch = branch_name(branch)
     source = github_clone_url(source) if source is not None else None
     state = destination_state(destination, source)
@@ -263,9 +238,6 @@ def _acquire_checkout(destination, source, branch, *, workspace):
             _select_local_branch(destination, branch)
         else:
             _checkout_branch(destination, branch, existing=True, announce=destination)
-        if workspace and git_commit(destination) is None:
-            clean_checkout(destination)
-            _commit_empty_workspace(destination)
         return destination
     empty = destination.lstat() if state == "empty" else None
     if source is None:
@@ -280,20 +252,14 @@ def _acquire_checkout(destination, source, branch, *, workspace):
             _clone(source, checkout)
             validate_download_checkout(checkout, source)
             _checkout_branch(checkout, branch, announce=destination)
-        if workspace:
-            if git_commit(checkout) is None:
-                _commit_empty_workspace(checkout)
-            deployment_home(destination, external=True)
         publish_download(checkout, destination, empty)
     return destination
 
 
-def acquire_workspace(parent, source, branch="main"):
-    return _acquire_checkout(workspace_destination(parent), source, branch, workspace=True)
 
 
 def acquire_workprompts(destination, source, branch="main"):
-    return _acquire_checkout(Path(destination), source, branch, workspace=False)
+    return _acquire_checkout(Path(destination), source, branch)
 
 
 def _verify_workprompts_lineage(stage, checkout, branch, before, base):
@@ -346,8 +312,8 @@ def publish_workprompts(checkout, branch="main", *, sandbox_policy):
         raise ValueError("Provide the default Codex sandbox policy for the project workflow repository.")
     checkout = Path(checkout).resolve(strict=True)
     branch = branch_name(branch)
-    validate_git_workspace(checkout)
-    verify_independent_workspace(checkout)
+    validate_git_checkout(checkout)
+    verify_independent_checkout(checkout)
     if current_branch(checkout) != branch:
         raise ValueError(f"Check out {branch} in {checkout} before publishing project workflow defaults.")
     if not _has_origin(checkout):
@@ -388,9 +354,3 @@ def publish_workprompts(checkout, branch="main", *, sandbox_policy):
                 raise ValueError(_workflow_publish_error(branch, pushed))
             # A concurrent push moved the branch. Start again from the live branch,
             # filling only the defaults still absent there.
-
-
-def _commit_empty_workspace(checkout):
-    _git_checked(checkout, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
-                 "-c", "user.name=Hermes", "-c", "user.email=hermes@localhost", "commit", "--allow-empty",
-                 "-m", "Initialize repository", error=f"Could not create an initial local commit in {checkout}.")

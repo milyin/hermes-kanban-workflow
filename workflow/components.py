@@ -73,7 +73,7 @@ def intake_components(items, deliverable=None):
 def component_plans(specs, manifest):
     approved = {}
     if manifest:
-        for entry in [manifest["workspace"], *manifest.get("repositories", [])]:
+        for entry in manifest["repositories"]:
             approved[github_repo(entry["url"])] = entry
     plans = []
     for spec in specs:
@@ -206,7 +206,7 @@ def prepare_component(workspace, plan, card_id, *, project, record, stack_base=N
 
 def project_final(manifest, repository):
     repo = github_repo(repository)
-    entry = next(item for item in [manifest["workspace"], *manifest.get("repositories", [])]
+    entry = next(item for item in manifest["repositories"]
                  if github_repo(item["url"]) == repo)
     return entry.get("final_branch") or entry["base_branch"]
 

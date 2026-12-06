@@ -58,11 +58,14 @@ class TemplateUpdateTest(unittest.TestCase):
         self.area = Path(area.name).resolve()
         self.source = self.area / "upstream"
         self.source.mkdir()
-        self.template = self.area / "template checkout"
+        self.root = self.area / "template checkout"
+        self.root.mkdir()
+        self.template = self.root / ".hermes-kanban-workflow"
         self.receipt = self.area / "installer-receipt"
         self.git(self.source, "init", "-b", "release")
         (self.source / "scripts").mkdir()
-        shutil.copyfile(ROOT / "scripts" / "project.py", self.source / "scripts" / "project.py")
+        for module in ("project.py", "deployment.py"):
+            shutil.copyfile(ROOT / "scripts" / module, self.source / "scripts" / module)
         shutil.copy2(ROOT / "scripts/profile_names.py", self.source / "scripts/profile_names.py")
         shutil.copy2(ROOT / "scripts/template_guard.py", self.source / "scripts/template_guard.py")
         shutil.copy2(ROOT / "scripts/template_update.py", self.source / "scripts/template_update.py")
@@ -96,7 +99,7 @@ class TemplateUpdateTest(unittest.TestCase):
             f"printf '%s\\n' '{version}' \"$@\" > \"$UPDATE_TEST_RECEIPT\"\n"
             "printf '%s\\n' \"${HERMES_TEMPLATE_UPDATE_COMMIT:-}\" > \"$UPDATE_TEST_RECEIPT.commit\"\n"
             "if [[ ${UPDATE_TEST_PARTIAL_COPY:-} ]]; then \n"
-            "    printf 'partially refreshed runtime\\n' > \"$2/.hermes-local/managed-source\"\n"
+            "    printf 'partially refreshed runtime\\n' > \"$(dirname -- \"$0\")/../.hermes-local/managed-source\"\n"
             "fi\n"
             "exit ${UPDATE_TEST_INSTALL_STATUS:-0}\n"
         )
@@ -197,7 +200,7 @@ else:
                        "UPDATE_TEST_GITHUB_REQUESTS": str(state)}
 
     def test_create_pr_publishes_and_reuses_the_installation_branch(self):
-        runtime = self.runtime(self.template)
+        runtime = self.runtime(self.root)
         (runtime / "managed-source").write_text("first local edit\n")
         log, env = self.fake_github()
         branch = "hermes-local/template-checkout"
@@ -221,7 +224,7 @@ else:
             self.assertEqual(["--repo", "github.com/example/workflow", "--head", branch, "--base", "release"], command[-6:])
 
     def test_create_pr_skips_an_empty_diff(self):
-        source, checkout = self.project_workflow(self.runtime(self.template))
+        source, checkout = self.project_workflow(self.runtime(self.root))
         upstream = self.commit_workflow_file(source, "developer/prompt.md", "Upstream-only prompt edit\n")
         log, env = self.fake_github()
         result = self.run_update("--create-pr", extra_env=env)
@@ -234,7 +237,7 @@ else:
         self.assertEqual("", self.git(source, "for-each-ref", "refs/heads/hermes-project"))
 
     def test_update_refreshes_template_when_project_workflow_uses_local_git(self):
-        _, checkout = self.project_workflow(self.runtime(self.template))
+        _, checkout = self.project_workflow(self.runtime(self.root))
         self.git(checkout, "remote", "remove", "project-origin")
         local = self.commit_workflow_file(checkout, "reviewer/memory/regression.md", "Remember the local regression\n")
         upstream = self.next_release()
@@ -249,7 +252,7 @@ else:
         self.assertFalse(log.exists())
 
     def test_project_workflow_update_preserves_local_commits_and_fetches_the_tracked_branch(self):
-        source, checkout = self.project_workflow(self.runtime(self.template))
+        source, checkout = self.project_workflow(self.runtime(self.root))
         local = self.commit_workflow_file(checkout, "reviewer/memory/regression.md", "Remember the local regression\n")
         upstream = self.commit_workflow_file(source, "developer/prompt.md", "New upstream project prompt\n")
 
@@ -264,7 +267,7 @@ else:
         self.assertEqual(upstream, self.git(source, "rev-parse", "project-config"))
 
     def test_create_pr_publishes_project_edits_and_reuses_the_head_without_switching_branches(self):
-        runtime = self.runtime(self.template)
+        runtime = self.runtime(self.root)
         source, checkout = self.project_workflow(runtime)
         base = self.git(source, "rev-parse", "HEAD")
         local = self.commit_workflow_file(checkout, "reviewer/memory/regression.md", "Remember the local regression\n")
@@ -295,7 +298,7 @@ else:
             self.assertEqual(["--repo", "github.com/example/project", "--head", branch, "--base", "project-config"], args[-6:])
 
     def test_project_workflow_conflict_stops_the_refresh_and_preserves_local_commits(self):
-        source, checkout = self.project_workflow(self.runtime(self.template))
+        source, checkout = self.project_workflow(self.runtime(self.root))
         local = self.commit_workflow_file(checkout, "developer/prompt.md", "Local prompt decision\n")
         upstream = self.commit_workflow_file(source, "developer/prompt.md", "Upstream prompt decision\n")
         log, env = self.fake_github()
@@ -316,7 +319,7 @@ else:
         self.assertTrue(self.receipt.exists())
 
     def test_create_pr_skips_publication_after_failed_refresh(self):
-        runtime = self.runtime(self.template)
+        runtime = self.runtime(self.root)
         (runtime / "managed-source").write_text("local edit\n")
         log, env = self.fake_github()
         result = self.run_update("--create-pr", install_status=23, extra_env=env)
@@ -353,7 +356,7 @@ else:
                 self.assertFalse(self.receipt.exists())
 
     def test_standalone_update_follows_current_tracking_branch_and_runs_new_installer(self):
-        runtime = self.runtime(self.template)
+        runtime = self.runtime(self.root)
         self.git(self.template, "switch", "-c", "my-template", "--track", "origin/release")
         head = self.next_release()
         result = self.run_update()
@@ -361,33 +364,21 @@ else:
         self.assertEqual("hermes-local/template-checkout", self.git(self.template, "branch", "--show-current"))
         self.assertEqual(head, self.git(self.template, "rev-parse", "HEAD"))
         self.assertEqual(self.old, self.git(self.template, "rev-parse", "release"))
-        self.assertEqual(["updated installer", "update", str(self.template)], self.receipt.read_text().splitlines())
+        self.assertEqual(["updated installer", "update"], self.receipt.read_text().splitlines())
         self.assertEqual(b"preserve local memory", (runtime / "memory").read_bytes())
 
-    def test_named_root_selects_its_bound_workspace_instead_of_local_template_runtime(self):
-        self.runtime(self.template)
-        root = self.area / "dedicated project"
-        workspace = root / "Project Workspace"
-        workspace.mkdir(parents=True)
-        (workspace / "local-work").write_text("preserved")
-        runtime = self.runtime(root)
-        marker = runtime / "kanban-workflow" / "workspace-root"
-        marker.parent.mkdir()
-        marker.write_text(str(workspace) + "\n")
+    def test_explicit_installation_root_runs_the_same_updater(self):
+        runtime = self.runtime(self.root)
         self.next_release()
-        result = self.run_update("--deployment-root", root)
+        result = self.run_update("--deployment-root", self.root)
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["updated installer", "update", str(workspace)], self.receipt.read_text().splitlines())
+        self.assertEqual(["updated installer", "update"], self.receipt.read_text().splitlines())
         self.assertEqual(b"preserve local memory", (runtime / "memory").read_bytes())
-        self.assertEqual("preserved", (workspace / "local-work").read_text())
 
     def test_deployed_sources_stay_read_only_across_operator_updates(self):
         workspace = self.area / "workspace"
         workspace.mkdir()
-        runtime = self.runtime(self.area)
-        marker = runtime / "kanban-workflow/workspace-root"
-        marker.parent.mkdir()
-        marker.write_text(str(workspace) + "\n")
+        runtime = self.runtime(self.root)
         # TemporaryDirectory must be able to remove the locked checkout.
         def allow_cleanup():
             for directory, _, _ in os.walk(self.template):
@@ -397,7 +388,7 @@ else:
         (self.source / "scripts/new-helper").write_text("new helper")
         self.git(self.source, "add", "scripts/new-helper")
         self.next_release()
-        result = self.run_update("--deployment-root", self.area)
+        result = self.run_update("--deployment-root", self.root)
         self.assertEqual(0, result.returncode, result.stderr)
         for path in [self.template, self.template / "scripts", self.template / "install.sh",
                      self.template / "scripts/new-helper"]:
@@ -405,19 +396,19 @@ else:
         self.assertTrue(workspace.stat().st_mode & 0o200)
 
     def test_unbound_root_does_not_fall_back_to_standalone(self):
-        self.runtime(self.template)
+        self.runtime(self.root)
         root = self.area / "unbound"
         root.mkdir()
         self.runtime(root)
         self.next_release()
         result = self.run_update("--deployment-root", root)
         self.assertNotEqual(0, result.returncode)
-        self.assertIn("There is no project workspace bound", result.stderr)
+        self.assertIn("must contain the workflow checkout", result.stderr)
         self.assertEqual(self.old, self.git(self.template, "rev-parse", "refs/remotes/origin/release"))
         self.assertFalse(self.receipt.exists())
 
     def test_refuses_a_dirty_template(self):
-        self.runtime(self.template)
+        self.runtime(self.root)
         self.next_release()
         (self.template / "local-work").write_text("preserved")
         result = self.run_update()
@@ -436,7 +427,7 @@ else:
         self.assertNotIn("uncommitted helper executed", result.stderr)
 
     def test_merges_divergent_local_commits_and_preserves_original_upstream_after_push(self):
-        self.runtime(self.template)
+        self.runtime(self.root)
         (self.template / "local-addition").write_text("keep this local commit\n")
         self.git(self.template, "add", "local-addition")
         self.git(self.template, "commit", "-m", "Local development")
@@ -460,7 +451,7 @@ else:
         self.assertEqual("third installer", self.receipt.read_text().splitlines()[0])
 
     def test_fast_forward_does_not_overwrite_an_ignored_file(self):
-        self.runtime(self.template)
+        self.runtime(self.root)
         (self.template / "ignored-settings").write_text("local settings")
         (self.source / "ignored-settings").write_text("published settings")
         self.git(self.source, "add", "-f", "ignored-settings")
@@ -473,7 +464,7 @@ else:
         self.assertFalse(self.receipt.exists())
 
     def test_failed_refresh_does_not_capture_partial_copies_but_keeps_new_edits(self):
-        runtime = self.runtime(self.template)
+        runtime = self.runtime(self.root)
         (self.source / "managed-source").write_text("partially refreshed runtime\n")
         head = self.next_release()
         failed = self.run_update(install_status=23, partial_copy=True)
@@ -490,14 +481,14 @@ else:
         self.assertEqual(head, self.git(self.template, "rev-parse", "HEAD^1"))
         self.assertEqual("managed-extra", self.git(self.template, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD^2"))
         self.assertEqual("new operator edit while refresh was pending\n", (self.template / "managed-extra").read_text())
-        self.assertEqual(["updated installer", "update", str(self.template)], self.receipt.read_text().splitlines())
+        self.assertEqual(["updated installer", "update"], self.receipt.read_text().splitlines())
         self.assertEqual(b"preserve local memory", (runtime / "memory").read_bytes())
         self.assertEqual(installed, self.git(self.template, "rev-parse", "refs/hermes/runtime-source"))
         self.assertEqual("", self.git(self.template, "for-each-ref", "refs/hermes/runtime-update-pending"))
         self.assertEqual(installed, self.receipt.with_suffix(".commit").read_text().strip())
 
     def test_runtime_edits_are_captured_before_upstream_then_merged_and_installed(self):
-        runtime = self.runtime(self.template)
+        runtime = self.runtime(self.root)
         (runtime / "managed-source").write_text("operator runtime adaptation\n")
         upstream = self.next_release()
         result = self.run_update()
@@ -511,7 +502,7 @@ else:
         self.assertEqual("", self.git(self.template, "for-each-ref", "refs/hermes/runtime-update-pending"))
 
     def test_installer_preflight_refuses_to_refresh_uncaptured_runtime_changes(self):
-        runtime = self.runtime(self.template)
+        runtime = self.runtime(self.root)
         (runtime / "managed-source").write_text("extra local edit\n")
         target = self.next_release()
         self.git(self.template, "fetch", "origin")
@@ -531,7 +522,7 @@ else:
         self.assertEqual("extra local edit\n", (runtime / "managed-source").read_text())
 
     def test_legacy_fast_forward_capture_uses_original_head_as_its_parent(self):
-        runtime = self.runtime(self.template)
+        runtime = self.runtime(self.root)
         (runtime / "managed-source").write_text("old-runtime operator edit\n")
         self.git(self.source, "rm", "scripts/template_update.py")
         previous = self.commit("Previous installer used the old updater")
@@ -546,7 +537,7 @@ else:
         result = subprocess.run(
             [sys.executable, "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
              "from template_update import update; raise SystemExit(update(*sys.argv[2:], legacy_entry=True))",
-             str(self.template / "scripts"), str(self.template), str(self.template)],
+             str(self.template / "scripts"), str(self.template), str(self.root)],
             env={**os.environ, "UPDATE_TEST_RECEIPT": str(self.receipt)}, capture_output=True, text=True,
         )
         self.assertNotEqual(0, result.returncode)
@@ -560,10 +551,7 @@ else:
     def test_runtime_conflict_leaves_checkout_editable_and_resumes_after_abort_or_resolution(self):
         workspace = self.area / "workspace"
         workspace.mkdir()
-        runtime = self.runtime(self.area)
-        marker = runtime / "kanban-workflow/workspace-root"
-        marker.parent.mkdir()
-        marker.write_text(str(workspace) + "\n")
+        runtime = self.runtime(self.root)
         (runtime / "managed-source").write_text("operator runtime adaptation\n")
 
         def allow_cleanup():
@@ -574,7 +562,7 @@ else:
         protect_if_deployed(self.template, workspace, runtime)
         (self.source / "managed-source").write_text("changed upstream\n")
         self.commit("Change the same managed source upstream")
-        result = self.run_update("--deployment-root", self.area)
+        result = self.run_update("--deployment-root", self.root)
         self.assertNotEqual(0, result.returncode)
         self.assertIn("Resolve the conflicts", result.stderr)
         self.assertFalse(self.receipt.exists())
@@ -584,14 +572,14 @@ else:
         captured = self.git(self.template, "rev-parse", "refs/hermes/runtime-source")
         self.assertEqual("", self.git(self.template, "for-each-ref", "refs/hermes/runtime-update-pending"))
         self.git(self.template, "merge", "--abort")
-        conflict = self.run_update("--deployment-root", self.area)
+        conflict = self.run_update("--deployment-root", self.root)
         self.assertNotEqual(0, conflict.returncode)
         self.assertEqual(captured, self.git(self.template, "rev-parse", "refs/hermes/runtime-source"))
         (self.template / "managed-source").write_text("resolved source\n")
         self.git(self.template, "add", "managed-source")
         self.git(self.template, "commit", "-m", "Resolve the local adaptation")
         resolved = self.git(self.template, "rev-parse", "HEAD")
-        resumed = self.run_update("--deployment-root", self.area)
+        resumed = self.run_update("--deployment-root", self.root)
         self.assertEqual(0, resumed.returncode, resumed.stderr)
         self.assertEqual(resolved, self.git(self.template, "rev-parse", "HEAD"))
         self.assertEqual(resolved, self.git(self.template, "rev-parse", "refs/hermes/runtime-source"))

@@ -15,7 +15,7 @@ WORKFLOW_FILES = (
     "publication.py", "references.py", "components.py", "worker_sandbox.py", "worker_github.py", "evidence_only.py",
     "board_settings.py",
 )
-PROJECT_FILES = ("profile_names.py", "project.py", "project_policy.py", "workprompts.py")
+PROJECT_FILES = ("deployment.py", "profile_names.py", "project.py", "project_policy.py", "workprompts.py")
 RETIRED_BUILTINS = {"wiki_reports.py": "workflow/wiki_reports.py"}
 
 

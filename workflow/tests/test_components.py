@@ -20,6 +20,7 @@ import codex_runner
 import kanban
 import repository
 import roles
+import workprompts
 from test_publication import DraftRemote
 
 
@@ -38,28 +39,30 @@ class ProjectHandoffTest(unittest.TestCase):
         self.project.mkdir()
         self.git(self.project, "init", "-b", "main")
         self.home = self.project / ".hermes-local"
-        self.workspace = self.home / "kanban" / "workspaces" / CARD
+        self.workspace = self.home / "kanban" / "boards" / BOARD / "workspaces" / CARD
         self.workspace.mkdir(parents=True)
         self.directory = self.home / "kanban-workflow" / "cards" / BOARD / CARD
         self.run_dir = self.directory / "runs" / RUN
         self.run_id = RUN
         self.run_dir.mkdir(parents=True)
-        (self.home / "kanban-workflow" / "project-ref").write_text("refs/remotes/origin/main\n")
         (self.home / "kanban-workflow" / kanban.CODEX_MODEL_FILE).write_text("test-model\n")
         self.manifest = {
             "version": 1, "slug": BOARD, "board": BOARD, "name": "Fixture project",
-            "workspace": {"url": "example/workspace", "base_branch": "main"},
             "repositories": [
                 {"url": "example/client", "path": "repos/client", "base_branch": "main", "final_branch": "release",
                  "source_url": "upstream/client"},
                 {"url": "example/server", "path": "repos/server", "base_branch": "main"},
-                {"url": "example/shared", "path": "repos/shared"},
+                {"url": "example/shared", "path": "repos/shared", "base_branch": "main"},
             ],
         }
-        (self.project / "hermes-project.json").write_text(json.dumps(self.manifest))
-        self.git(self.project, "add", "hermes-project.json")
-        self.git(self.project, "commit", "-m", "Approved policy")
-        self.git(self.project, "update-ref", "refs/remotes/origin/main", "HEAD")
+        prompts = workprompts.initialize(self.root / ".hermes-kanban-project-workflow")
+        workprompts.register(self.home, prompts)
+        (prompts / "board.yaml").write_text(f"board: {BOARD}\n")
+        repository_settings = {
+            entry["url"]: {key: value for key, value in entry.items() if key != "url"}
+            for entry in self.manifest["repositories"]
+        }
+        (prompts / "repositories.yaml").write_text(json.dumps({"repositories": repository_settings}))
 
         self.revisions = {}
         self.remotes = {}
@@ -94,6 +97,9 @@ class ProjectHandoffTest(unittest.TestCase):
                 INSERT INTO tasks VALUES ('{CARD}', 'Task text', 'running', 'developer', {RUN});
                 INSERT INTO task_runs VALUES ({RUN}, '{CARD}', 'running', 'developer');
             """)
+        sandbox = patch.object(codex_runner, "worker_sandbox_policy", return_value=None)
+        sandbox.start()
+        self.addCleanup(sandbox.stop)
         self.published = {}
         self.worker_runs = []
         self.predecessors = {}
@@ -361,7 +367,7 @@ class ProjectHandoffTest(unittest.TestCase):
         client.messages = {"turn": json.dumps({"status": "ready", "summary": "Ready",
                                                 "verification": "Tests passed", "pull_requests": urls,
                                                 "artifacts": []})}
-        config = {"slug": "fixture-app", "repositories": ["example/client", "example/server", "example/shared"]}
+        config = {"slug": "fixture-app", "repositories": ["example/client", "example/server"]}
         with patch.object(github_app, "read_project_config", return_value=config), \
                 patch.object(github_app, "load_config", return_value=config), \
                 patch.object(github_app, "developer_tokens",

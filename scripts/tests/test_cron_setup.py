@@ -11,7 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import cron_setup
-import project
+import deployment
 
 
 CREATED = {job: "created" for job, _, _ in cron_setup.DEFAULT_JOBS}
@@ -26,8 +26,8 @@ class CronSetupTest(unittest.TestCase):
         self.root = Path(temporary.name).resolve()
         self.workspace = self.root / "work checkout"
         self.workspace.mkdir()
-        with project.installation_lock(self.workspace, external=True) as self.home:
-            project.bind_workspace(self.workspace, self.home)
+        with deployment.installation_lock(self.workspace) as self.home:
+            pass
         self.jobs = self.home / "cron" / "jobs.json"
         self.scripts = self.home / "scripts"
         self.scripts.mkdir()
@@ -45,7 +45,7 @@ class CronSetupTest(unittest.TestCase):
         self.assertIn("--no-agent", args)
         self.assertNotIn("--timezone", args)
         self.assertEqual("local", args[args.index("--deliver") + 1])
-        self.assertEqual(self.root, args[args.index("--workdir") + 1])
+        self.assertEqual(self.workspace, args[args.index("--workdir") + 1])
         current = cron_setup._scheduled_jobs(self.home)
         current.append({
             "name": args[args.index("--name") + 1], "schedule": args[2], "no_agent": True,

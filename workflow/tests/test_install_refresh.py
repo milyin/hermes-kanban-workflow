@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 import install
 import kanban
-from project import environment
+from deployment import environment
 from runtime_packages import PROJECT_FILES, WORKFLOW_FILES, distribution_yaml
 
 
@@ -114,7 +114,6 @@ class InstallRefreshTest(unittest.TestCase):
                     patch.object(kanban.os, "umask"):
                 self.assertEqual(0, kanban.main())
 
-        project = {"board": "example", "repositories": [{"path": "missing-component"}]}
         env = {**environment(workspace), "HERMES_TEMPLATE_UPDATE_COMMIT": "a" * 40}
         preflight = Mock()
         with ExitStack() as context:
@@ -122,12 +121,13 @@ class InstallRefreshTest(unittest.TestCase):
             context.enter_context(patch.dict(sys.modules, {"template_update": SimpleNamespace(verify_runtime_capture=preflight)}))
             context.enter_context(patch.object(install, "check_hermes_features"))
             context.enter_context(patch.object(install, "configure_workprompts"))
+            context.enter_context(patch.object(install, "prepare_board", return_value="example"))
             context.enter_context(patch.object(install, "ensure_default_jobs"))
             runner = context.enter_context(patch.object(install.subprocess, "run", side_effect=run_workflow))
             context.enter_context(patch.object(kanban.shutil, "which", return_value="/test/bin/tool"))
             command = context.enter_context(patch.object(kanban, "command", side_effect=hermes_command))
             context.enter_context(redirect_stdout(StringIO()))
-            install.install(workspace, project, "update", True, False, "refs/remotes/origin/main")
+            install.install(workspace, "update", True)
         runner.assert_called_once()
         self.assertEqual(11, command.call_count)
         self.assertEqual({"default", *roles, "custom-planning"}, enabled_plugins)

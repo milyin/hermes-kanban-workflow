@@ -10,7 +10,6 @@ import re
 import sqlite3
 import sys
 import tempfile
-import time
 from types import SimpleNamespace
 from urllib.parse import quote
 
@@ -57,46 +56,23 @@ PR_FIELDS = ("author,baseRefName,headRefOid,isDraft,mergeable,mergeStateStatus,"
              "mergeCommit,mergedAt,state,statusCheckRollup,url")
 
 
-def workspace():
-    from project import workspace_from_home
-
-    return workspace_from_home(hermes_home())
-
-
-def policy_and_revision():
-    from project import approved_manifest, github_repo as github_identity, plain_workspace, run_git
-
-    root = workspace()
-    metadata = plain_workspace(root)
-    if metadata is None:
-        manifest, revision = approved_manifest(root)
-    else:
-        revision = git(root, "rev-parse", "--verify", "HEAD^{commit}")
-        branch = run_git(root, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
-        origin = run_git(root, "config", "--local", "--get", "remote.origin.url").stdout.strip()
-        repository = {}
-        if origin:
-            try:
-                repository["url"] = github_identity(origin)
-            except ValueError:
-                pass  # Local repositories and non-GitHub remotes also support card worktrees.
-        if branch:
-            repository["base_branch"] = branch
-        guidance = git(root, "ls-tree", revision, "--", "AGENTS.md")
-        manifest = {**metadata, "mode": "repository", "workspace": repository,
-                    "authoritative_docs": ["AGENTS.md"] if guidance.startswith(("100644 blob ", "100755 blob ")) else []}
-    return manifest, revision
+def installation_root():
+    return hermes_home().parent
 
 
 def policy():
-    return policy_and_revision()[0]
+    from deployment import configured_board
+    from project_policy import project_repositories
+
+    home = hermes_home()
+    return {**project_repositories(home), "board": configured_board(home)}
 
 
 def kanban(*arguments, profile="default"):
-    from project import environment
+    from deployment import environment
 
     return command(["hermes", "-p", profile, "kanban", "--board", policy()["board"], *arguments],
-                   env=environment(workspace()))
+                   env=environment(installation_root()))
 
 
 def show(card):
@@ -134,7 +110,7 @@ def gh_api(endpoint, *, paginate=False, key=None):
 
 
 def repo_policy(manifest, repository, *, read_only=False):
-    for entry in [manifest["workspace"], *manifest.get("repositories", [])]:
+    for entry in manifest["repositories"]:
         if not entry.get("url"):
             continue
         if github_repo(entry["url"]) == repository.lower() or (
@@ -158,7 +134,7 @@ def pull_request(url):
 
 def dispatcher():
     from evidence_only import REQUEST_FILE
-    from project import environment
+    from deployment import environment
 
     with lock(hermes_home() / "kanban-workflow" / "dispatch.lock"):
         if command(["hermes", "-p", "default", "config", "get", "kanban.dispatch_in_gateway", "--json"],
@@ -169,7 +145,7 @@ def dispatcher():
         if native_python and any(cards.glob(f"*/*/{REQUEST_FILE}")):
             script = Path(__file__).with_name("evidence_only.py")
             output = command([native_python, "-B", str(script), policy()["board"]],
-                             env=environment(workspace()))
+                             env=environment(installation_root()))
         else:
             output = kanban("dispatch", "--json")
         return {"status": "dispatched", "dispatch": json.loads(output)}
@@ -416,6 +392,8 @@ def release(args):
 def conflict_handoff(args):
     manifest = policy()
     card = show(args.card)
+    if card["task"].get("workspace_kind") not in (None, "scratch"):
+        raise WorkflowError("Continue this historical card's PR in a new scratch card")
     targets = all_reviewed_prs(card)
     target = targets.get(args.url.rstrip("/").lower())
     if target is None:
@@ -586,7 +564,7 @@ def finish_review(args):
     if (os.environ.get("HERMES_KANBAN_TASK") != args.card
             or os.environ.get("HERMES_KANBAN_RUN_ID") != str(args.run_id)):
         raise WorkflowError("Use the current Review worker's completion")
-    if policy().get("mode") == "repository":
+    if not policy()["repositories"]:
         return {"status": "skipped"}
     card = show(args.card)
     if card["task"]["status"] != "done" or (completion_event(card) or {}).get("run_id") != args.run_id:
@@ -640,24 +618,18 @@ def escalate(args):
 
 
 def create(args):
-    from project import project_profile, verify_registration, verify_workspace_registration
-
-    settings = policy()
-    project_id = (verify_workspace_registration(workspace()) if settings.get("mode") == "repository"
-                  else verify_registration(workspace(), settings))
     if not args.title.strip() or not args.body.strip() or not args.key.strip():
         raise WorkflowError("Specify a title, an actionable body and a stable idempotency key")
-    owner = project_profile(workspace(), settings["board"])
-    flags = ["--project", project_id, "--triage", "--completion-contract", "local-only",
-             "--created-by", args.profile or owner,
+    flags = ["--workspace", "scratch", "--triage", "--completion-contract", "local-only",
+             "--created-by", args.profile or "default",
              "--idempotency-key", args.key, "--priority", str(args.priority), "--body=" + args.body]
     for parent in args.parent:
         show(parent)
         flags.extend(("--parent", parent))
-    new_card = json.loads(kanban("create", "--json", *flags, "--", args.title, profile=owner))
+    new_card = json.loads(kanban("create", "--json", *flags, "--", args.title))
     details = show(new_card["id"])
-    if details["task"].get("project_id") != project_id:
-        raise WorkflowError("The card is not linked to the active board project")
+    if details["task"]["workspace_kind"] != "scratch":
+        raise WorkflowError("The card already exists with a different workspace kind")
     if details["task"]["status"] == "triage" and details["task"]["assignee"] is not None:
         raise WorkflowError("The new Triage card unexpectedly has an assignee")
     if not set(args.parent).issubset(details["parents"]):
@@ -666,12 +638,20 @@ def create(args):
 
 
 def project_document(args):
-    manifest, revision = policy_and_revision()
-    if args.path not in manifest.get("authoritative_docs", []):
-        raise WorkflowError("The path is outside the approved authoritative document list")
-    from project import approved_file
+    from project import relative_path
+    from workprompts import prompt_commit
 
-    return {"revision": revision, "path": args.path, "text": approved_file(workspace(), revision, args.path)}
+    repo = workprompt_repository()
+    if repo is None:
+        raise WorkflowError("The project workflow repository is unavailable")
+    path = relative_path(args.path).as_posix()
+    if not path.endswith(".md"):
+        raise WorkflowError("Select a tracked Markdown document from the project workflow repository")
+    revision = prompt_commit(repo)
+    entry = git(repo, "ls-tree", revision, "--", path)
+    if not entry.startswith(("100644 blob ", "100755 blob ")):
+        raise WorkflowError(f"No tracked Markdown document at {path}")
+    return {"revision": revision, "path": path, "text": git(repo, "show", f"{revision}:{path}")}
 
 
 def github(args):
@@ -788,7 +768,7 @@ def queue_evidence(args):
     from evidence_only import REQUEST_FILE, load_request, pin_request
 
     manifest = policy()
-    if manifest.get("mode") == "repository":
+    if not manifest["repositories"]:
         raise WorkflowError("Evidence-only dispatch requires an approved project component plan")
     scope = SimpleNamespace(card=args.card, board=manifest["board"])
     directory = card_dir(scope)
@@ -802,7 +782,7 @@ def queue_evidence(args):
                 or task.get("current_run_id") or task.get("claim_lock")
                 or task["status"] not in {"blocked", "triage", "ready", "todo"} or not task.get("workspace_path")
                 or not latest.get("ended_at")):
-            raise WorkflowError("Evidence-only dispatch requires a settled implementation card and saved worktree")
+            raise WorkflowError("Evidence-only dispatch requires a settled implementation card and saved scratch directory")
         run = latest["id"]
         previous = load_request(directory)
         intake_id = run
@@ -1037,9 +1017,9 @@ def repair_publication(args):
                 "summary": receipt.get("summary") or "Recovered the exact-head publication evidence."}
 
 
-def private_role_directory(home, root):
+def private_role_directory(home):
     temporary_root = (home / "cache" / "scratch").resolve()
-    if (not temporary_root.is_relative_to(home) or temporary_root.is_relative_to(root)
+    if (not temporary_root.is_relative_to(home)
             or any((path / ".git").exists() for path in (temporary_root, *temporary_root.parents))):
         raise WorkflowError("The scheduled role requires an isolated working directory outside Git checkouts")
     temporary_root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1083,10 +1063,10 @@ def default_cron_prompt(filename):
 
 
 def refresh_memory():
-    from project import environment
+    from deployment import environment
 
     home = hermes_home()
-    root = workspace()
+    root = installation_root()
     if workprompt_repository() is None:
         raise WorkflowError("No project workflow repository is registered for memory review")
     env = {**environment(root, home=home), "HERMES_ENABLE_PROJECT_PLUGINS": "0"}
@@ -1099,7 +1079,7 @@ def refresh_memory():
             raise WorkflowError("A project memory review is already active")
         for role in installed_profile_names(home):
             try:
-                with private_role_directory(home, root) as directory:
+                with private_role_directory(home) as directory:
                     summary = fresh_role_chat(role, Path(directory), instructions, env,
                                               toolsets=f"skills,{MEMORY_TOOLSET}", timeout=300)
                 results[role] = {"status": "completed", "summary": summary.strip()}
@@ -1111,31 +1091,21 @@ def refresh_memory():
 def scheduled_run(role, prompt, *, toolsets=ROLE_TOOLSETS):
     role = profile_name(role)
     home = hermes_home()
-    root = workspace()
-    from project import approved_ref, environment
+    root = installation_root()
+    from deployment import environment
 
     locks = home / "kanban-workflow" / "schedule-locks"
     locks.mkdir(mode=0o700, parents=True, exist_ok=True)
     with lock(locks / f"{role}.lock", blocking=False) as lease:
         if lease is None:
             raise WorkflowError(f"A {role} run is already active")
-        manifest, revision = policy_and_revision()
-        if manifest.get("mode") != "repository":
-            if github_repo(git(root, "remote", "get-url", "origin")) != github_repo(
-                manifest["workspace"].get("source_url", manifest["workspace"]["url"])
-            ):
-                raise WorkflowError("The workspace origin does not match the approved GitHub repository")
-            ref = approved_ref(root)
-            branch = ref.removeprefix("refs/remotes/origin/")
-            with lock(home / "kanban-workflow" / "project-fetch.lock"):
-                git(root, "fetch", "--no-tags", "--no-recurse-submodules", "origin",
-                    f"refs/heads/{branch}:{ref}")
-                manifest, revision = policy_and_revision()
+        manifest = policy()
         env = {**environment(root, home=home), "HERMES_ENABLE_PROJECT_PLUGINS": "0"}
         for name in ("HERMES_PROFILE", "HERMES_PROFILE_NAME"):
             env.pop(name, None)
-        task = f"Kanban board: {manifest['board']}\nProject checkout: {root}\nProject revision: {revision}\n\n{prompt}"
-        with private_role_directory(home, root) as directory:
+        task = (f"Kanban board: {manifest['board']}\nProject workflow: {workprompt_repository()}\n"
+                f"Project repositories: {json.dumps(manifest['repositories'])}\n\n{prompt}")
+        with private_role_directory(home) as directory:
             content = fresh_role_chat(role, Path(directory), task, env, toolsets=toolsets)
         return {"status": "reconciled", "summary": content}
 
@@ -1247,8 +1217,7 @@ def perform(args):
     if action == "finish-review":
         return finish_review(args)
     if action == "project":
-        manifest, revision = policy_and_revision()
-        return {"revision": revision, "manifest": manifest}
+        return policy()
     if action == "document":
         return project_document(args)
     if action == "github":

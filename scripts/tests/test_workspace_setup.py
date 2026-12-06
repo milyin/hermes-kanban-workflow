@@ -1,7 +1,5 @@
 # Copyright (c) 2026
 
-from contextlib import redirect_stdout
-from io import StringIO
 import os
 from pathlib import Path
 import subprocess
@@ -9,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from test_project import checkout, git, project
+from test_project import checkout, git
 
 import workspace_setup
 import workprompts
@@ -20,7 +18,7 @@ URL = f"https://github.com/{REPO}.git"
 BRANCH = "project/definition"
 FEATURE = f"refs/remotes/origin/{BRANCH}"
 SANDBOX = {"version": 1, "filesystem": "workspace", "network": {"enabled": False}}
-DEFAULTS = sorted([f"{role}/prompt.md" for role in workprompts.PROFILES] + ["codex-sandbox.yaml"])
+DEFAULTS = sorted([f"{role}/prompt.md" for role in workprompts.PROFILES] + ["codex-sandbox.yaml", "repositories.yaml"])
 
 
 class WorkspaceSetupTest(unittest.TestCase):
@@ -31,7 +29,6 @@ class WorkspaceSetupTest(unittest.TestCase):
         self.parent = self.root / "deployment"
         self.parent.mkdir()
         self.workflow = self.parent / workspace_setup.WORKPROMPTS_NAME
-        self.workspace = self.parent / project.WORKSPACE_NAME
         self.bare = self.root / "remote.git"
         self.bare.mkdir()
         git(self.bare, "init", "--bare", "-b", "main")
@@ -69,40 +66,10 @@ class WorkspaceSetupTest(unittest.TestCase):
     def publish(self, branch="main"):
         return workspace_setup.publish_workprompts(self.workflow, branch, sandbox_policy=SANDBOX)
 
-    def test_workspace_default_and_selected_branches_preserve_contents(self):
-        self.push_origin(feature=True)
-        self.workspace.mkdir(mode=0o700)
-        self.assertEqual(self.workspace, workspace_setup.acquire_workspace(self.parent, URL, BRANCH))
-        self.assertEqual(BRANCH, git(self.workspace, "branch", "--show-current"))
-        self.assertEqual(FEATURE, git(self.workspace, "rev-parse", "--symbolic-full-name", "@{upstream}"))
-        self.assertEqual("Guidance on this branch.\n", (self.workspace / "AGENTS.md").read_text())
-        self.assertEqual(0o700, self.workspace.stat().st_mode & 0o777)
-        self.assertEqual(self.workspace, workspace_setup.acquire_workspace(self.parent, URL))
-        self.assertEqual("main", git(self.workspace, "branch", "--show-current"))
-        self.assertFalse((self.workspace / "AGENTS.md").exists())
-
-    def test_missing_workspace_branch_uses_remote_default_and_is_local(self):
-        source = self.push_origin(feature=True)
-        git(self.bare, "symbolic-ref", "HEAD", f"refs/heads/{BRANCH}")
-        output = StringIO()
-        with redirect_stdout(output):
-            workspace_setup.acquire_workspace(self.parent, URL, "planned")
-        self.assertEqual("planned", git(self.workspace, "branch", "--show-current"))
-        self.assertEqual(git(source, "rev-parse", "HEAD"), git(self.workspace, "rev-parse", "HEAD"))
-        self.assertIn(f"Created local branch planned from the remote default {BRANCH}", output.getvalue())
-        self.assertEqual("", git(self.bare, "for-each-ref", "refs/heads/planned"))
-
-    def test_empty_workspace_gets_one_real_local_commit_on_the_selected_branch(self):
-        workspace_setup.acquire_workspace(self.parent, URL, BRANCH)
-        self.assertEqual(BRANCH, git(self.workspace, "branch", "--show-current"))
-        self.assertEqual("1", git(self.workspace, "rev-list", "--count", "HEAD"))
-        self.assertEqual("", git(self.workspace, "ls-tree", "--name-only", "HEAD"))
-        self.assertEqual("", git(self.bare, "for-each-ref", "refs/heads"))
-
     def test_matching_clones_keep_dirty_files_and_require_clean_switch(self):
         self.push_origin(feature=True)
         for destination, clone in (
-            (self.workspace, lambda branch: workspace_setup.acquire_workspace(self.parent, URL, branch)),
+            (self.workflow, lambda branch: workspace_setup.acquire_workprompts(self.workflow, URL, branch)),
             (self.workflow, lambda branch: workspace_setup.acquire_workprompts(self.workflow, REPO, branch)),
         ):
             with self.subTest(destination=destination):
@@ -129,32 +96,26 @@ class WorkspaceSetupTest(unittest.TestCase):
         git(source, "add", "-f", "private-local")
         git(source, "commit", "-m", "Track configuration on feature")
         git(source, "push", str(self.bare), BRANCH)
-        workspace_setup.acquire_workspace(self.parent, URL)
-        (self.workspace / "private-local").write_text("Operator's private settings")
+        workspace_setup.acquire_workprompts(self.workflow, URL)
+        (self.workflow / "private-local").write_text("Operator's private settings")
         with self.assertRaisesRegex(ValueError, "ignored local files"):
-            workspace_setup.acquire_workspace(self.parent, URL, BRANCH)
-        self.assertEqual("main", git(self.workspace, "branch", "--show-current"))
-        self.assertEqual("Operator's private settings", (self.workspace / "private-local").read_text())
+            workspace_setup.acquire_workprompts(self.workflow, URL, BRANCH)
+        self.assertEqual("main", git(self.workflow, "branch", "--show-current"))
+        self.assertEqual("Operator's private settings", (self.workflow / "private-local").read_text())
 
     def test_nonmatching_fixed_destination_is_preserved(self):
         self.push_origin()
-        checkout(self.workspace, "https://github.com/Other/Project.git")
-        existing = git(self.workspace, "rev-parse", "HEAD")
-        with self.assertRaisesRegex(ValueError, "occupied by a different checkout or files"):
-            workspace_setup.acquire_workspace(self.parent, URL)
-        self.assertEqual(existing, git(self.workspace, "rev-parse", "HEAD"))
-        self.workflow.mkdir()
-        (self.workflow / "operator.txt").write_text("preserved")
+        checkout(self.workflow, "https://github.com/Other/Project.git")
+        existing = git(self.workflow, "rev-parse", "HEAD")
         with self.assertRaisesRegex(ValueError, "occupied by a different checkout or files"):
             workspace_setup.acquire_workprompts(self.workflow, URL)
-        self.assertEqual("preserved", (self.workflow / "operator.txt").read_text())
-
-    def test_same_remote_clones_remain_independent_git_repositories(self):
-        self.push_origin()
-        workspace_setup.acquire_workspace(self.parent, URL)
-        workspace_setup.acquire_workprompts(self.workflow, URL)
-        self.assertNotEqual(workspace_setup.git_common_directory(self.workspace),
-                            workspace_setup.git_common_directory(self.workflow))
+        self.assertEqual(existing, git(self.workflow, "rev-parse", "HEAD"))
+        occupied = self.parent / "occupied"
+        occupied.mkdir()
+        (occupied / "operator.txt").write_text("preserved")
+        with self.assertRaisesRegex(ValueError, "occupied by a different checkout or files"):
+            workspace_setup.acquire_workprompts(occupied, URL)
+        self.assertEqual("preserved", (occupied / "operator.txt").read_text())
 
     def test_workflow_publish_only_adds_missing_files_and_retry_does_not_duplicate_commit(self):
         source = self.push_origin(feature=True)

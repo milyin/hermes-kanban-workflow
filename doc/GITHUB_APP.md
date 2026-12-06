@@ -16,7 +16,7 @@ The wizard saves only the public settings to `github-app.yaml` at the root of th
 ```yaml
 app_id: "123456"
 slug: example-project-app
-repositories: [example/workspace, example/component]
+repositories: [example/service, example/component]
 ```
 
 The publisher reads the current `github-app.yaml` when it runs. Commit edits to record them in Git. The App’s GitHub installation grants, repository allowlist and project delivery rules all apply. [Project settings](PROJECT.md#edit-project-settings)
@@ -31,7 +31,7 @@ install -m 0600 /path/to/app.pem "$HERMES_KANBAN_HOME/kanban-workflow/credential
 From the project shell, check the installation on each PR publication target.
 
 ```sh
-"$HERMES_HOME/workflow-venv/bin/python" "$HERMES_HOME/kanban-workflow/github_app.py" check example/workspace
+"$HERMES_HOME/workflow-venv/bin/python" "$HERMES_HOME/kanban-workflow/github_app.py" check example/service
 "$HERMES_HOME/workflow-venv/bin/python" "$HERMES_HOME/kanban-workflow/github_app.py" check example/component
 ```
 

@@ -14,7 +14,8 @@ import socket
 import subprocess
 import sys
 
-from project import bound_workspace, configured_board, default_workspace, deployment_home, environment
+from deployment import configured_board, deployment_home, environment
+from workprompts import recorded_repository
 
 
 HOST = "127.0.0.1"
@@ -95,10 +96,10 @@ def start_dashboard(workspace, home, port, log):
         return
 
     env = environment(workspace, home=home)
-    board = os.environ.get("HERMES_KANBAN_BOARD") or configured_board(workspace, home=home)
+    board = os.environ.get("HERMES_KANBAN_BOARD") or configured_board(home)
     if board:
         env["HERMES_KANBAN_BOARD"] = board
-    env["HERMES_DASHBOARD_FILES_ROOT"] = str(workspace)
+    env["HERMES_DASHBOARD_FILES_ROOT"] = str(recorded_repository(home) or workspace)
     log.parent.mkdir(parents=True, exist_ok=True)
     with os.fdopen(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab") as output:
         # Keep direnv's export pipe out of the child and give this home its own backend.
@@ -144,22 +145,18 @@ def dashboard_access(port, settings):
     return f"http://{HOST}:{forward_port}/kanban", tunnel
 
 
-def dashboard_context(template, workspace=None):
-    configured = os.environ.get("HERMES_KANBAN_HOME") or os.environ.get("HERMES_HOME")
-    home = Path(configured).expanduser().resolve() if configured else None
-    bound = bound_workspace(home) if home is not None else None
-    if workspace is None:
-        workspace = bound if bound is not None else default_workspace(template)
-    workspace = Path(workspace).resolve()
-    if bound is not None and (bound != workspace or not bound.is_dir()):
-        raise ValueError(f"Hermes runtime {home} is bound to {bound}")
-    return workspace, home if home is not None else deployment_home(workspace)
+def dashboard_context(template, root=None):
+    if root is None:
+        configured = os.environ.get("HERMES_KANBAN_HOME") or os.environ.get("HERMES_HOME")
+        root = Path(configured).expanduser().resolve().parent if configured else template.parent
+    root = Path(root).resolve()
+    return root, deployment_home(root)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--export-settings", type=Path, help="print dashboard settings as Bash exports")
-    parser.add_argument("--workspace", type=Path, help="checkout shown in dashboard Files")
+    parser.add_argument("--deployment-root", type=Path, help="Hermes installation directory")
     args = parser.parse_args()
     if args.export_settings is not None:
         try:
@@ -173,7 +170,7 @@ def main():
         return 0
 
     try:
-        workspace, home = dashboard_context(Path(__file__).resolve().parents[1], args.workspace)
+        workspace, home = dashboard_context(Path(__file__).resolve().parents[1], args.deployment_root)
         settings = {**read_dashboard_settings(home / "dashboard.env"), **os.environ}
     except (OSError, ValueError) as error:
         print(f"Hermes dashboard not started: {error}", file=sys.stderr)

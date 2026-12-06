@@ -17,8 +17,7 @@ WORKSPACE = "example/workspace"
 BRANCH = "kanban/t_a"
 CARD = "t_a"
 POLICY = {
-    "workspace": {"url": WORKSPACE, "base_branch": "main"},
-    "repositories": [{"url": REPO, "base_branch": "main"}],
+    "repositories": [{"url": REPO, "base_branch": "main"}, {"url": WORKSPACE, "base_branch": "main"}],
 }
 
 

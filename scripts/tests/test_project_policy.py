@@ -64,3 +64,35 @@ class ProjectPolicyTest(unittest.TestCase):
         os.mkfifo(self.path)
         with self.assertRaisesRegex(ValueError, "regular YAML file"):
             self.read()
+
+
+    def test_reads_source_and_release_settings_from_the_workflow(self):
+        path = self.checkout / "repositories.yaml"
+        path.write_text("""
+operator: Maintainer
+repositories:
+  Example/Service:
+    source_url: Upstream/Service
+    base_branch: develop
+    path: components/service
+    approvers: [Maintainer]
+  example/client:
+    base_branch: main
+    final_branch: release
+""")
+        policy = project_policy.project_repositories(self.home)
+        service, client = policy["repositories"]
+        self.assertEqual("Maintainer", policy["operator"])
+        self.assertEqual(("example/service", "upstream/service", "develop", "components/service"),
+                         (service["url"], service["source_url"], service["final_branch"], service["path"]))
+        self.assertEqual("release", client["final_branch"])
+
+    def test_rejects_checkout_paths_outside_the_card(self):
+        path = self.checkout / "repositories.yaml"
+        for directory in ("../escape", "/absolute", "component/.git"):
+            with self.subTest(directory=directory):
+                path.write_text(json.dumps({"repositories": {
+                    "example/service": {"base_branch": "main", "path": directory},
+                }}))
+                with self.assertRaisesRegex(ValueError, "repository-relative"):
+                    project_policy.project_repositories(self.home)

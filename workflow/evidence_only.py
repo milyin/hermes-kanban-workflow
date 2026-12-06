@@ -33,7 +33,7 @@ def check_draft(request):
 
 
 def approved_base(manifest, repository):
-    entries = [manifest["workspace"], *manifest.get("repositories", [])]
+    entries = manifest["repositories"]
     return next((entry.get("base_branch") for entry in entries if github_repo(entry["url"]).lower() == repository), None)
 
 

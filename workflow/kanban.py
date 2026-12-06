@@ -22,7 +22,7 @@ from components import (COMMIT, check_component_stack, check_components, compone
 from evidence_only import check_draft, load_request
 from references import reference_url, write_references
 from repository import (PR_PATTERN, command, git_evidence, github_repo, head_repository, read_pr,
-                        verify_native_worktree, verify_pr_checkout)
+                        verify_pr_checkout)
 
 
 SOURCE = Path(__file__).resolve().parent
@@ -319,16 +319,6 @@ def cmd_references(args):
         emit(result)
 
 
-def project_workspace():
-    from project import workspace_from_home
-
-    return workspace_from_home(hermes_home())
-
-
-def project_pin():
-    return hermes_home() / "kanban-workflow" / "project-ref"
-
-
 def workprompt_repository():
     runtime = hermes_home()
     marker = runtime / "kanban-workflow" / "workprompts-root"
@@ -371,33 +361,15 @@ def workprompt_context(snapshot):
     return "\n\n".join(sections)
 
 
-def plain_repository_marker():
-    return hermes_home() / "kanban-workflow" / "plain-repository.json"
-
-
-def plain_repository_workspace(args):
-    marker = plain_repository_marker()
-    if not marker.exists() and not marker.is_symlink():
-        return None
-    from project import plain_workspace
-
-    workspace = project_workspace()
-    settings = plain_workspace(workspace, home=hermes_home())
-    if not settings or settings["board"] != args.board:
-        raise WorkflowError("This card is outside the configured single-repository board")
-    return workspace
-
-
 def project_manifest(args):
-    pin = project_pin()
-    if not pin.exists() and not pin.is_symlink():
-        return None
-    from project import approved_manifest
+    from deployment import configured_board
+    from project_policy import project_repositories
 
-    manifest, _ = approved_manifest(project_workspace())
-    if manifest["board"] != args.board:
-        raise WorkflowError(f"The approved project is linked to board {manifest['board']}")
-    return manifest
+    home = hermes_home()
+    if configured_board(home) != args.board:
+        raise WorkflowError(f"Card board {args.board!r} does not match the project workflow's board")
+    policy = project_repositories(home)
+    return policy if policy["repositories"] else None
 
 
 def verified_stack_base(args, parent_id, repository, *, merged=False):
@@ -516,31 +488,13 @@ def validate_intake(value):
     return dict(instruction=instruction, deliverable=deliverable, **checkout)
 
 
-def native_worktree_evidence(work, evidence):
-    workspace = Path(work["cwd"])
-    branch = work["push_branch"]
-    evidence.update(workspace_mode="single-repository", repository=work["repository"], worktree_branch=branch,
-                    starting_head_sha=work.get("starting_head_sha"))
-    verify_native_worktree(workspace, work["source_workspace"], branch)
-    evidence.update(git_evidence(workspace))
-
-
 def reported_pr_links(args, work, urls):
     previous = {reference_url(item["pr_url"]): item for item in work["reported_prs"]}
-    native = work.get("workspace_mode") == "single-repository"
-    native_repo = None
-    if native and work["repository"]:
-        try:
-            native_repo = github_repo(work["repository"])
-        except WorkflowError:
-            pass
     project_bases = work.get("project_pr_bases")
     allowed = work.get("allowed_pr_repositories")
     pulls = []
     for url in dict.fromkeys(reference_url(link) for link in urls):
         repository = PR_PATTERN.fullmatch(url)[1]
-        if native and repository != native_repo:
-            raise WorkflowError(f"{url} belongs to a different repository from the Hermes card worktree")
         if allowed is not None and repository not in allowed:
             raise WorkflowError(f"{repository} is outside the configured GitHub App repositories")
         if project_bases is not None and repository not in project_bases:
@@ -677,18 +631,7 @@ def cmd_inspect(args):
             evidence["pr_problem"] = str(exc)
         emit(evidence)
         return
-    if work.get("workspace_mode") == "single-repository":
-        try:
-            native_worktree_evidence(work, evidence)
-            if evidence["local_changes"]:
-                raise WorkflowError("The native worktree has uncommitted changes")
-            if work.get("verified_head_sha") and evidence["head_sha"] != work["verified_head_sha"]:
-                raise WorkflowError("The worktree head changed after the verified handoff")
-        except WorkflowError as error:
-            evidence["workspace_problem"] = str(error)
-            emit(evidence)
-            return
-    elif work["repository"]:
+    if work["repository"]:
         evidence.update(git_evidence(workspace))
     if work.get("target"):
         try:

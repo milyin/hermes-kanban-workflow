@@ -10,7 +10,7 @@ Use the assigned card ID and current run ID from `kanban_show`. Put your request
 
 For every run, write the relevant verbatim excerpts of the task, feedback, and project guidance to `task.md`. Label their sources. On ordinary rework, pass only the Markdown file. Include new or changed excerpts, or leave it empty when there is no new feedback. The launcher reuses the saved plan. For a restart, include the task and current feedback. For pinned evidence work, include the test or diagnosis criteria.
 
-Describe the expected result in `task.md`. Include any PR to update, a required base or predecessor, and any repositories relevant to the task. Codex prepares extra checkouts and returns the PR URLs. A local result uses an empty PR list.
+Describe the expected result in `task.md`. Include any PR to update, a required base or predecessor, and the repositories relevant to the task. Codex starts in the card's scratch directory, clones the needed repositories there, and returns the PR URLs. A non-PR result uses an empty PR list.
 
 Run the launcher with `terminal(background=true, notify=true)`.
 
@@ -23,6 +23,6 @@ Follow it with `process_manage` and read `result.json` from the run directory wh
 
 ## Hand off the result
 
-For a ready result, use `kanban_request_review` with the review target named in the card or project guidance, or the configured default for new work. After requested changes, omit the reviewer to reuse the previous review target unless the card specifies a new one. Include the reported PR links and any stack details. For local work, attach the deliverables. For evidence-only work, pass `evidence_draft`, components, and the test receipt attachment IDs. If the operator joined the session, confirm the final outcome before handing off.
+For a ready result, use `kanban_request_review` with the review target named in the card or project guidance, or the configured default for new work. After requested changes, omit the reviewer to reuse the previous review target unless the card specifies a new one. Include the reported PR links and any stack details. For non-PR work, attach the deliverables or link their published location before handing off. Hermes can delete scratch files when the card completes. For evidence-only work, pass `evidence_draft`, components, and the test receipt attachment IDs. If the operator joined the session, confirm the final outcome before handing off.
 
 For blockers, record the exact problem and preserve the checkout, draft, and session. Use `needs_input` with the specific question or action the operator must address. Quote the launcher's allowlist reason verbatim. Use `capability` for an unusable session and flag it for the project operator. Mention any model fallback.
