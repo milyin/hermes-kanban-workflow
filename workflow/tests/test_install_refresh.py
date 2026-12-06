@@ -50,7 +50,8 @@ class InstallRefreshTest(unittest.TestCase):
         }
         roles = ("developer", "reviewer", "coordinator", "architect")
         for role in roles:
-            saved[f"profiles/{role}/config.yaml"] = b"model:\n  default: operator-selected\n"
+            provider = "openrouter" if role == "coordinator" else "openai-codex"
+            saved[f"profiles/{role}/config.yaml"] = f"model:\n  provider: {provider}\n  default: operator-selected\n".encode()
             saved[f"profiles/{role}/skills/.usage.json"] = json.dumps({
                 "operator-custom": {"pinned": True, "uses": 7},
                 f"hermes-kanban-{role}": {"locked": True, "uses": 3},
@@ -170,6 +171,52 @@ class InstallRefreshTest(unittest.TestCase):
                 )
                 self.assertEqual({"status": "finished", "operator_command": None}, json.loads(invocation.stdout))
         self.assertFalse((workspace / "wrong-home").exists())
+
+    def test_init_and_refresh_configure_distributions_missing_model_settings(self):
+        for refresh in (False, True):
+            with self.subTest(refresh=refresh), tempfile.TemporaryDirectory() as temp:
+                home = Path(temp).resolve()
+                (home / "config.yaml").write_text("kanban: {}\n")
+                if refresh:
+                    developer = home / "profiles" / "developer"
+                    developer.mkdir(parents=True)
+                    (developer / "config.yaml").write_text("model:\n  default: operator-selected\n")
+                    coordinator = home / "profiles" / "coordinator"
+                    coordinator.mkdir()
+                    (coordinator / "config.yaml").write_text("model:\n  provider: openai-codex\n")
+
+                def hermes_command(argv, *, env):
+                    if argv[1:3] == ["profile", "install"]:
+                        # A native profile install can copy the distribution without a config.
+                        profile = Path(argv[3]).name
+                        (home / "profiles" / profile).mkdir(parents=True, exist_ok=True)
+
+                chosen_models = None if refresh else [("architect", "chosen-architect")]
+                args = SimpleNamespace(refresh=refresh, provider="openai-codex",
+                                       codex_model="worker-model", profile_model=chosen_models)
+                with patch.object(kanban, "hermes_home", return_value=home), \
+                        patch.object(kanban.shutil, "which", return_value="/test/bin/tool"), \
+                        patch.object(kanban, "managed_skill_locked", return_value=True), \
+                        patch.object(kanban, "command", side_effect=hermes_command) as command, \
+                        redirect_stdout(StringIO()):
+                    kanban.cmd_install(args)
+
+                calls = [call.args[0] for call in command.call_args_list]
+                changes = {(argv[2], argv[5]): argv[6] for argv in calls
+                           if argv[3:5] == ["config", "set"] and argv[5].startswith("model.")}
+                providers = {"architect", "reviewer", "developer"}
+                if not refresh:
+                    providers.add("coordinator")
+                self.assertEqual(providers, {role for role, key in changes if key == "model.provider"})
+                defaults = {role: default for (role, key), default in changes.items() if key == "model.default"}
+                expected = {"architect": "gpt-6.2-sol", "reviewer": "gpt-6.2-sol", "coordinator": "gpt-6.2-sol"}
+                if not refresh:
+                    expected.update(architect="chosen-architect", developer="gpt-6.1-terra")
+                self.assertEqual(expected, defaults)
+                for role in ("architect", "coordinator", "developer", "reviewer"):
+                    self.assertIn(["hermes", "-p", role, "plugins", "enable", "hermes-kanban-role"], calls)
+                    self.assertTrue((home / "profiles" / role / "plugins" / "hermes-kanban-role" / "plugin.yaml").is_file())
+                self.assertIn(["hermes", "-p", "reviewer", "skills", "install", "sdlc-review", "--yes"], calls)
 
     def test_existing_unowned_skill_is_rejected_before_profile_staging(self):
         with tempfile.TemporaryDirectory() as temp:

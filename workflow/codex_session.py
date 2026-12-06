@@ -100,6 +100,16 @@ LINK_REPORT_SCHEMA = {
 }
 
 
+UNATTENDED_INSTRUCTIONS = (
+    "Work unattended on turns delegated by the Kanban Developer. Proceed with reasonable, reversible "
+    "assumptions and record the ones that affect the outcome. Complete the turn without asking questions, "
+    "requesting confirmation, or waiting for a reply. If an essential decision, approval, or missing fact "
+    "prevents safe progress, finish with status blocked and put the specific question or action needed "
+    "in the summary. The Developer will handle it on the card. When the operator joins and starts an "
+    "interactive turn, respond to them normally."
+)
+
+
 class CodexClient:
     def __init__(self, connection):
         self.connection = connection
@@ -173,7 +183,8 @@ class CodexClient:
                 return message["result"]
 
     def open_thread(self, workspace, model, *, permissions=None):
-        params = {"cwd": str(workspace), "model": model, "approvalPolicy": "never"}
+        params = {"cwd": str(workspace), "model": model, "approvalPolicy": "never",
+                  "developerInstructions": UNATTENDED_INSTRUCTIONS}
         if permissions:
             params["permissions"] = permissions
         if self.tools:
@@ -182,7 +193,7 @@ class CodexClient:
 
     def resume_thread(self, thread_id, workspace, model, *, permissions=None):
         params = {"threadId": thread_id, "cwd": str(workspace), "model": model,
-                  "approvalPolicy": "never", "excludeTurns": True}
+                  "approvalPolicy": "never", "developerInstructions": UNATTENDED_INSTRUCTIONS, "excludeTurns": True}
         if permissions:
             params["permissions"] = permissions
         # Codex restores the saved tool definitions. This client supplies their current handlers.
