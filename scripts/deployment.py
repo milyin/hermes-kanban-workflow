@@ -35,7 +35,7 @@ def source_checkout(home):
 def installation_root(template):
     if (template.name == "source" and template.parent.name == "kanban-workflow"
             and template.parent.parent.name == HOME_NAME):
-        return template.parents[3]
+        return template.parents[2]
     return template.parent
 
 
