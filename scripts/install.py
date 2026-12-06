@@ -46,6 +46,14 @@ from workspace_setup import (
 FRESH_INSTALL_PENDING = Path("kanban-workflow/fresh-install-pending")
 MIN_CODEX = (0, 172, 0)
 HERMES_PROVIDER = "openai-codex"
+DEFAULT_NETWORK_DOMAINS = (
+    "api.github.com",
+    "github.com",
+    "index.crates.io",
+    "plugins-artifacts.gradle.org",
+    "plugins.gradle.org",
+    "static.crates.io",
+)
 
 
 def check_prerequisites(workspace):
@@ -322,7 +330,9 @@ def default_sandbox_policy():
     spec = importlib.util.spec_from_file_location("worker_sandbox", module_path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.DEFAULT_POLICY
+    policy = module.DEFAULT_POLICY
+    return {**policy, "network": {**policy["network"], "enabled": True,
+                                  "domains": dict.fromkeys(DEFAULT_NETWORK_DOMAINS, "allow")}}
 
 
 def configure_workprompts(workspace, home, new_checkout=None):

@@ -41,6 +41,16 @@ PROXY_DENIAL = re.compile(
     re.IGNORECASE,
 )
 
+HOST_CONNECTION_FAILURE = re.compile(
+    r"""(?:could not resolve host:\s*|(?:could not|couldn't|cannot|failed to|unable to|error)\s+"""
+    r"""(?:connect(?:ing)? to|reach)\s+)[`'"]?([a-z0-9][a-z0-9.-]*\.[a-z0-9-]+)\b""",
+    re.IGNORECASE,
+)
+GITHUB_CONNECTION_FAILURE = re.compile(
+    r"(?:could not|couldn't|cannot|failed to|unable to)\s+(?:reach|connect to|access)\s+GitHub\b(?![.-][a-z0-9])",
+    re.IGNORECASE,
+)
+
 
 def codex_cli(*args):
     return shlex.join([sys.executable, str(SOURCE / "codex_runner.py"), *map(str, args)])
@@ -424,7 +434,16 @@ def cancel_run(_number, _frame):
 
 
 def allowlist_block(log_path, error="", *, sandbox=None):
+    if sandbox is not None and sandbox["network"]["mode"] == "direct":
+        return None
     denied = set(NETWORK_DENIAL.findall(error) + PROXY_DENIAL.findall(error))
+    network_disabled = sandbox is not None and not sandbox["network"]["enabled"]
+    if network_disabled:
+        denied.update(HOST_CONNECTION_FAILURE.findall(error))
+        if GITHUB_CONNECTION_FAILURE.search(error):
+            denied.update(("github.com", "api.github.com"))
+    if not denied:
+        return None
     try:
         with log_path.open(errors="replace") as log:
             for line in log:
@@ -432,19 +451,19 @@ def allowlist_block(log_path, error="", *, sandbox=None):
     except FileNotFoundError:
         pass
     hosts = sorted({host.lower() for host in denied})
-    if not hosts:
-        return None
-    if sandbox:
+    if sandbox is not None:
         repository = workprompt_repository()
         config = repository / POLICY_PATH if repository else POLICY_PATH
-        reason = (f"Please add {', '.join(hosts)} to the Codex network domains in {config}, commit the change, "
-                  "then unblock the card.")
+        enable = "set network.enabled to true and network.mode to limited, then " if network_disabled else ""
+        guidance = (f"To restore Codex network access, edit the allowlist in {config}. "
+                    f"In that file, {enable}set {', '.join(hosts)} to allow under network.domains. "
+                    "Save and commit the change, then unblock the card for a new run.")
     else:
         config = hermes_home() / "codex" / "config.toml"
-        reason = f"Please add {', '.join(hosts)} to the active Codex network allowlist in {config}, then unblock the card."
+        guidance = f"Please add {', '.join(hosts)} to the active Codex network allowlist in {config}, then unblock the card."
     return {
         "status": "blocked",
-        "reason": reason,
+        "reason": f"{guidance}\n\n{error.strip()}",
         "allowlist_hosts": hosts,
     }
 
@@ -508,8 +527,11 @@ def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, n
             report = read_report(client.messages.get(initial))
         else:
             report = read_report(client.messages.get(initial), links_only=True)
+    if (not operator_attached and not evidence_paths and initial_turn["status"] == "completed"
+            and report and report["status"] == "blocked"):
+        if denial := allowlist_block(log_path, report["summary"], sandbox=sandbox):
+            return denial
     # A recovered command denial is not a blocker for a verified completed turn.
-    # Actual terminal denials are handled by cmd_run's exception path.
     return finish(
         directory, work, thread_id, initial_turn, report, operator_attached, transcript,
         publication_args=publication_args, report_args=report_args,

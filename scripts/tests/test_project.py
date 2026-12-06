@@ -228,6 +228,12 @@ class InstallerWizardTest(unittest.TestCase):
         self.assertEqual(git(self.workspace, "rev-parse", "HEAD"), git(worktree, "rev-parse", "HEAD"))
         self.assertEqual({"codex-sandbox.yaml", *(f"{role}/prompt.md" for role in install.PROFILE_DISTRIBUTIONS)},
                          set(git(self.workflow, "ls-tree", "-r", "--name-only", "HEAD").splitlines()))
+        policy = yaml.safe_load(git(self.workflow, "show", "HEAD:codex-sandbox.yaml"))
+        self.assertEqual({"enabled": True, "mode": "limited", "allow_local_binding": False,
+                          "domains": dict.fromkeys(("api.github.com", "github.com", "index.crates.io",
+                                                    "plugins-artifacts.gradle.org", "plugins.gradle.org",
+                                                    "static.crates.io"), "allow")},
+                         policy["network"])
 
     def bind_existing(self, *, manifest=False):
         checkout(self.workspace, "example/workspace")
