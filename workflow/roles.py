@@ -156,7 +156,7 @@ def pull_request(url):
     return repository, number, data
 
 
-def dispatcher(args):
+def dispatcher():
     from evidence_only import REQUEST_FILE
     from project import environment
 
@@ -168,10 +168,10 @@ def dispatcher(args):
         cards = hermes_home() / "kanban-workflow" / "cards"
         if native_python and any(cards.glob(f"*/*/{REQUEST_FILE}")):
             script = Path(__file__).with_name("evidence_only.py")
-            output = command([native_python, "-B", str(script), policy()["board"], str(args.max)],
+            output = command([native_python, "-B", str(script), policy()["board"]],
                              env=environment(workspace()))
         else:
-            output = kanban("dispatch", "--max", str(args.max), "--json")
+            output = kanban("dispatch", "--json")
         return {"status": "dispatched", "dispatch": json.loads(output)}
 
 
@@ -1219,8 +1219,6 @@ def parser():
             p.add_argument("question")
             p.add_argument("recommendation")
             p.add_argument("after_reply")
-        elif action == "dispatch":
-            p.add_argument("--max", type=positive, default=1)
         elif action in {"publish", "finish-review", "repair-publication"}:
             p.add_argument("run_id", type=positive)
         elif action == "evidence-only":
@@ -1260,7 +1258,7 @@ def perform(args):
     if action in {"escalate", "clear-escalation"}:
         return escalate(args)
     if action == "dispatch":
-        return dispatcher(args)
+        return dispatcher()
     if action == "evidence-only":
         return queue_evidence(args)
     if action == "publish":

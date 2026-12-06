@@ -110,8 +110,8 @@ class RolesTest(unittest.TestCase):
         with patch.object(roles, "lock", return_value=nullcontext()), \
                 patch.object(roles, "command", return_value="false"), \
                 patch.object(roles, "kanban", return_value='{"spawned": []}') as native:
-            self.assertEqual(roles.dispatcher(args), {"status": "dispatched", "dispatch": {"spawned": []}})
-        native.assert_called_once_with("dispatch", "--max", "1", "--json")
+            self.assertEqual(roles.perform(args), {"status": "dispatched", "dispatch": {"spawned": []}})
+        native.assert_called_once_with("dispatch", "--json")
 
     def test_human_approval_must_be_current_and_exact(self):
         self.assertTrue(roles.exact_approval([review()], "operator", HEAD))

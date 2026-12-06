@@ -192,7 +192,7 @@ To refresh an older standalone deployment, point the new template at its origina
 
 ## Run scheduled workflow jobs
 
-Project initialization turns off the gateway's automatic Kanban dispatch so the Coordinator controls when cards dispatch. If you adopted a deployment with a running gateway, restart that workspace gateway to load its new setting.
+Project initialization turns off the gateway's automatic Kanban dispatch so the Coordinator controls when cards dispatch. Set `kanban.max_spawn` in the installation's `.hermes-local/config.yaml` to cap the number of running workers per board. If you adopted a deployment with a running gateway, restart that workspace gateway to load its new setting.
 
 Run the first configured board prompt for a profile from the project shell. Replace `PROFILE` with its Hermes name, or pass `--prompt` with an explicit instruction.
 
