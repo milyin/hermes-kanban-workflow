@@ -6,6 +6,25 @@ Choose the GitHub repository and branch that contain the project code, or start 
 
 Use the conventional `AGENTS.md` for repository guidance if you have it. The installer requires no harness-specific files and adds no policy or ignore rules to an existing checkout. A component list is optional. GitHub PR delivery requires a GitHub remote and the relevant authentication. An ordinary checkout alone grants no automated merge authority.
 
+## Proposed per-card scratch directories
+
+Give each new card a Hermes-managed scratch directory. A task that changes code clones the repositories it needs inside that directory, using the target repositories and base branches stated on the card or supplied by project defaults. It reads each checkout's `AGENTS.md` before editing. A task that needs no checkout can start with an empty directory.
+
+### What the installation needs
+
+- **Kanban board.** Keep the shared board for cards, dependencies, and handoffs. Create scratch cards explicitly with `--workspace scratch` and omit the card's `--project` argument. In the deployed Hermes version, an explicit scratch card skips the board's default project, while a card explicitly linked to a project with a primary folder becomes a worktree card.
+- **Native Hermes project.** Make registration and board binding optional for scratch-only installations. Existing registrations can stay with installations that still use their project context or worktree cards. The installer and workflow currently depend on the registration, so the scratch-only path needs to get the board identity, installation paths, and delivery policy directly from deployment settings.
+- **Project workspace checkout.** Make `.hermes-kanban-project-workspace/` optional when cards clone their sources on demand. A project can keep a local checkout as a source for local-only work. Multi-repository projects can reference the actual repositories from their project workflow without maintaining an umbrella checkout just to seed cards.
+- **Project workflow repository.** Keep `.hermes-kanban-project-workflow/` for project goals, prompts, memory, cron, and settings. Move any repository and branch defaults and project-wide rules still needed from the shared checkout here. Keep code-specific rules in the relevant source repository.
+
+### Card lifecycle and tradeoffs
+
+Hermes uses the same scratch path across worker runs for a card and can remove it when the card completes. A retry should reuse existing clones, including in-progress work. Before completing the card, publish the PRs or save the deliverable in durable storage and link it on the card. A local-only card needs a durable destination for any changes or artifacts the operator must keep.
+
+A full per-card clone puts Git metadata inside the worker's writable directory. That removes the dependency on a shared Git repository's worktree metadata and lets a card work in several repositories. Cloning adds disk and network costs. The workflow must supply the intended base branch and handle publishing from each clone. PR review and merge still use GitHub, and credentials are still required for repositories the worker cannot access anonymously.
+
+Start with new cards on a scratch-enabled board. Leave existing cards and their worktrees in place. Before making scratch the default, verify retry with local edits, one- and multi-repository PR handoffs, and completion with a durable non-PR result. Verify that the installer can initialize and update a scratch-only board with no source checkout or native project registration.
+
 ## Adapt the roles for this project
 
 The installer places the **project workflow prompts** repository at `.hermes-kanban-project-workflow/` in the installation directory. The shared template lives beside it at `.hermes-kanban-workflow/`. The board’s source repository is `.hermes-kanban-project-workspace/`.
