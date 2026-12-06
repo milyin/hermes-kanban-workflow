@@ -162,27 +162,34 @@ def cmd_install(args):
                       "__init__.py": (SOURCE / "role_plugin.py").read_text()}
     retired_native_toolsets = {"hermes_kanban_role", "hermes_kanban_planning"}
     retired_toolsets = {"hermes_workprompt", *retired_native_toolsets}
-    installed = installed_profile_names(home)
+    # Hermes can register a distribution that owns only SOUL.md without creating config.yaml.
+    installed = sorted(set(installed_profile_names(home)) | PROFILE_DISTRIBUTIONS.keys())
+    provider = getattr(args, "provider", None)
     for profile in installed:
         profile_home = profile_directory(home, profile)
         profile_cli = ["hermes", "-p", profile]
         profile_config = [*profile_cli, "config", "set"]
         distribution = PROFILE_DISTRIBUTIONS.get(profile)
+        settings = read_yaml(profile_home / "config.yaml") or {}
+        model = settings.get("model")
+        if distribution is not None and provider and (model is None or isinstance(model, dict)):
+            current_model = model or {}
+            current_provider = current_model.get("provider")
+            if not current_provider:
+                command([*profile_config, "model.provider", provider], env=env)
+            if not current_model.get("default") and (not current_provider or current_provider == provider):
+                command([*profile_config, "model.default", models.get(profile, distribution.model)], env=env)
+
         skill = SKILL_ROOTS.get(profile)
         if (skill and (skill / "SKILL.md").as_posix() in packages.sources
                 and not managed_skill_locked(profile_home, skill.name)):
             needs_lock.append((profile, profile_home, skill.name))
         if profile not in existing and distribution is not None:
-            model = models.get(profile, distribution.model)
-            if provider := getattr(args, "provider", None):
-                for key, value in (("model.provider", provider), ("model.default", model)):
-                    command([*profile_config, key, value], env=env)
             for extra in distribution.extra_skills:
                 command([*profile_cli, "skills", "install", extra, "--yes"], env=env)
             if configured_workprompts:
                 for key in ("memory.memory_enabled", "memory.user_profile_enabled"):
                     command([*profile_config, key, "false"], env=env)
-        settings = read_yaml(profile_home / "config.yaml") or {}
         plugins = settings.get("plugins") or {}
         plugin = profile_home / "plugins" / plugin_id
         check_parents(home, plugin / "plugin.yaml")
