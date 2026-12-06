@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import hermes_dashboard
+import install
 import project
 from test_project import checkout, git, MANIFEST
 
@@ -278,6 +279,21 @@ with connect_closing(board="default") as db:
             destination = self.template / source
             destination.parent.mkdir(exist_ok=True, parents=True)
             shutil.copy(TEMPLATE / source, destination)
+
+    def test_quota_launcher_uses_the_bound_deployment_outside_its_shell(self):
+        self.initialize_external()
+        proxy = self.home / "kanban-workflow" / "code" / "proxy_cron.py"
+        proxy.parent.mkdir()
+        proxy.write_text("import sys\nprint(' '.join(sys.argv[1:]))\n")
+        script = self.template / "quota.sh"
+        shutil.copy(TEMPLATE / script.name, script)
+        with patch.object(install, "TEMPLATE", self.template):
+            launcher = install.install_root_launcher(self.workspace, self.home, script="quota.sh")
+
+        env = {**os.environ, "HERMES_HOME": str(self.home.parent / "another deployment"),
+               "HERMES_KANBAN_HOME": str(self.home.parent / "another deployment")}
+        result = subprocess.run([str(launcher)], cwd=self.workspace, env=env, text=True, capture_output=True, check=True)
+        self.assertEqual("--quota-text\n", result.stdout)
 
     def test_root_session_uses_bound_runtime_board_and_explicit_python(self):
         self.initialize_external()

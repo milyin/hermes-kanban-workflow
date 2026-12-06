@@ -485,6 +485,7 @@ class InstallRootLauncherTest(unittest.TestCase):
         self.launcher = self.root / "env.sh"
         self.update_launcher = self.root / "update.sh"
         self.session_launcher = self.root / "session.sh"
+        self.quota_launcher = self.root / "quota.sh"
         self.template.mkdir(parents=True)
         self.workspace.mkdir()
         template_env = self.template / "env.sh"
@@ -765,6 +766,7 @@ class InstallRootLauncherTest(unittest.TestCase):
                 self.launcher.unlink(missing_ok=True)
                 self.update_launcher.unlink(missing_ok=True)
                 self.session_launcher.unlink(missing_ok=True)
+                self.quota_launcher.unlink(missing_ok=True)
                 for name in ("check_prerequisites", "check_hermes_features", "validate_workspace", "initialize_workflow",
                              "prepare_repositories", "refresh_workflow", "check_managed_runtime", "hermes", "register"):
                     stack.enter_context(patch.object(install, name))
@@ -782,6 +784,7 @@ class InstallRootLauncherTest(unittest.TestCase):
                 self.assertTrue(self.launcher.is_file())
                 self.assertTrue(self.update_launcher.is_file())
                 self.assertTrue(self.session_launcher.is_file())
+                self.assertTrue(self.quota_launcher.is_file())
                 self.assertIn(f"cd '{self.root}' && ./env.sh", output.getvalue())
 
 

@@ -88,6 +88,26 @@ class ProxyCronTest(unittest.TestCase):
         self.assertEqual(2200, quota["catches_up_at"])
         self.assertFalse(quota["admitted"])
 
+    def test_quota_text_reports_usage_and_timestamps_without_running_jobs(self):
+        result = {"rateLimits": {
+            "primary": {"usedPercent": 40, "windowDurationMins": 60, "resetsAt": 2800},
+            "secondary": {"usedPercent": 60, "windowDurationMins": 120, "resetsAt": 4600},
+        }}
+        quota = proxy_cron.quota_windows(result, "codex", 1000)
+        with patch.object(proxy_cron, "read_quota", return_value=quota) as probe, \
+                patch.object(proxy_cron, "run_due") as run_due, \
+                patch.object(sys, "argv", ["proxy_cron.py", "--quota-text"]), redirect_stdout(StringIO()) as output:
+            self.assertEqual(0, proxy_cron.main())
+        probe.assert_called_once_with()
+        run_due.assert_not_called()
+        report = output.getvalue()
+        self.assertIn("Codex quota policy would pause a run", report)
+        self.assertIn("Latest catch-up time  1970-01-01 00:28:40 UTC", report)
+        self.assertIn("Primary window\n  40% used, 60% remaining, 50% elapsed", report)
+        self.assertIn("Secondary window\n  60% used, 40% remaining, 50% elapsed", report)
+        self.assertIn("Resets at      1970-01-01 01:16:40 UTC", report)
+        self.assertIn("Catches up at  1970-01-01 00:10:40 UTC", report)
+
     def test_partial_overrides_append_replace_remove_and_add_arbitrary_jobs(self):
         (self.project / "extra.md").write_text("Project-specific instruction.\n")
         (self.project / "cron.yaml").write_text('''modes:
