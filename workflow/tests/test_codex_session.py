@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from codex_session import CodexClient, RpcError
+from codex_session import CodexClient, RpcError, UNATTENDED_INSTRUCTIONS
 
 
 class HandoffHistoryTest(unittest.TestCase):
@@ -13,20 +13,22 @@ class HandoffHistoryTest(unittest.TestCase):
         self.client = CodexClient(None)
         self.client.thread_id = "thread"
 
-    def test_open_thread_starts_fresh_with_the_selected_permissions(self):
+    def test_open_thread_sets_the_unattended_instructions_and_permissions(self):
         with patch.object(self.client, "request", return_value={"thread": {"id": "new-thread"}}) as request:
             self.assertEqual("new-thread", self.client.open_thread(Path("/work"), "worker-model", permissions="sandbox"))
         request.assert_called_once_with("thread/start", {
-            "cwd": "/work", "model": "worker-model", "approvalPolicy": "never", "permissions": "sandbox"})
+            "cwd": "/work", "model": "worker-model", "approvalPolicy": "never", "permissions": "sandbox",
+            "developerInstructions": UNATTENDED_INSTRUCTIONS,
+        })
 
-    def test_resume_uses_the_same_thread_and_current_permissions(self):
+    def test_resume_applies_the_unattended_instructions_to_the_saved_thread(self):
         response = {"thread": {"id": "thread"}, "activePermissionProfile": {"id": "sandbox"}}
         with patch.object(self.client, "request", return_value=response) as request:
             self.assertEqual("thread", self.client.resume_thread("thread", Path("/work"), "worker-model",
                                                                  permissions="sandbox"))
         request.assert_called_once_with("thread/resume", {
             "threadId": "thread", "cwd": "/work", "model": "worker-model", "approvalPolicy": "never",
-            "permissions": "sandbox", "excludeTurns": True,
+            "permissions": "sandbox", "developerInstructions": UNATTENDED_INSTRUCTIONS, "excludeTurns": True,
         })
         self.assertEqual("sandbox", self.client.permission_profile)
 
