@@ -97,26 +97,20 @@ class WorkerSandboxTest(unittest.TestCase):
                 self.assertNotEqual(expected, client.permission_profile)
                 client.start_turn.assert_not_called()
 
-    def test_direct_network_worker_turn_disables_only_the_proxy(self):
+    def test_direct_project_mode_enables_networking_without_requiring_an_allowlist(self):
         with TemporaryDirectory() as folder:
             home = Path(folder).resolve()
-            pinned = home / "pinned"
-            _, overrides = launch_configuration(DEFAULT_POLICY, home, home, evidence_paths=[pinned],
-                                                direct_network=True)
-            permissions = "\n".join(overrides)
-            self.assertIn('"enabled" = true', permissions)
-            self.assertIn('"extends" = ":workspace"', permissions)
-            self.assertIn(f'"{pinned}" = "read"', permissions)
-            self.assertIn(f'"{home / "config.yaml"}" = "deny"', permissions)
+            policy = {**DEFAULT_POLICY, "network": {**DEFAULT_POLICY["network"],
+                      "enabled": True, "mode": "direct"}}
+            _, overrides = launch_configuration(policy, home, home, evidence_paths=[home / "pinned"])
+            config = "\n".join(overrides)
+            self.assertIn('"network" = {"enabled" = true}', config)
+            self.assertIn(f'"{home / "config.yaml"}" = "deny"', config)
             self.assertIn("features.network_proxy=false", overrides)
-            self.assertIn("features.apps=false", overrides)
-            with patch.object(codex_runner, "hermes_home", return_value=home), \
-                    patch.object(codex_runner, "app_server", return_value=nullcontext((Mock(), None))) as server:
-                with self.assertRaisesRegex(WorkflowError, "configured sandbox profile"):
-                    codex_runner.run_codex(home, 1, {"cwd": str(home)}, "instruction", "model", home / "log",
-                                           Mock(), network_proxy="off", sandbox=DEFAULT_POLICY, evidence_paths=[pinned])
-                self.assertEqual("inherit", server.call_args.kwargs["network_proxy"])
-                self.assertEqual(overrides, server.call_args.kwargs["config_overrides"])
+            _, inspect = launch_configuration(policy, home, home, inspect_only=True)
+            self.assertIn('"network" = {"enabled" = false}', "\n".join(inspect))
+            self.assertIsNone(codex_runner.allowlist_block(
+                home / "log", "Could not resolve host: github.com", sandbox=policy))
 
     def test_native_pending_domain_reports_the_live_policy_path(self):
         denied = '{"status":"blocked","host":"example.org","reason":"not_allowed","decision":"deny"}'
