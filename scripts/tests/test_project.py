@@ -65,6 +65,21 @@ class InstallerWizardTest(unittest.TestCase):
         self.assertEqual(branch, git(repo, "branch", "--show-current"))
         self.assertEqual({repo, self.template}, set(self.root.iterdir()))
 
+    def test_initializes_hermes_before_probing_dashboard_and_kanban(self):
+        env = {"HERMES_HOME": str(self.root / ".hermes-local")}
+        workflow = self.root / ".hermes-kanban-project-workflow"
+
+        def check_features(probe_env):
+            initialize.assert_called_once_with(self.root, probe_env)
+
+        with patch.object(install, "check_prerequisites", return_value=env), \
+                patch.object(install, "initialize_workflow") as initialize, \
+                patch.object(install, "check_hermes_features", side_effect=check_features) as check, \
+                patch.object(install, "publish_workprompts", side_effect=RuntimeError("stop after feature checks")):
+            with self.assertRaisesRegex(RuntimeError, "stop after feature checks"):
+                install.install(self.root, "init", True, workprompts=workflow, workflow_branch="main")
+        check.assert_called_once_with(env)
+
     def test_workspace_flags_are_rejected(self):
         with redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit) as result:
             install.main(["init", "--workspace-repo", "example/code"])
