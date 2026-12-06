@@ -198,19 +198,21 @@ def main():
 
     log = home / "cache" / "dashboard.log"
     autostart = settings.get("HERMES_DASHBOARD_AUTOSTART") != "0"
-    if autostart:
-        try:
+    try:
+        if autostart:
             path = environment(workspace, home=home)["PATH"]
             if not all(shutil.which(command, path=path) for command in ("hermes", "flock")):
                 raise RuntimeError("hermes and flock are required")
             start_dashboard(workspace, home, port, log)
-        except DashboardPortInUse as error:
-            print(f"Hermes dashboard not started: {error} Choose a free port by setting {PORT_ENV} "
-                  "before opening the shell.", file=sys.stderr)
-            return 1
-        except (OSError, RuntimeError, ValueError) as error:
-            print(f"Hermes dashboard not started: {error}", file=sys.stderr)
-            return 1
+        else:
+            dashboard_running(home, port)
+    except DashboardPortInUse as error:
+        print(f"Hermes dashboard not started: {error} Choose a free port by setting {PORT_ENV} "
+              "before opening the shell.", file=sys.stderr)
+        return 1
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"Hermes dashboard not started: {error}", file=sys.stderr)
+        return 1
 
     if tunnel:
         print(f"For remote access, run this on your client and keep SSH running.\n  {tunnel}", file=sys.stderr)

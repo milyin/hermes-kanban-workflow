@@ -61,7 +61,7 @@ In this shell, `hermes` and `codex` use the project's settings and credentials. 
 HERMES_DASHBOARD_PORT=9120 ./env.sh
 ```
 
-The dashboard uses exactly that port and the launcher prints the browser URL. Leaving the variable unset opens a CLI-only shell. If you chose SSH access, it also prints the tunnel command to run on the machine with your browser. Leave the tunnel running while using the dashboard. The Files tab opens at the repository root. Dashboard startup errors are logged to `.hermes-local/cache/dashboard.log`.
+The dashboard uses exactly that port and the launcher prints the browser URL. Give each installation a different port when running dashboards in parallel. Leaving the variable unset opens a CLI-only shell. If you chose SSH access, it also prints the tunnel command to run on the machine with your browser. Leave the tunnel running while using the dashboard. The Files tab opens at the repository root. Dashboard startup errors are logged to `.hermes-local/cache/dashboard.log`.
 
 Run the authentication commands printed by the installer from the project shell. The Hermes profiles share the workspace's default Hermes login. If Hermes is logged out, sign in once with `hermes -p default auth add openai-codex --type oauth`. The Codex CLI that does the work on cards has its own session. Run `codex login` if its status reports that it is logged out. [Hermes profile authentication](https://hermes-agent.nousresearch.com/docs/user-guide/profiles)
 
