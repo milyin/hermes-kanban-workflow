@@ -477,11 +477,11 @@ def install(root, mode, non_interactive, *, workprompts=None, workflow_branch=No
         if workprompts is not None:
             write_runtime_text(pending, "pending\n")
         env = check_prerequisites(root)
-        check_hermes_features(env)
         if mode == "init":
             initialize_workflow(root, env)
         else:
             load_workflow_site(home)
+        check_hermes_features(env)
         if workprompts is not None:
             publish_workprompts(workprompts, workflow_branch, sandbox_policy=default_sandbox_policy())
         configure_workprompts(root, home, workprompts)
