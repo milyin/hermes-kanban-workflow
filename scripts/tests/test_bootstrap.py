@@ -170,7 +170,7 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(self.receipt.read_text().splitlines()[:2], [str(chosen), str(chosen)])
         self.assertFalse((fake_home / TEMPLATE).exists())
 
-    def test_fast_forward_preserves_deployment_and_refuses_local_changes(self):
+    def test_reuses_original_checkout_and_refuses_uncommitted_source_edits(self):
         parent = self.area / "existing"
         code, output = self.run_bootstrap("--parent", parent)
         self.assertEqual(code, 0, output)
@@ -182,7 +182,7 @@ class BootstrapTest(unittest.TestCase):
         self.commit("Second release")
         code, output = self.run_bootstrap("--parent", parent)
         self.assertEqual(code, 0, output)
-        self.assertEqual((checkout / "version").read_text(), "second\n")
+        self.assertEqual((checkout / "version").read_text(), "first\n")
         self.assertEqual((state / "memory").read_bytes(), b"existing state")
 
         self.receipt.unlink()
@@ -200,7 +200,7 @@ class BootstrapTest(unittest.TestCase):
         (settings / "kanban.py").touch()
         return settings
 
-    def test_completed_managed_branch_uses_saved_upstream_before_the_installer(self):
+    def test_existing_managed_branch_is_reused_without_fetching(self):
         parent = self.area / "completed managed deployment"
         code, output = self.run_bootstrap("--parent", parent)
         self.assertEqual(0, code, output)
@@ -225,12 +225,6 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual([str(parent), str(parent), "1"], self.receipt.read_text().splitlines())
         self.assertEqual(head, self.git(checkout, "rev-parse", "HEAD"))
 
-        self.receipt.unlink()
-        code, output = self.run_bootstrap("--parent", parent, "--ref", ALTERNATE)
-        self.assertNotEqual(0, code, output)
-        self.assertIn(f"The existing template follows {CURRENT}", output)
-        self.assertFalse(self.update_receipt.exists())
-        self.assertFalse(self.receipt.exists())
 
     def test_legacy_checkout_is_moved_with_its_git_history(self):
         parent = self.area / "legacy installation"
@@ -257,7 +251,7 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(0, migrated.stat().st_mode & 0o200)
         self.assertEqual(previous, self.git(migrated, "rev-parse", "HEAD"))
 
-    def test_completed_checkout_remains_installed_and_pending_setup_fast_forwards(self):
+    def test_completed_and_interrupted_setup_reuse_installed_sources(self):
         parent = self.area / "bound tracking branch"
         code, output = self.run_bootstrap("--parent", parent)
         self.assertEqual(0, code, output)
@@ -274,7 +268,7 @@ class BootstrapTest(unittest.TestCase):
         code, output = self.run_bootstrap("--parent", parent)
         self.assertEqual(0, code, output)
         self.assertFalse(self.update_receipt.exists())
-        self.assertEqual("second\n", (checkout / "version").read_text())
+        self.assertEqual("first\n", (checkout / "version").read_text())
 
     def test_fresh_bootstrap_leaves_the_previous_checkout_in_place(self):
         parent = self.area / "previous installation"
@@ -320,7 +314,7 @@ class BootstrapTest(unittest.TestCase):
         self.assertTrue((previous / "keep").is_file())
         self.assertEqual(ORIGIN, self.git(parent / TEMPLATE, "config", "--local", "--get", "remote.origin.url"))
 
-    def test_refuses_local_commits_and_merge_over_ignored_files(self):
+    def test_reuses_committed_and_ignored_local_files(self):
         ahead = self.area / "ahead"
         code, output = self.run_bootstrap("--parent", ahead)
         self.assertEqual(code, 0, output)
@@ -328,8 +322,7 @@ class BootstrapTest(unittest.TestCase):
         self.git(ahead_checkout, "commit", "--allow-empty", "-m", "Local commit")
         revision = self.git(ahead_checkout, "rev-parse", "HEAD")
         code, output = self.run_bootstrap("--parent", ahead)
-        self.assertNotEqual(code, 0, output)
-        self.assertIn("local commits absent", output)
+        self.assertEqual(code, 0, output)
         self.assertEqual(self.git(ahead_checkout, "rev-parse", "HEAD"), revision)
 
         collision = self.area / "collision"
@@ -345,7 +338,7 @@ class BootstrapTest(unittest.TestCase):
         self.git(self.remote, "add", "-f", ".hermes-local/memory")
         self.commit("Accidentally track a previously ignored file")
         code, output = self.run_bootstrap("--parent", collision)
-        self.assertNotEqual(code, 0, output)
+        self.assertEqual(code, 0, output)
         self.assertEqual((state / "memory").read_bytes(), b"existing state")
 
     def test_existing_unrelated_path_and_failed_download_are_preserved(self):

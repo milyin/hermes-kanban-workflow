@@ -1,7 +1,10 @@
 """Reconcile the installed workflow and the shared upstream Git repository."""
 # Copyright (c) 2026
 
+import ast
+from difflib import SequenceMatcher
 import fcntl
+from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
@@ -10,6 +13,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 
 from deployment import deployment_home, source_checkout
 from project import github_repo
@@ -19,17 +23,20 @@ from template_guard import protect, protect_if_deployed, tracked_paths
 SOURCE_REF = "refs/hermes/runtime-source"
 INSTALLED_REF = "refs/hermes/runtime-installed"
 PENDING_REF = "refs/hermes/runtime-update-pending"
+PUBLICATION_REF = "refs/hermes/field-service-publication"
 UPSTREAM_KEY = "hermes.templateUpstream"
 UPDATE_ENV = "HERMES_TEMPLATE_UPDATE_COMMIT"
 
 
-def git(template, *args, check=True, data=None):
+def git(template, *args, check=True, data=None, raw=False, index=None):
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     for key in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
         env.pop(key, None)
+    if index is not None:
+        env["GIT_INDEX_FILE"] = str(index)
     return subprocess.run(
         ["git", "--no-replace-objects", "-C", str(template), *args],
-        env=env, text=True, capture_output=True, check=check, input=data, timeout=90,
+        env=env, text=not raw, capture_output=True, check=check, input=data, timeout=90,
     )
 
 
@@ -99,19 +106,104 @@ def upstream_settings(template, current_branch, installation_name):
     return settings
 
 
-def merge(repository, target, *, kind="template"):
+class MergeConflict(ValueError):
+    def __init__(self, repository, target, paths, *, aborted=False):
+        self.target = target
+        self.local = revision(repository)
+        self.paths = paths
+        self.aborted = aborted
+        message = ("Field Service could not merge without dropping changes. The active workflow is unchanged."
+                   if aborted else conflict_instructions(repository, "workflow"))
+        super().__init__(message)
+
+
+def unmerged_paths(repository):
+    return [path for path in git(repository, "diff", "--name-only", "--diff-filter=U", "-z").stdout.split("\0") if path]
+
+
+def merge_text(base, local, incoming):
+    """Combine independent token edits that Git's line merge saw as overlapping."""
+    tokenize = re.compile(r"\w+|[^\w\s]|\s+").findall
+    before, ours, theirs = [tokenize(value) for value in (base, local, incoming)]
+    if not before or max(map(len, (before, ours, theirs))) > 2500:
+        return None
+
+    def edits(after):
+        return {(i, j, tuple(after[a:b]))
+                for tag, i, j, a, b in SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
+                if tag != "equal"}
+
+    result = []
+    end = 0
+    start = -1
+    for i, j, replacement in sorted(edits(ours) | edits(theirs)):
+        if i < end or i == start:
+            return None
+        result.extend(before[end:i])
+        result.extend(replacement)
+        start, end = i, j
+    return "".join(result + before[end:])
+
+
+def resolve_text_conflict(repository, path):
+    entries = git(repository, "--literal-pathspecs", "ls-files", "-u", "-z", "--", path).stdout
+    stages = [entry.partition("\t")[0].split() for entry in entries.split("\0") if entry]
+    if len(stages) != 3 or len({stage[0] for stage in stages}) != 1 or stages[0][0] not in {"100644", "100755"}:
+        return False
+    try:
+        blobs = [git(repository, "cat-file", "blob", oid, raw=True).stdout.decode("utf-8") for _, oid, _ in stages]
+    except UnicodeError:
+        return False
+    if any("\0" in blob or len(blob) > 40000 for blob in blobs):
+        return False
+    combined = merge_text(*blobs)
+    if combined is None or any(line.startswith(("<<<<<<< ", "=======", ">>>>>>> ")) for line in combined.splitlines()):
+        return False
+    if path.endswith(".py"):
+        try:
+            ast.parse(combined)
+        except (SyntaxError, ValueError):
+            return False
+    file = repository / path
+    if file.resolve() != file or not file.is_file():
+        return False
+    file.write_text(combined, encoding="utf-8", newline="")
+    git(repository, "--literal-pathspecs", "add", "--", path)
+    return True
+
+
+def merge(repository, target, *, keep_local=None):
     if ancestor(repository, target, "HEAD"):
         return
-    result = git(repository, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c",
-                 f"user.name=Hermes {kind} update", "-c", "user.email=hermes@localhost", "merge",
-                 "--no-edit", "--no-overwrite-ignore", "--", target, check=False)
+    identity = ("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                "-c", "user.name=Hermes workflow update", "-c", "user.email=hermes@localhost")
+    staged = ("--no-ff", "--no-commit") if keep_local else ()
+    result = git(repository, *identity, "merge", "--no-edit", "--no-overwrite-ignore",
+                 *staged, "--", target, check=False)
     if result.stdout:
         print(result.stdout, end="", flush=True)
-    if result.returncode:
-        if git_path(repository, "MERGE_HEAD").exists():
-            raise ValueError(conflict_instructions(repository, kind))
-        detail = result.stderr.strip()
-        raise ValueError(f"Git could not merge the {kind} while preserving local files. {detail}")
+    if not git_path(repository, "MERGE_HEAD").exists():
+        if result.returncode:
+            raise ValueError(f"Git could not merge the template while preserving local files. {result.stderr.strip()}")
+        return
+    paths = unmerged_paths(repository)
+    if keep_local is None:
+        raise MergeConflict(repository, target, paths)
+    try:
+        if keep_local:
+            changed = git(repository, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD").stdout
+            pinned = [path for path in changed.split("\0") if path and any(fnmatchcase(path, rule) for rule in keep_local)]
+            if pinned:
+                git(repository, "--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--", *pinned)
+        unresolved = [path for path in unmerged_paths(repository) if not resolve_text_conflict(repository, path)]
+        if not unresolved:
+            git(repository, *identity, "commit", "--no-edit")
+            return
+    except (OSError, ValueError, subprocess.SubprocessError):
+        git(repository, "merge", "--abort")
+        raise
+    git(repository, "merge", "--abort")
+    raise MergeConflict(repository, target, unresolved, aborted=True)
 
 
 def current_branch(repository):
@@ -137,6 +229,34 @@ def verify_runtime_capture(template, home):
         if capture_runtime(template, home, baseline, also_installed=pending) != baseline:
             raise ValueError("Managed runtime files still have uncaptured changes. Rerun ./update.sh with the "
                              "updated template before refreshing Hermes.")
+
+
+def publication_tip(repository, upstream, head, keep_local):
+    """Build a publishable tree without including paths reserved for this installation."""
+    previous = revision(repository, PUBLICATION_REF)
+    changed = git(repository, "diff", "--name-only", "--no-renames", "-z", upstream, head).stdout
+    pinned = [path for path in changed.split("\0") if path and any(fnmatchcase(path, rule) for rule in keep_local)]
+    bridge = previous and not ancestor(repository, previous, head)
+    if not pinned and not bridge:
+        return head
+    with tempfile.TemporaryDirectory(prefix="hermes-publication-") as directory:
+        index = Path(directory) / "index"
+        git(repository, "read-tree", head, index=index)
+        if pinned:
+            git(repository, "--literal-pathspecs", "restore", "--source=" + upstream, "--staged",
+                "--ignore-skip-worktree-bits", "--", *pinned, index=index)
+        tree = git(repository, "write-tree", index=index).stdout.strip()
+    if previous and ancestor(repository, head, previous):
+        old_tree = git(repository, "rev-parse", previous + "^{tree}").stdout.strip()
+        if old_tree == tree:
+            return previous
+    parents = ["-p", head]
+    if bridge:
+        parents.extend(("-p", previous))
+    commit = git(repository, "-c", "user.name=Hermes", "-c", "user.email=hermes@localhost",
+                 "commit-tree", tree, *parents, "-m", "Prepare shared workflow changes for publication").stdout.strip()
+    git(repository, "update-ref", PUBLICATION_REF, commit)
+    return commit
 
 
 def publish_pull_request(checkout, upstream, head, remote, source, branch, describe):
@@ -195,9 +315,11 @@ def publish_pull_request(checkout, upstream, head, remote, source, branch, descr
     print(f"Workflow pull request: {pr['url']}")
 
 
-def run_update(template, root, home, *, downstream, describe=None):
+def run_update(template, root, home, *, downstream, describe=None, keep_local=()):
     from runtime_sources import capture_runtime
 
+    if downstream and (target := revision(template, "MERGE_HEAD")):
+        raise MergeConflict(template, target, unmerged_paths(template))
     require_clean(template)
     head = revision(template)
     checkout_branch = current_branch(template)
@@ -233,8 +355,8 @@ def run_update(template, root, home, *, downstream, describe=None):
         if checkout_branch != branch:
             start = baseline if not saved else head
             git(template, "-c", "core.hooksPath=/dev/null", "switch", "--no-track", "-c", branch, start)
-        merge(template, captured)
-        merge(template, upstream)
+        merge(template, captured, keep_local=() if downstream else None)
+        merge(template, upstream, keep_local=keep_local if downstream else None)
         require_clean(template)
     finally:
         if guarded and not git_path(template, "MERGE_HEAD").exists():
@@ -261,11 +383,12 @@ def run_update(template, root, home, *, downstream, describe=None):
         ))
         print(f"Installed workflow revision {installed[:12]}.", flush=True)
     if describe is not None:
-        publish_pull_request(template, upstream, installed, remote, source, branch, describe)
+        candidate = publication_tip(template, upstream, installed, keep_local)
+        publish_pull_request(template, upstream, candidate, remote, source, branch, describe)
     return 0
 
 
-def update(template, root, *, downstream, describe=None):
+def update(template, root, *, downstream, describe=None, keep_local=(), on_conflict=None):
     template, root = Path(template).resolve(), Path(root).resolve()
     try:
         if template != source_checkout(deployment_home(root)):
@@ -278,7 +401,13 @@ def update(template, root, *, downstream, describe=None):
         lock = git_path(template, "hermes-template-update.lock")
         with lock.open("a") as lease:
             fcntl.flock(lease, fcntl.LOCK_EX)
-            return run_update(template, root, home, downstream=downstream, describe=describe)
+            try:
+                return run_update(template, root, home, downstream=downstream, describe=describe, keep_local=keep_local)
+            except MergeConflict as conflict:
+                print(f"Update paused: {conflict}", file=sys.stderr)
+                if downstream and on_conflict is not None:
+                    on_conflict(conflict)
+                return 1
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         if isinstance(error, subprocess.CalledProcessError) and error.stderr:
             detail = error.stderr.strip()

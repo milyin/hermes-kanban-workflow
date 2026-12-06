@@ -124,7 +124,7 @@ class TemplateUpdateTest(unittest.TestCase):
         (path / "memory").write_bytes(b"preserve local memory")
         return path
 
-    def run_update(self, *, downstream=True, publish=False, install_status=None, partial_copy=False):
+    def run_update(self, *, downstream=True, publish=False, install_status=None, partial_copy=False, keep_local=()):
         env = dict(os.environ, UPDATE_TEST_RECEIPT=str(self.receipt))
         if install_status is not None:
             env["UPDATE_TEST_INSTALL_STATUS"] = str(install_status)
@@ -132,11 +132,12 @@ class TemplateUpdateTest(unittest.TestCase):
             env["UPDATE_TEST_PARTIAL_COPY"] = "1"
         return subprocess.run(
             [sys.executable, "-B", "-c",
-             "import sys; sys.path[:0] = sys.argv[1:3]; from template_update import update; "
+             "import json, sys; sys.path[:0] = sys.argv[1:3]; from template_update import update; "
              "describe = (lambda *args: ('Describe change', 'Observed runtime edit')) if sys.argv[6] == '1' else None; "
-             "raise SystemExit(update(*sys.argv[3:5], downstream=sys.argv[5] == '1', describe=describe))",
+             "raise SystemExit(update(*sys.argv[3:5], downstream=sys.argv[5] == '1', describe=describe, "
+             "keep_local=json.loads(sys.argv[7]), on_conflict=lambda result: print(result.paths)))",
              str(self.fixture_modules), str(ROOT / "scripts"), str(self.template), str(self.root),
-             str(int(downstream)), str(int(publish))],
+             str(int(downstream)), str(int(publish)), json.dumps(keep_local)],
             cwd=self.area, env=env, capture_output=True, text=True,
         )
 
@@ -160,6 +161,22 @@ class TemplateUpdateTest(unittest.TestCase):
         self.assertEqual("updated installer", self.receipt.read_text().splitlines()[0])
         self.assertEqual(self.git(self.template, "rev-parse", "HEAD"),
                          self.git(self.template, "rev-parse", "refs/hermes/runtime-installed"))
+
+    def test_upstream_pr_omits_files_reserved_for_the_installation(self):
+        runtime = self.runtime(self.root)
+        (runtime / "managed-source").write_text("only for this installation\n")
+        (runtime / "managed-extra").write_text("shared workflow change\n")
+        (self.source / "managed-source").write_text("new upstream source\n")
+        upstream = self.commit("Update installation-specific source")
+        with patch.dict(os.environ, self.fake_github()):
+            result = self.run_update(publish=True, keep_local=("managed-source",))
+            self.assertEqual(0, result.returncode, result.stderr)
+            repeated = self.run_update(publish=True, keep_local=("managed-source",))
+            self.assertEqual(0, repeated.returncode, repeated.stderr)
+            self.assertEqual(["create"], self.requests.read_text().splitlines())
+        branch = self.git(self.template, "branch", "--show-current")
+        self.assertEqual("only for this installation", self.git(self.template, "show", "HEAD:managed-source"))
+        self.assertEqual("managed-extra", self.git(self.source, "diff", "--name-only", upstream, branch))
 
     def fake_github(self):
         commands = self.area / "fake github bin"
@@ -191,7 +208,9 @@ if args[0] == "list":
     else:
         print(json.dumps([{"url": url, "headRefName": args[args.index("--head") + 1],
                            "baseRefName": args[args.index("--base") + 1], "isCrossRepository": False,
-                           "headRefOid": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+                           "headRefOid": subprocess.check_output(
+                               ["git", "rev-parse", "refs/remotes/origin/" + args[args.index("--head") + 1]],
+                               text=True).strip(),
                            "body": body.read_text()}]))
 else:
     with log.open("a") as out:
@@ -205,12 +224,19 @@ else:
                 "UPDATE_TEST_GITHUB_REQUESTS": str(self.requests)}
 
     def test_update_help_and_removed_option(self):
-        for arguments, status, message in ((["--help"], 0, "Usage:"),
-                                           (["--create-pr"], 2, "Unexpected argument"),
-                                           (["--deployment-root"], 2, "requires a directory")):
-            result = subprocess.run([str(ROOT / "update.sh"), *arguments], cwd=self.area,
+        home = self.runtime(self.root)
+        python = home / "workflow-venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(sys.executable)
+        code = home / "kanban-workflow/code"
+        code.mkdir()
+        (code / "field_service.py").symlink_to(ROOT / "scripts/field_service.py")
+        for arguments, status, message in ((["--help"], 0, "usage:"),
+                                           (["--create-pr"], 2, "unrecognized arguments"),
+                                           (["--deployment-root"], 1, "requires a directory")):
+            result = subprocess.run([str(ROOT / "update.sh"), *arguments], cwd=self.root,
                                     capture_output=True, text=True)
-            self.assertEqual(status, result.returncode)
+            self.assertEqual(status, result.returncode, result.stderr)
             self.assertIn(message, result.stdout + result.stderr)
 
     def test_refuses_a_dirty_template(self):
@@ -319,43 +345,39 @@ else:
         self.assertFalse(self.receipt.exists())
         self.assertEqual("extra local edit\n", (runtime / "managed-source").read_text())
 
-    def test_runtime_conflict_leaves_checkout_editable_and_resumes_after_abort_or_resolution(self):
-        workspace = self.area / "workspace"
-        workspace.mkdir()
+    def test_conflict_retry_with_project_rule_preserves_selected_installation_file(self):
         runtime = self.runtime(self.root)
         (runtime / "managed-source").write_text("operator runtime adaptation\n")
-
-        def allow_cleanup():
-            for directory, _, _ in os.walk(self.template):
-                Path(directory).chmod(0o700)
-
-        self.addCleanup(allow_cleanup)
-        protect_if_deployed(self.template, workspace, runtime)
         (self.source / "managed-source").write_text("changed upstream\n")
-        self.commit("Change the same managed source upstream")
+        (self.source / "managed-extra").write_text("new related setting\n")
+        upstream = self.commit("Change two managed sources upstream")
         result = self.run_update()
         self.assertNotEqual(0, result.returncode)
-        self.assertIn("Resolve the conflicts", result.stderr)
+        self.assertIn("could not merge without dropping changes", result.stderr)
+        self.assertIn("managed-source", result.stdout)
         self.assertFalse(self.receipt.exists())
-        self.assertIn("<<<<<<<", (self.template / "managed-source").read_text())
-        self.assertTrue((self.template / "managed-source").stat().st_mode & 0o200)
+        self.assertEqual("", self.git(self.template, "status", "--porcelain"))
         self.assertEqual("operator runtime adaptation\n", (runtime / "managed-source").read_text())
         captured = self.git(self.template, "rev-parse", "refs/hermes/runtime-source")
-        self.assertEqual("", self.git(self.template, "for-each-ref", "refs/hermes/runtime-update-pending"))
-        self.git(self.template, "merge", "--abort")
-        conflict = self.run_update()
-        self.assertNotEqual(0, conflict.returncode)
-        self.assertEqual(captured, self.git(self.template, "rev-parse", "refs/hermes/runtime-source"))
-        (self.template / "managed-source").write_text("resolved source\n")
-        self.git(self.template, "add", "managed-source")
-        self.git(self.template, "commit", "-m", "Resolve the local adaptation")
-        resolved = self.git(self.template, "rev-parse", "HEAD")
-        resumed = self.run_update()
-        self.assertEqual(0, resumed.returncode, resumed.stderr)
-        self.assertEqual(resolved, self.git(self.template, "rev-parse", "HEAD"))
-        self.assertEqual(resolved, self.git(self.template, "rev-parse", "refs/hermes/runtime-source"))
-        self.assertEqual("resolved source\n", (self.template / "managed-source").read_text())
-        self.assertEqual(0, self.template.stat().st_mode & 0o222)
+        for _ in range(2):
+            self.assertNotEqual(0, self.run_update().returncode)
+            self.assertEqual(captured, self.git(self.template, "rev-parse", "HEAD"))
+        resolved = self.run_update(keep_local=("managed-source",))
+        self.assertEqual(0, resolved.returncode, resolved.stderr)
+        self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD^2"))
+        self.assertEqual("operator runtime adaptation\n", (self.template / "managed-source").read_text())
+        self.assertEqual("new related setting\n", (self.template / "managed-extra").read_text())
+
+    def test_merges_independent_edits_in_a_single_line(self):
+        runtime = self.runtime(self.root)
+        (runtime / "managed-source").write_text("operator baseline\n")
+        (self.source / "managed-source").write_text("upstream revision\n")
+        upstream = self.commit("Change the same line")
+        result = self.run_update()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD^2"))
+        self.assertEqual("operator revision\n", (self.template / "managed-source").read_text())
+        self.assertTrue(self.receipt.exists())
 
 
 if __name__ == "__main__":

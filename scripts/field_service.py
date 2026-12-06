@@ -2,17 +2,18 @@
 # Copyright (c) 2026
 
 import argparse
+import json
 from pathlib import Path
 import re
 import subprocess
 import sys
 
-from deployment import deployment_home, environment, source_checkout
+from deployment import configured_board, deployment_home, environment, hermes, source_checkout
 from field_service_settings import PROFILE, directions
 from profile_names import installed_profile_names
 from project_branches import commit_workflow_edits, sync_project_branch
 from template_update import git, update
-from workprompts import edit_lock, registered_repository
+from workprompts import edit_lock, read_prompt, registered_repository
 
 
 def describe_changes(home, checkout, base, head):
@@ -44,9 +45,66 @@ def describe_changes(home, checkout, base, head):
     return title[:120], body.strip() + "\n"
 
 
+def merge_rules(project):
+    if project is None:
+        return ()
+    import yaml
+
+    prompt = read_prompt(project, PROFILE, required=False)
+    lines = prompt.splitlines()
+    if not lines or lines[0] != "---":
+        return ()
+    try:
+        end = lines.index("---", 1)
+    except ValueError as error:
+        raise ValueError("Close the YAML front matter in field_service/prompt.md with ---") from error
+    header = "\n".join(lines[1:end])
+    try:
+        metadata = yaml.safe_load(header) or {}
+    except yaml.YAMLError as error:
+        raise ValueError("Use valid YAML front matter in field_service/prompt.md") from error
+    if not isinstance(metadata, dict):
+        raise ValueError("Use a YAML mapping in the Field Service prompt front matter")
+    patterns = metadata.get("keep_local", [])
+    if not isinstance(patterns, list) or any(
+        not isinstance(item, str) or not item or item.startswith(("/", "-")) or ".." in Path(item).parts
+        for item in patterns
+    ):
+        raise ValueError("Use a list of relative workflow paths or globs for keep_local in field_service/prompt.md")
+    return tuple(patterns)
+
+
+def report_conflict(root, home, conflict):
+    source = source_checkout(home).relative_to(root)
+    files = "\n".join(f"- {json.dumps(path, ensure_ascii=False)}" for path in conflict.paths)
+    state = ("Field Service tried to combine independent edits and rolled back the attempted merge."
+             if conflict.aborted else "The source checkout already has an unresolved merge. Its edits are preserved.")
+    body = (
+        f"{state} The active Hermes workflow is still installed.\n\n"
+        f"Local commit `{conflict.local}` and incoming commit `{conflict.target}` conflict.\n\n{files}\n\n"
+        "Choose how to proceed.\n\n"
+        f"1. Resolve the merge in `{source}` while preserving both changes and run `./update.sh` again. "
+        "If the attempted merge was rolled back, either make a local edit that reconciles the changes, "
+        "or make and commit a resolved merge in the source checkout.\n"
+        "2. Add a `keep_local` rule to `.hermes-kanban-project-workflow/field_service/prompt.md` "
+        "to preserve selected installed files during downstream merges, then run `./update.sh`.\n"
+        "3. Set both directions to `false` in `.hermes-local/kanban-workflow/field-service.yaml` "
+        "to stop Field Service.\n"
+    )
+    if not conflict.aborted:
+        body += "\nFinish or abort the existing Git merge before retrying with new rules."
+    key = f"field-service-merge:{conflict.local}:{conflict.target}"
+    result = hermes(root, "kanban", "--board", configured_board(home), "create", "--json",
+                    "--workspace", "scratch", "--triage", "--completion-contract", "local-only",
+                    "--created-by", PROFILE, "--idempotency-key", key, "--body=" + body,
+                    "--", "NEEDS YOU: Resolve a Field Service workflow merge", capture=True)
+    print(f"Field Service merge decision card: {json.loads(result)['id']}")
+
+
 def maintain(root):
     home = deployment_home(root)
     project_status = 0
+    project = None
     try:
         project = registered_repository(home)
         if project is not None:
@@ -63,16 +121,20 @@ def maintain(root):
     if PROFILE not in installed_profile_names(home):
         raise ValueError("Run setup with Field Service enabled to install the field_service profile.")
     describe = (lambda checkout, base, head: describe_changes(home, checkout, base, head)) if enabled["upstream"] else None
-    status = update(source_checkout(home), root, downstream=enabled["downstream"], describe=describe)
+    downstream = enabled["downstream"]
+    status = update(source_checkout(home), root, downstream=downstream, describe=describe,
+                    keep_local=merge_rules(project),
+                    on_conflict=lambda conflict: report_conflict(root, home, conflict))
     return status or project_status
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--root", required=True, type=Path)
+    parser = argparse.ArgumentParser(prog="./update.sh", description=__doc__, allow_abbrev=False)
+    default_root = Path(__file__).resolve().parents[3]
+    parser.add_argument("--deployment-root", "--root", default=default_root, type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
-        return maintain(args.root.resolve(strict=True))
+        return maintain(args.deployment_root.resolve(strict=True))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"Field Service failed: {error}", file=sys.stderr)
         return 1

@@ -331,7 +331,7 @@ def main():
                 return 0
             failure = False
             try:
-                result = subprocess.run([sys.executable, "-B", str(code / "field_service.py"), "--root", str(root)],
+                result = subprocess.run([sys.executable, "-B", str(code / "field_service.py")],
                                         cwd=root, env=env)
                 failure = result.returncode != 0
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:

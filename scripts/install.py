@@ -494,6 +494,23 @@ def prepare_workflow_branch(home, checkout):
     print(f"Project workflow branch: {branch}")
 
 
+def setup_settings(root, home, env, non_interactive):
+    settings_file = home / "dashboard.env"
+    settings = read_dashboard_settings(settings_file)
+    if not non_interactive:
+        select_github_app(home)
+    if non_interactive or settings_file.is_file():
+        settings.setdefault("HERMES_DASHBOARD_ACCESS", "local")
+    else:
+        select_dashboard(settings)
+    if not non_interactive:
+        select_dashboard_port(settings, home)
+    models, codex_model = model_settings(home, env, non_interactive)
+    if not (home / "kanban-workflow" / "kanban.py").is_file():
+        hermes(root, "config", "set", "kanban.dispatch_in_gateway", "false")
+    return settings, models, codex_model
+
+
 def install(root, mode, non_interactive, *, workprompts=None, field_service=None):
     home = deployment_home(root)
     require_dedicated_install_parent(home)
@@ -511,52 +528,40 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
         print(f"Kanban board {board} is ready for scratch cards in {root}")
         return
 
-    if mode == "update":
-        check_managed_runtime(home)
+    setup = mode == "init"
     with installation_lock(root):
         pending = home / FRESH_INSTALL_PENDING
         if workprompts is not None:
             write_runtime_text(pending, "pending\n")
-        env = check_prerequisites(root)
-        if mode == "init":
-            if TEMPLATE == source_checkout(home):
-                from template_update import INSTALLED_REF, revision
+        env = environment(root, home=home)
+        if setup:
+            from template_update import INSTALLED_REF, revision
 
-                current = revision(TEMPLATE, INSTALLED_REF)
-                if current and current != revision(TEMPLATE):
-                    raise ValueError("Field Service has pending workflow changes. Apply them downstream before rerunning setup.")
+            installed = revision(TEMPLATE, INSTALLED_REF)
+            if installed and installed != revision(TEMPLATE):
+                raise ValueError("Field Service has pending workflow changes. Apply them downstream before rerunning setup.")
+            env = check_prerequisites(root)
             initialize_workflow(root, env)
+            check_hermes_features(env)
         else:
+            check_managed_runtime(home)
             load_workflow_site(home)
-        check_hermes_features(env)
+
         checkout = configure_workprompts(root, home, workprompts)
-        if mode == "init":
+        if setup:
             prepare_workflow_branch(home, checkout)
             configure_field_service(home, non_interactive, field_service or {})
-        project_repositories(home)
-        if mode == "update" and env.get("HERMES_TEMPLATE_UPDATE_COMMIT"):
+        elif env.get("HERMES_TEMPLATE_UPDATE_COMMIT"):
             from template_update import verify_runtime_capture
 
             verify_runtime_capture(TEMPLATE, home)
+        project_repositories(home)
         board = prepare_board(root)
         settings_file = home / "dashboard.env"
-        if mode == "init":
-            if not non_interactive:
-                select_github_app(home)
-            settings = read_dashboard_settings(settings_file)
-            previous_settings = settings.copy()
-            settings_exist = settings_file.is_file()
-            if settings_exist or non_interactive:
-                settings.setdefault("HERMES_DASHBOARD_ACCESS", "local")
-            else:
-                select_dashboard(settings)
-            if not non_interactive:
-                select_dashboard_port(settings, home)
-            models, codex_model = model_settings(home, env, non_interactive)
-            if not (home / "kanban-workflow" / "kanban.py").is_file():
-                hermes(root, "config", "set", "kanban.dispatch_in_gateway", "false")
+        if setup:
+            settings, models, codex_model = setup_settings(root, home, env, non_interactive)
             refresh_workflow(root, env, models, codex_model)
-            if not settings_exist or settings != previous_settings:
+            if not settings_file.is_file() or read_dashboard_settings(settings_file) != settings:
                 save_settings(settings_file, settings)
         else:
             refresh_workflow(root, env)
@@ -638,8 +643,7 @@ def main(argv=None):
         if pending.exists() and args.mode != "init":
             raise ValueError(f"Finish the interrupted setup with ./install.sh init at {root} first")
         if args.mode == "update" and not os.environ.get("HERMES_TEMPLATE_UPDATE_COMMIT"):
-            return subprocess.run(["bash", str(TEMPLATE / "update.sh"), "--deployment-root", str(root)],
-                                  cwd=root).returncode
+            return subprocess.run([str(root / "update.sh")], cwd=root).returncode
         interactive = not args.non_interactive and sys.stdin.isatty()
         supplied = args.workflow_repo is not None or args.workflow_branch is not None
         workprompts = None
