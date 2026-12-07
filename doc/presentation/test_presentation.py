@@ -90,6 +90,12 @@ class PresentationTest(unittest.TestCase):
                     self.assertEqual(master.find('p:cSld/p:bg', NS) is None, no_background or no_template)
                     slides = ET.fromstring(deck.read('ppt/presentation.xml')).findall('p:sldIdLst/p:sldId', NS)
                     self.assertEqual(len(slides), 6)
+                    overview = ET.fromstring(deck.read('ppt/slides/slide2.xml'))
+                    labels = [node.text for node in overview.findall('.//a:t', NS)]
+                    self.assertTrue(all(f'Task {letter}' in labels for letter in 'ABCDE'))
+                    self.assertFalse({'Add CSV export', 'Update docs', 'Fix login retry', '@developer', '@reviewer'} & set(labels))
+                    names = {node.attrib['name'] for node in overview.findall('.//p:cNvPr', NS)}
+                    self.assertTrue(names.isdisjoint(model['slides'][3]['animation']['initial_hidden']))
                     for pane in range(1, 7):
                         notes = ET.fromstring(deck.read(f'ppt/notesSlides/notesSlide{pane}.xml'))
                         self.assertTrue(notes.findall('.//a:t', NS))
@@ -100,6 +106,8 @@ class PresentationTest(unittest.TestCase):
                 clicks = slide.findall('.//p:cTn[@nodeType="mainSeq"]/p:childTnLst/p:par', NS)
                 self.assertEqual(len(clicks), 15)
                 for click, step in zip(clicks, model['slides'][3]['animation']['steps']):
+                    start = click.find('p:cTn/p:stCondLst/p:cond', NS)
+                    self.assertEqual(start.get('delay'), 'indefinite', step['id'])
                     self.assertEqual(len(click.findall('.//p:cTn[@nodeType="clickEffect"]', NS)), 1, step['id'])
                     moving = click.findall('.//p:animMotion/p:cBhvr/p:tgtEl/p:spTgt', NS)
                     moving_names = {shape_ids[target.attrib['spid']] for target in moving}
@@ -150,6 +158,7 @@ class PresentationTest(unittest.TestCase):
                 self.assertEqual(shapes['Title'].text, step['title'])
                 self.assertIsNone(slide._element.find('p:timing', NS))
                 self.assertEqual(overlays & shapes.keys(), set(step['overlays']))
+                self.assertFalse(slide._element.xpath('.//p:transition[@advTm]'))
                 for target, visible in step['visible'].items():
                     self.assertEqual('!!' + target in shapes, visible)
                 morph = slide._element.xpath('.//*[local-name()="morph"]')

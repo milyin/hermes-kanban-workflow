@@ -180,10 +180,11 @@ class Drawing:
         classes = node.get('class', '').split()
         if tag in {'defs', 'title', 'style'} or 'data-stream' in classes:
             return
-        if self.layout == 'overview':
-            if 'project-only' in classes:
-                return
-        elif node.get('display') == 'none' and not (self.layout == 'animation' and identifier == 'animated-kanban-cards'):
+        if self.layout == 'overview' and 'project-only' in classes:
+            return
+        show_overview = self.layout == 'overview' and 'overview-only' in classes
+        show_animation = self.layout == 'animation' and identifier == 'animated-kanban-cards'
+        if node.get('display') == 'none' and not (show_overview or show_animation):
             return
         if self.layout == 'animation' and 'static-kanban-card' in classes:
             return
