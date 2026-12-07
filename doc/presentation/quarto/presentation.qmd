@@ -1,0 +1,106 @@
+---
+pagetitle: Hermes Kanban
+output-file: hermes-kanban.html
+format:
+  revealjs:
+    theme: simple
+    css: slides.css
+    width: 1280
+    height: 720
+    margin: 0.045
+    center: false
+    navigation-mode: linear
+    transition: none
+    controls: true
+    progress: false
+    menu: false
+    slide-number: c/t
+    html-math-method: plain
+    embed-resources: true
+filters:
+  - diagrams.lua
+---
+
+## One task fits in a chat. A project needs a board {#opening .opening}
+
+<div class="deck-brand"><img src="../assets/zetta-scale-logo.svg" alt="ZettaScale"></div>
+
+::: {.opening-kicker}
+Herding ~~cats~~ agents
+:::
+
+```{=html}
+<div class="opening-columns">
+  <div class="opening-panel">
+    <h3>One task</h3>
+    <p>Give an agent a clear task. Review the result in the same chat.</p>
+    <div class="meme-frame">
+      <div class="meme-crop meme-upper"><img src="../assets/mental-gymnastics.webp" alt="A gymnast moves through three poses on a mat"></div>
+    </div>
+  </div>
+  <div class="opening-panel">
+    <h3>A whole project</h3>
+    <p>Across chats and branches, what’s ready to start? What’s blocked? What needs review?</p>
+    <div class="meme-frame">
+      <div class="meme-crop meme-lower"><img src="../assets/mental-gymnastics.webp" alt="Several gymnasts attempt different stunts at once"></div>
+    </div>
+  </div>
+</div>
+<div class="takeaway">
+  <img src="../assets/charlie-conspiracy-board.webp" alt="Charlie gestures at a board covered in papers and red string">
+  <p>Use a shared board to track dependencies and agent handoffs.</p>
+</div>
+```
+
+::: {.narrative-notes pane="1"}
+:::
+
+## Hermes Kanban Board
+
+<div class="deck-brand"><img src="../assets/zetta-scale-logo.svg" alt="ZettaScale"></div>
+
+::: {.editable-diagram file="diagrams/hermes.svg" namespace="overview"}
+:::
+
+::: {.narrative-notes pane="2"}
+:::
+
+## The project gives profiles distinct roles
+
+<div class="deck-brand"><img src="../assets/zetta-scale-logo.svg" alt="ZettaScale"></div>
+
+::: {.editable-diagram file="diagrams/workflow.svg" namespace="project"}
+:::
+
+::: {.narrative-notes pane="3"}
+:::
+
+## How the board, cron and profiles connect
+
+<div class="deck-brand"><img src="../assets/zetta-scale-logo.svg" alt="ZettaScale"></div>
+
+::: {.editable-diagram file="diagrams/workflow.svg" namespace="workflow" sequence="plan, backlog, develop, review, coordinate"}
+:::
+
+::: {.narrative-notes pane="4"}
+:::
+
+## Shared roles, project-specific guidance
+
+<div class="deck-brand"><img src="../assets/zetta-scale-logo.svg" alt="ZettaScale"></div>
+
+::: {.editable-diagram file="diagrams/guidance.svg" namespace="guidance"}
+:::
+
+::: {.narrative-notes pane="5"}
+:::
+
+## One card, one saved Codex thread {.closing}
+
+<div class="deck-brand"><img src="../assets/zetta-scale-logo.svg" alt="ZettaScale"></div>
+
+::: {.editable-diagram file="diagrams/session.svg" namespace="session"}
+:::
+
+::: {.narrative-notes pane="6"}
+:::

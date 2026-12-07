@@ -1,0 +1,80 @@
+:root {
+  --r-background-color: #faf9f5;
+  --r-main-color: #172936;
+  --r-heading-color: #172936;
+  --r-link-color: #166555;
+  --r-main-font: "Helvetica Neue", Arial, sans-serif;
+  --r-heading-font: "Helvetica Neue", Arial, sans-serif;
+}
+
+.reveal .slides { text-align: left; }
+.reveal .slides > section { box-sizing: border-box; padding: 18px 22px 0; }
+.reveal .slides h2 {
+  font-size: 51px;
+  font-weight: 720;
+  letter-spacing: -.042em;
+  line-height: 1.08;
+  margin: 6px 0 30px;
+  padding-right: 155px;
+  text-transform: none;
+}
+
+.reveal .slides p, .reveal .slides img { margin: 0; }
+.deck-brand { position: absolute; right: 24px; top: 24px; width: 137px; }
+.deck-brand img { display: block; width: 100%; }
+.slide-diagram svg { display: block; width: 100%; height: auto; overflow: visible; }
+.reveal .slides .closing h2 { position: absolute; top: 105px; left: 30px; width: 245px; padding: 0; }
+.closing .slide-diagram { width: calc(100% - 285px); margin: 43px 0 0 auto; }
+
+.reveal .slides .opening h2 { margin-top: 54px; margin-bottom: 21px; padding-right: 0; }
+.opening-kicker {
+  position: absolute;
+  top: 20px;
+  left: 22px;
+  font-size: 26px;
+  font-weight: 700;
+  color: #1b6256;
+}
+.opening-kicker del { text-decoration-thickness: 2px; color: #596964; }
+.opening-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.opening-panel {
+  display: grid;
+  grid-template-rows: auto 55px 176px;
+  gap: 8px;
+  padding: 17px 20px 13px;
+  border: 1px solid #c0cbc6;
+  border-radius: 12px;
+  background: #fff;
+}
+.reveal .opening-panel h3 { font-size: 30px; letter-spacing: -.026em; margin: 0; text-transform: none; }
+.reveal .opening-panel p { font-size: 22px; line-height: 1.26; }
+.meme-frame { display: grid; place-items: center; }
+.meme-crop { width: 365px; position: relative; overflow: hidden; }
+.reveal .meme-crop img { position: absolute; inset: 0 auto auto 0; display: block; width: 100%; max-width: none; max-height: none; }
+.meme-upper { aspect-ratio: 1080/278; }
+.meme-upper img { transform: translateY(-21.481481%); }
+.meme-lower { aspect-ratio: 1080/512; }
+.meme-lower img { transform: translateY(-52.592593%); }
+.takeaway {
+  display: grid;
+  grid-template-columns: 152px auto;
+  align-items: center;
+  gap: 22px;
+  margin-top: 16px;
+  padding: 8px 18px 8px 8px;
+  border-radius: 10px;
+  background: #e1efea;
+  color: #17473d;
+}
+.takeaway img { display: block; width: 152px; aspect-ratio: 4/3; border-radius: 6px; }
+.reveal .takeaway p { font-size: 27px; font-weight: 650; }
+
+/* Reveal leaves past fragments visible by default. Each step here replaces the previous overlay. */
+.reveal .slides section .workflow-step { visibility: hidden; opacity: 0; transition: none; }
+.reveal .slides section .workflow-step.current-fragment { visibility: visible; opacity: 1; }
+
+@keyframes move-data { to { stroke-dashoffset: -19; } }
+.data-stream { animation: move-data .85s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .data-stream { animation: none; }
+}

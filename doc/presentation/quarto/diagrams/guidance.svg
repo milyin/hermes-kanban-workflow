@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="1236" height="535" viewBox="0 0 1236 535" role="img" aria-label="Shared system guidance above the divider and project guidance below it for all four profiles">
+  <title>Shared system guidance above the divider and project guidance below it for all four profiles</title>
+  <style>text { font-family: Helvetica Neue, Arial, sans-serif; } .mono { font-family: SFMono-Regular, Menlo, monospace; }</style>
+  <g id="profile-layers" inkscape:label="System and project guidance" inkscape:groupmode="layer">
+    <rect x="1" y="5" width="937" height="515" rx="14" fill="#fffefa" stroke="#70938b" stroke-width="1.5"/>
+    <image x="16" y="15" width="34" height="34" href="../../assets/hermes-brand.png" xlink:href="../../assets/hermes-brand.png"/>
+    <text x="59" y="41" font-size="25" font-weight="690" fill="#172936">Hermes</text>
+    <g id="split-architect" inkscape:label="Architect profile">
+      <rect x="20" y="79" width="212" height="378" rx="10" fill="#ffffff" stroke="#adc2bb"/>
+      <g id="split-architect-icon" transform="translate(33 94)" inkscape:label="Architect icon">
+        <rect x="0" y="0" width="36" height="36" rx="8" fill="#e0eee8" stroke="none"/>
+        <circle cx="18" cy="18" r="11" fill="none" stroke="#215e50" stroke-width="1.6"/>
+        <path d="M23 13 20 20 13 23 16 16Z" fill="#a3c6b8" stroke="#215e50" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text x="78" y="119" font-size="21" font-weight="690" fill="#172936">Architect</text>
+      <rect x="33" y="153" width="186" height="30" rx="5" fill="#edf4ef" stroke="none"/>
+      <text x="44" y="174" font-size="17" font-weight="550" fill="#215e50">System prompt</text>
+      <rect x="33" y="192" width="186" height="30" rx="5" fill="#edf4ef" stroke="none"/>
+      <text x="44" y="213" font-size="17" font-weight="550" fill="#215e50">System skills</text>
+      <rect x="33" y="280" width="186" height="30" rx="5" fill="#e4f0e9" stroke="none"/>
+      <text x="44" y="301" font-size="17" font-weight="550" fill="#215e50">Project prompt</text>
+      <rect x="33" y="319" width="186" height="30" rx="5" fill="#e4f0e9" stroke="none"/>
+      <text x="44" y="340" font-size="17" font-weight="550" fill="#215e50">Project Skills</text>
+      <rect x="33" y="358" width="186" height="30" rx="5" fill="#e4f0e9" stroke="none"/>
+      <text x="44" y="379" font-size="17" font-weight="550" fill="#215e50">Memory</text>
+    </g>
+    <g id="split-developer" inkscape:label="Developer profile">
+      <rect x="248" y="79" width="212" height="378" rx="10" fill="#ffffff" stroke="#adc2bb"/>
+      <g id="split-developer-icon" transform="translate(261 94)" inkscape:label="Developer icon">
+        <rect x="0" y="0" width="36" height="36" rx="8" fill="#e0eee8" stroke="none"/>
+        <path d="M13 11 6 18 13 25 M23 11 30 18 23 25 M20 10 16 26" fill="none" stroke="#215e50" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text x="306" y="119" font-size="21" font-weight="690" fill="#172936">Developer</text>
+      <rect x="261" y="153" width="186" height="30" rx="5" fill="#edf4ef" stroke="none"/>
+      <text x="272" y="174" font-size="17" font-weight="550" fill="#215e50">System prompt</text>
+      <rect x="261" y="192" width="186" height="30" rx="5" fill="#edf4ef" stroke="none"/>
+      <text x="272" y="213" font-size="17" font-weight="550" fill="#215e50">System skills</text>
+      <rect x="261" y="280" width="186" height="30" rx="5" fill="#e4f0e9" stroke="none"/>
+      <text x="272" y="301" font-size="17" font-weight="550" fill="#215e50">Project prompt</text>
+      <rect x="261" y="319" width="186" height="30" rx="5" fill="#e4f0e9" stroke="none"/>
+      <text x="272" y="340" font-size="17" font-weight="550" fill="#215e50">Project Skills</text>
+      <rect x="261" y="358" width="186" height="30" rx="5" fill="#e4f0e9" stroke="none"/>
+      <text x="272" y="379" font-size="17" font-weight="550" fill="#215e50">Memory</text>
+    </g>
+    <g id="split-reviewer" inkscape:label="Reviewer profile">
+      <rect x="476" y="79" width="212" height="378" rx="10" fill="#ffffff" stroke="#adc2bb"/>
+      <g id="split-reviewer-icon" transform="translate(489 94)" inkscape:label="Reviewer icon">
+        <rect x="0" y="0" width="36" height="36" rx="8" fill="#e0eee8" stroke="none"/>
+        <circle cx="15" cy="15" r="7.5" fill="none" stroke="#215e50" stroke-width="1.8"/>
+        <path d="M20.5 20.5 28 28 M12 15 14 17 18 13" fill="none" stroke="#215e50" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text x="534" y="119" font-size="21" font-weight="690" fill="#172936">Reviewer</text>
+      <rect x="489" y="153" width="186" height="30" rx="5" fill="#edf4ef" stroke="none"/>
+      <text x="500" y="174" font-size="17" font-weight="550" fill="#215e50">System prompt</text>
+      <rect x="489" y="192" width="186" height="30" rx="5" fill="#edf4ef" stroke="none"/>
+      <text x="500" y="213" font-size="17" font-weight="550" fill="#215e50">System skills</text>
+      <rect x="489" y="280" width="186" height="30" rx="5" fill="#e4f0e9" stroke="none"/>
+      <text x="500" y="301" font-size="17" font-weight="550" fill="#215e50">Project prompt</text>
+      <rect x="489" y="319" width="186" height="30" rx="5" fill="#e4f0e9" stroke="none"/>
+      <text x="500" y="340" font-size="17" font-weight="550" fill="#215e50">Project Skills</text>
+      <rect x="489" y="358" width="186" height="30" rx="5" fill="#e4f0e9" stroke="none"/>
+      <text x="500" y="379" font-size="17" font-weight="550" fill="#215e50">Memory</text>
+    </g>
+    <g id="split-coordinator" inkscape:label="Coordinator profile">
+      <rect x="704" y="79" width="212" height="378" rx="10" fill="#ffffff" stroke="#adc2bb"/>
+      <g id="split-coordinator-icon" transform="translate(717 94)" inkscape:label="Coordinator icon">
+        <rect x="0" y="0" width="36" height="36" rx="8" fill="#e0eee8" stroke="none"/>
+        <path d="M8 18 H16 C20 18 20 11 24 11 H29 M16 18 C20 18 20 25 24 25 H29 M26 8 29 11 26 14 M26 22 29 25 26 28" fill="none" stroke="#215e50" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text x="762" y="119" font-size="21" font-weight="690" fill="#172936">Coordinator</text>
+      <rect x="717" y="153" width="186" height="30" rx="5" fill="#edf4ef" stroke="none"/>
+      <text x="728" y="174" font-size="17" font-weight="550" fill="#215e50">System prompt</text>
+      <rect x="717" y="192" width="186" height="30" rx="5" fill="#edf4ef" stroke="none"/>
+      <text x="728" y="213" font-size="17" font-weight="550" fill="#215e50">System skills</text>
+      <rect x="717" y="280" width="186" height="30" rx="5" fill="#e4f0e9" stroke="none"/>
+      <text x="728" y="301" font-size="17" font-weight="550" fill="#215e50">Project prompt</text>
+      <rect x="717" y="319" width="186" height="30" rx="5" fill="#e4f0e9" stroke="none"/>
+      <text x="728" y="340" font-size="17" font-weight="550" fill="#215e50">Project Skills</text>
+      <rect x="717" y="358" width="186" height="30" rx="5" fill="#e4f0e9" stroke="none"/>
+      <text x="728" y="379" font-size="17" font-weight="550" fill="#215e50">Memory</text>
+    </g>
+    <path d="M20 242 H1225" fill="none" stroke="#407b70" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <g id="shared-workflow-repo" inkscape:label="GitHub · hermes-kanban-workflow">
+      <rect x="955" y="151" width="275" height="60" rx="11" fill="#fffefa" stroke="#819c95" stroke-width="1.5"/>
+      <image x="968" y="164" width="23" height="23" href="../marks/github.svg" xlink:href="../marks/github.svg"/>
+      <text x="999" y="182" font-size="16.8" font-weight="690" fill="#172936">hermes-kanban-workflow</text>
+    </g>
+    <g id="project-workflow-repo" inkscape:label="GitHub · project-workflow">
+      <rect x="955" y="278" width="275" height="60" rx="11" fill="#fffefa" stroke="#819c95" stroke-width="1.5"/>
+      <image x="968" y="291" width="23" height="23" href="../marks/github.svg" xlink:href="../marks/github.svg"/>
+      <text x="999" y="309" font-size="16.8" font-weight="690" fill="#172936">project-workflow</text>
+    </g>
+  </g>
+</svg>

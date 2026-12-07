@@ -1,0 +1,277 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="1236" height="548" viewBox="0 0 1236 548" role="img" aria-label="Project Kanban board, Cron schedules, Hermes profiles and GitHub project">
+  <title>Project Kanban board, Cron schedules, Hermes profiles and GitHub project</title>
+  <style>text { font-family: Helvetica Neue, Arial, sans-serif; } .mono { font-family: SFMono-Regular, Menlo, monospace; }</style>
+  <defs>
+    <marker id="input-end" viewBox="0 0 9 10" refX="8" refY="5" markerWidth="10" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 9 5 0 10Z" fill="#176d91"/></marker>
+    <marker id="output-end" viewBox="0 0 9 10" refX="8" refY="5" markerWidth="10" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 9 5 0 10Z" fill="#24765e"/></marker>
+    <marker id="trigger-end" viewBox="0 0 9 10" refX="8" refY="5" markerWidth="10" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 9 5 0 10Z" fill="#ac521c"/></marker>
+    <marker id="rail-end" viewBox="0 0 9 10" refX="8" refY="5" markerWidth="10" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 9 5 0 10Z" fill="#215e50"/></marker>
+  </defs>
+  <g id="workflow-base" inkscape:label="Shared diagram for panes 3 and 4" inkscape:groupmode="layer">
+    <rect x="1" y="2" width="924" height="542" rx="14" fill="#fffefa" stroke="#70938b" stroke-width="1.5"/>
+    <image x="16" y="12" width="34" height="34" href="../../assets/hermes-brand.png" xlink:href="../../assets/hermes-brand.png"/>
+    <text x="59" y="38" font-size="25" font-weight="690" fill="#172936">Hermes</text>
+    <rect x="16" y="60" width="565" height="466" rx="10" fill="#edf4f0" stroke="#a9beb9"/>
+    <rect x="637" y="60" width="272" height="466" rx="10" fill="#edf4f0" stroke="#a9beb9"/>
+    <text x="31" y="87" font-size="21" font-weight="690" fill="#172936">Services</text>
+    <text x="650" y="87" font-size="21" font-weight="690" fill="#172936">Profiles</text>
+    <g id="kanban-board" inkscape:label="Kanban board">
+      <rect x="26" y="100" width="545" height="229" rx="10" fill="#ffffff" stroke="#a9beb9"/>
+      <text x="40" y="128" font-size="22" font-weight="690" fill="#215e50">Kanban</text>
+      <g id="lane-todo" inkscape:label="To Do">
+        <rect x="38" y="143" width="125" height="172" rx="6" fill="#e9f1ed" stroke="none"/>
+        <text x="47" y="165" font-size="15" font-weight="680" fill="#215e50">To Do</text>
+        <g id="card-add-csv-export" inkscape:label="Add CSV export">
+          <rect x="43" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4"/>
+          <text x="49" y="201" font-size="12.5" font-weight="550" fill="#172936">Add CSV export</text>
+        </g>
+        <g id="card-update-docs" inkscape:label="Update docs">
+          <rect x="43" y="224" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4"/>
+          <text x="49" y="248" font-size="12.5" font-weight="550" fill="#172936">Update docs</text>
+        </g>
+      </g>
+      <g id="lane-progress" inkscape:label="In Progress">
+        <rect x="169" y="143" width="125" height="172" rx="6" fill="#e9f1ed" stroke="none"/>
+        <text x="178" y="165" font-size="15" font-weight="680" fill="#215e50">In Progress</text>
+        <g id="card-fix-login-retry" inkscape:label="Fix login retry">
+          <rect x="174" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4"/>
+          <text x="180" y="201" font-size="12.5" font-weight="550" fill="#172936">Fix login retry</text>
+        </g>
+      </g>
+      <g id="lane-review" inkscape:label="Review">
+        <rect x="300" y="143" width="125" height="172" rx="6" fill="#e9f1ed" stroke="none"/>
+        <text x="309" y="165" font-size="15" font-weight="680" fill="#215e50">Review</text>
+        <g id="card-review-api-change" inkscape:label="Review API change">
+          <rect x="305" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4"/>
+          <text x="311" y="193" font-size="12.5" font-weight="550" fill="#172936">Review API</text>
+          <text x="311" y="208" font-size="12.5" font-weight="550" fill="#172936">change</text>
+        </g>
+      </g>
+      <g id="lane-done" inkscape:label="Done">
+        <rect x="431" y="143" width="125" height="172" rx="6" fill="#e9f1ed" stroke="none"/>
+        <text x="440" y="165" font-size="15" font-weight="680" fill="#215e50">Done</text>
+        <g id="card-set-up-ci" inkscape:label="Set up CI">
+          <rect x="436" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4"/>
+          <text x="442" y="201" font-size="12.5" font-weight="550" fill="#172936">Set up CI</text>
+        </g>
+      </g>
+    </g>
+    <g id="cron" inkscape:label="Cron">
+      <rect x="26" y="342" width="545" height="168" rx="10" fill="#ffffff" stroke="#a9beb9"/>
+      <text x="40" y="371" font-size="22" font-weight="690" fill="#172936">Cron</text>
+      <text x="45" y="392" font-size="14" font-weight="680" fill="#496273">Time</text>
+      <text x="257" y="392" font-size="14" font-weight="680" fill="#496273">Profile</text>
+      <text x="382" y="392" font-size="14" font-weight="680" fill="#496273">Command</text>
+      <g id="cron-plan" inkscape:label="“plan project”">
+        <rect x="35" y="400" width="526" height="31" rx="4" fill="#edf4f0" stroke="none"/>
+        <text x="45" y="421" font-size="14.5" font-weight="450" fill="#172936" class="mono">5 3 * * *</text>
+        <text x="257" y="421" font-size="15" font-weight="570" fill="#172936">Architect</text>
+        <text x="382" y="421" font-size="15" font-weight="450" fill="#496273">“plan project”</text>
+      </g>
+      <g id="cron-backlog" inkscape:label="“create cards”">
+        <rect x="35" y="434" width="526" height="31" rx="4" fill="#edf4f0" stroke="none"/>
+        <text x="45" y="455" font-size="14.5" font-weight="450" fill="#172936" class="mono">5 */6 * * *</text>
+        <text x="257" y="455" font-size="15" font-weight="570" fill="#172936">Architect</text>
+        <text x="382" y="455" font-size="15" font-weight="450" fill="#496273">“create cards”</text>
+      </g>
+      <g id="cron-coordinate" inkscape:label="“check cards”">
+        <rect x="35" y="468" width="526" height="31" rx="4" fill="#edf4f0" stroke="none"/>
+        <text x="45" y="489" font-size="14.5" font-weight="450" fill="#172936" class="mono">*/10 * * * *</text>
+        <text x="257" y="489" font-size="15" font-weight="570" fill="#172936">Coordinator</text>
+        <text x="382" y="489" font-size="15" font-weight="450" fill="#496273">“check cards”</text>
+      </g>
+    </g>
+    <g id="profile-architect" inkscape:label="Architect profile">
+      <rect x="649" y="102" width="248" height="91" rx="10" fill="#ffffff" stroke="#a9beb9"/>
+      <g id="profile-architect-icon" transform="translate(661 113)" inkscape:label="Architect icon">
+        <rect x="0" y="0" width="36" height="36" rx="8" fill="#e0eee8" stroke="none"/>
+        <circle cx="18" cy="18" r="11" fill="none" stroke="#215e50" stroke-width="1.6"/>
+        <path d="M23 13 20 20 13 23 16 16Z" fill="#a3c6b8" stroke="#215e50" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text x="707" y="136" font-size="22" font-weight="690" fill="#172936">Architect</text>
+      <text x="663" y="164" font-size="16" font-weight="400" fill="#496273">Set priorities and plan the work.</text>
+    </g>
+    <g id="profile-developer" inkscape:label="Developer profile">
+      <rect x="649" y="203" width="248" height="91" rx="10" fill="#ffffff" stroke="#a9beb9"/>
+      <g id="profile-developer-icon" transform="translate(661 214)" inkscape:label="Developer icon">
+        <rect x="0" y="0" width="36" height="36" rx="8" fill="#e0eee8" stroke="none"/>
+        <path d="M13 11 6 18 13 25 M23 11 30 18 23 25 M20 10 16 26" fill="none" stroke="#215e50" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text x="707" y="237" font-size="22" font-weight="690" fill="#172936">Developer</text>
+      <text x="663" y="265" font-size="16" font-weight="400" fill="#496273">Implement and test</text>
+      <text x="663" y="285" font-size="16" font-weight="400" fill="#496273">the assigned task.</text>
+    </g>
+    <g id="profile-reviewer" inkscape:label="Reviewer profile">
+      <rect x="649" y="304" width="248" height="91" rx="10" fill="#ffffff" stroke="#a9beb9"/>
+      <g id="profile-reviewer-icon" transform="translate(661 315)" inkscape:label="Reviewer icon">
+        <rect x="0" y="0" width="36" height="36" rx="8" fill="#e0eee8" stroke="none"/>
+        <circle cx="15" cy="15" r="7.5" fill="none" stroke="#215e50" stroke-width="1.8"/>
+        <path d="M20.5 20.5 28 28 M12 15 14 17 18 13" fill="none" stroke="#215e50" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text x="707" y="338" font-size="22" font-weight="690" fill="#172936">Reviewer</text>
+      <text x="663" y="366" font-size="16" font-weight="400" fill="#496273">Check the work against</text>
+      <text x="663" y="386" font-size="16" font-weight="400" fill="#496273">the task requirements.</text>
+    </g>
+    <g id="profile-coordinator" inkscape:label="Coordinator profile">
+      <rect x="649" y="405" width="248" height="91" rx="10" fill="#ffffff" stroke="#a9beb9"/>
+      <g id="profile-coordinator-icon" transform="translate(661 416)" inkscape:label="Coordinator icon">
+        <rect x="0" y="0" width="36" height="36" rx="8" fill="#e0eee8" stroke="none"/>
+        <path d="M8 18 H16 C20 18 20 11 24 11 H29 M16 18 C20 18 20 25 24 25 H29 M26 8 29 11 26 14 M26 22 29 25 26 28" fill="none" stroke="#215e50" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text x="707" y="439" font-size="22" font-weight="690" fill="#172936">Coordinator</text>
+      <text x="663" y="467" font-size="16" font-weight="400" fill="#496273">Route cards and resolve</text>
+      <text x="663" y="487" font-size="16" font-weight="400" fill="#496273">blockers.</text>
+    </g>
+    <g id="github-project" inkscape:label="GitHub · kanban-presentation">
+      <rect x="1002" y="101" width="230" height="368" rx="11" fill="#fffefa" stroke="#819c95" stroke-width="1.5"/>
+      <image x="1015" y="114" width="23" height="23" href="../marks/github.svg" xlink:href="../marks/github.svg"/>
+      <text x="1046" y="132" font-size="16.8" font-weight="690" fill="#172936">kanban-presentation</text>
+      <g id="resource-sources" inkscape:label="Sources">
+        <rect x="1015" y="157" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6"/>
+        <text x="1027" y="187" font-size="18" font-weight="600" fill="#172936">Sources</text>
+      </g>
+      <g id="resource-issues" inkscape:label="Issues">
+        <rect x="1015" y="231" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6"/>
+        <text x="1027" y="261" font-size="18" font-weight="600" fill="#172936">Issues</text>
+      </g>
+      <g id="resource-prs" inkscape:label="PRs">
+        <rect x="1015" y="305" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6"/>
+        <text x="1027" y="335" font-size="18" font-weight="600" fill="#172936">PRs</text>
+      </g>
+      <g id="resource-wiki" inkscape:label="Wiki">
+        <rect x="1015" y="379" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6"/>
+        <text x="1027" y="409" font-size="18" font-weight="600" fill="#172936">Wiki</text>
+      </g>
+    </g>
+  </g>
+  <g id="workflow-overlays" style="display:none" inkscape:label="Animation overlays · toggle layers to edit" inkscape:groupmode="layer">
+    <g id="overlays-plan" inkscape:label="Plan overlays" inkscape:groupmode="layer">
+      <g id="highlight-plan" inkscape:label="Highlight">
+        <rect x="35" y="400" width="526" height="31" rx="5" fill="#f9e3ca" stroke="#ac521c" fill-opacity=".34" stroke-width="2.2"/>
+      </g>
+      <g id="trigger-plan" inkscape:label="Static trigger">
+        <path d="M561 415 H603 V145 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M561 415 H603 V145 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#trigger-end)"/>
+      </g>
+      <g id="flow-plan" inkscape:label="Data flow">
+        <path d="M571 220 H599 V129 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M571 220 H599 V129 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#input-end)"/>
+        <path d="M571 220 H599 V129 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <path d="M1015 178 H963 V145 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M1015 178 H963 V145 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#input-end)"/>
+        <path d="M1015 178 H963 V145 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <path d="M1015 323 H950 V161 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M1015 323 H950 V161 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#input-end)"/>
+        <path d="M1015 323 H950 V161 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <path d="M899 176 H936 V402 H1013" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M899 176 H936 V402 H1013" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#output-end)"/>
+        <path d="M899 176 H936 V402 H1013" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <rect x="694" y="13" width="175" height="37" rx="6" fill="#f3f8f2" stroke="#a8c0b1"/>
+        <text x="782" y="37" font-size="16" font-weight="600" fill="#215e50" text-anchor="middle">Project memory</text>
+        <path d="M737 50 V100" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M737 50 V100" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#input-end)"/>
+        <path d="M737 50 V100" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <path d="M825 102 V52" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M825 102 V52" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#output-end)"/>
+        <path d="M825 102 V52" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <text x="1008" y="445" font-size="14" font-weight="560" fill="#215e50">Example report</text>
+      </g>
+    </g>
+    <g id="overlays-backlog" inkscape:label="Backlog overlays" inkscape:groupmode="layer">
+      <g id="highlight-backlog" inkscape:label="Highlight">
+        <rect x="35" y="434" width="526" height="31" rx="5" fill="#f9e3ca" stroke="#ac521c" fill-opacity=".34" stroke-width="2.2"/>
+      </g>
+      <g id="trigger-backlog" inkscape:label="Static trigger">
+        <path d="M561 449 H611 V154 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M561 449 H611 V154 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#trigger-end)"/>
+      </g>
+      <g id="flow-backlog" inkscape:label="Data flow">
+        <path d="M571 224 H601 V136 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M571 224 H601 V136 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#input-end)"/>
+        <path d="M571 224 H601 V136 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <path d="M649 154 H615 V244 H573" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M649 154 H615 V244 H573" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#output-end)"/>
+        <path d="M649 154 H615 V244 H573" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <path d="M1015 248 H960 V133 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M1015 248 H960 V133 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#input-end)"/>
+        <path d="M1015 248 H960 V133 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <path d="M1015 327 H947 V151 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M1015 327 H947 V151 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#input-end)"/>
+        <path d="M1015 327 H947 V151 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <path d="M897 171 H982 V263 H1013" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M897 171 H982 V263 H1013" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#output-end)"/>
+        <path d="M897 171 H982 V263 H1013" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+      </g>
+    </g>
+    <g id="overlays-develop" inkscape:label="Develop overlays" inkscape:groupmode="layer">
+      <g id="highlight-develop" inkscape:label="Highlight">
+        <rect x="174" y="177" width="115" height="39" rx="5" fill="#f9e3ca" stroke="#ac521c" fill-opacity=".34" stroke-width="2.2"/>
+      </g>
+      <g id="trigger-develop" inkscape:label="Static trigger">
+        <path d="M231 217 V264 H612 V242 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M231 217 V264 H612 V242 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#trigger-end)"/>
+      </g>
+      <g id="flow-develop" inkscape:label="Data flow">
+        <path d="M216 217 V259 H597 V233 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M216 217 V259 H597 V233 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#input-end)"/>
+        <path d="M216 217 V259 H597 V233 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <path d="M649 257 H608 V277 H247 V218" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M649 257 H608 V277 H247 V218" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#output-end)"/>
+        <path d="M649 257 H608 V277 H247 V218" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <path d="M1015 171 H958 V224 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M1015 171 H958 V224 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#input-end)"/>
+        <path d="M1015 171 H958 V224 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <path d="M1015 246 H947 V238 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M1015 246 H947 V238 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#input-end)"/>
+        <path d="M1015 246 H947 V238 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <path d="M897 252 H983 V193 H1013" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M897 252 H983 V193 H1013" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#output-end)"/>
+        <path d="M897 252 H983 V193 H1013" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <path d="M897 268 H971 V326 H1013" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M897 268 H971 V326 H1013" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#output-end)"/>
+        <path d="M897 268 H971 V326 H1013" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+      </g>
+    </g>
+    <g id="overlays-review" inkscape:label="Review overlays" inkscape:groupmode="layer">
+      <g id="highlight-review" inkscape:label="Highlight">
+        <rect x="305" y="177" width="115" height="39" rx="5" fill="#f9e3ca" stroke="#ac521c" fill-opacity=".34" stroke-width="2.2"/>
+      </g>
+      <g id="trigger-review" inkscape:label="Static trigger">
+        <path d="M363 217 V274 H610 V343 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M363 217 V274 H610 V343 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#trigger-end)"/>
+      </g>
+      <g id="flow-review" inkscape:label="Data flow">
+        <path d="M348 217 V257 H598 V335 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M348 217 V257 H598 V335 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#input-end)"/>
+        <path d="M348 217 V257 H598 V335 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <path d="M649 355 H614 V280 H379 V218" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M649 355 H614 V280 H379 V218" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#output-end)"/>
+        <path d="M649 355 H614 V280 H379 V218" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <path d="M1015 187 H975 V337 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M1015 187 H975 V337 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#input-end)"/>
+        <path d="M1015 187 H975 V337 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <path d="M1015 331 H954 V356 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M1015 331 H954 V356 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#input-end)"/>
+        <path d="M1015 331 H954 V356 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+      </g>
+    </g>
+    <g id="overlays-coordinate" inkscape:label="Coordinate overlays" inkscape:groupmode="layer">
+      <g id="highlight-coordinate" inkscape:label="Highlight">
+        <rect x="35" y="468" width="526" height="31" rx="5" fill="#f9e3ca" stroke="#ac521c" fill-opacity=".34" stroke-width="2.2"/>
+      </g>
+      <g id="trigger-coordinate" inkscape:label="Static trigger">
+        <path d="M561 484 H606 V448 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M561 484 H606 V448 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#trigger-end)"/>
+      </g>
+      <g id="flow-coordinate" inkscape:label="Data flow">
+        <path d="M571 273 H599 V439 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M571 273 H599 V439 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#input-end)"/>
+        <path d="M571 273 H599 V439 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+        <path d="M649 458 H615 V293 H573" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+        <path d="M649 458 H615 V293 H573" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#output-end)"/>
+        <path d="M649 458 H615 V293 H573" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+      </g>
+    </g>
+  </g>
+</svg>
