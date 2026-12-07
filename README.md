@@ -36,6 +36,28 @@ Each automated role run starts a fresh conversation. In `.hermes-kanban-project-
 
 The [project deployment guide](doc/PROJECT.md) covers repository settings, schedules, and upgrades. The [workflow specification](doc/WORKFLOW.md) describes card handoffs and release authority. The [installation guide](INSTALLATION.md) covers prerequisites, authentication and project setup.
 
+## Build the presentation
+
+On macOS or Linux, install Python 3.11 or newer, put Quarto on your `PATH`, and install Cairo for PowerPoint export. Use `brew install cairo` on macOS. On Debian or Ubuntu, use `sudo apt install python3-venv libcairo2`. [Quarto installation](https://quarto.org/docs/download/)
+
+From the repository root, create a Python environment and build both formats:
+
+```bash
+python3 -m venv build/presentation-venv
+build/presentation-venv/bin/python -m pip install -r doc/presentation/requirements.txt
+build/presentation-venv/bin/python doc/presentation/build.py
+```
+
+Open [hermes-kanban.html](doc/presentation/quarto/hermes-kanban.html) in a browser or [hermes-kanban.pptx](doc/presentation/quarto/hermes-kanban.pptx) in PowerPoint. Use `--format html` or `--format pptx` to build one format, or `--output-dir PATH` to write the files elsewhere.
+
+To export PowerPoint without the template background, run:
+
+```bash
+build/presentation-venv/bin/python doc/presentation/build.py --format pptx --no-background
+```
+
+Open the resulting `doc/presentation/quarto/hermes-kanban-no-background.pptx`. It keeps the logo and animations. See the [editing guide](doc/presentation/quarto/README.md) for the shared slide, template, and animation sources.
+
 ## Optional direnv activation
 
 If you use direnv with its shell hook enabled, run `direnv allow` in the template checkout. Its `.envrc` loads the same project settings automatically when you enter that checkout. [Shell hook setup](https://direnv.net/docs/hook.html)

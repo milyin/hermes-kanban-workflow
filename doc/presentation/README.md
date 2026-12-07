@@ -6,7 +6,8 @@ Six slides for a five-minute talk, following the [operator’s plan on PR #13](h
 
 - [Browser deck](quarto/hermes-kanban.html)
 - [PowerPoint deck](quarto/hermes-kanban.pptx)
-- [Build and editing guide](quarto/README.md)
+- [Build instructions](../../README.md#build-the-presentation)
+- [Editing guide](quarto/README.md)
 
 ## Original HTML version
 
