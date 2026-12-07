@@ -81,8 +81,6 @@ Turn the generic Hermes view into a concrete project setup. The board holds task
 
 ### On-screen text and layout
 
-Link the title [Hermes Kanban Workflow plugin](https://milyin.github.io/hermes-kanban-workflow) to the published presentation.
-
 ```text
 Hermes Kanban Workflow plugin
 
@@ -116,7 +114,7 @@ user/project [GitHub icon] (one box to the right of Hermes)
 └── Wiki [open pages]
 ```
 
-Reuse pane 2’s diagram. For this view, hide the website link and the column containing Messaging, Terminal UI, and Web dashboard. Place the shared Kanban board and Cron table in the Services box, and use the concrete task names, roles, unframed Unicode emojis, and prompts shown above. Place one wide GitHub project box for `user/project` outside Hermes. Align its top and bottom with the Hermes box, match the gap between Services and Profiles, and give each nested box its own illustration. Display the full diagram when the pane opens.
+Reuse pane 2’s diagram. Put the [GitHub repository URL](https://github.com/milyin/hermes-kanban-workflow/) in the top-right corner of the Hermes box and hide the column containing Messaging, Terminal UI, and Web dashboard. Place the shared Kanban board and Cron table in the Services box, and use the concrete task names, roles, unframed Unicode emojis, and prompts shown above. Place one wide GitHub project box for `user/project` outside Hermes. Align its top and bottom with the Hermes box, match the gap between Services and Profiles, and give each nested box its own illustration. Display the full diagram when the pane opens.
 
 The task titles illustrate the board. The Cron table uses the [repository’s default schedules](../../workflow/code/cron.yaml#L10-L47) and short summaries of the scheduled actions.
 
@@ -134,9 +132,9 @@ Follow three cards from planning and assignment, then follow one card through de
 
 ### On-screen text and layout
 
-**Opening title** [Hermes Kanban Workflow plugin](https://milyin.github.io/hermes-kanban-workflow)
+**Opening title** Hermes Kanban Workflow plugin
 
-Reuse pane 3’s diagram, including the `user/project` GitHub project box. Show the empty Kanban lanes when the pane opens. Keep the layout and title size fixed while the title changes and the cards appear, gain status and assignment marks, and move between lanes.
+Reuse pane 3’s diagram, including its repository link and the `user/project` GitHub project box. Show the empty Kanban lanes when the pane opens. Keep the layout and title size fixed while the title changes and the cards appear, gain status and assignment marks, and move between lanes.
 
 ### Animation sequence
 
@@ -174,7 +172,7 @@ Show where each role’s guidance comes from. The shared workflow defines the sy
 
 **Title** Project-specific configuration
 
-Place the four profile cards side by side inside the Hermes box. Reuse the card styling, role names, and role icons from pane 3. Within each profile card, show these fields in this order:
+Place the four profile cards side by side inside the Hermes box. Keep the repository link in the top-right corner. Reuse the card styling, role names, and role icons from pane 3. Within each profile card, show these fields in this order:
 
 | Upper part | Lower part |
 | --- | --- |

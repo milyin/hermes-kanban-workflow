@@ -6,6 +6,9 @@
     <rect x="1" y="5" width="937" height="515" rx="14" fill="#fffefa" stroke="#70938b" stroke-width="1.5"/>
     <image x="16" y="15" width="34" height="34" href="../../assets/hermes-brand.png" xlink:href="../../assets/hermes-brand.png"/>
     <text x="59" y="41" font-size="25" font-weight="690" fill="#172936">Hermes</text>
+    <a id="repository-site" href="https://github.com/milyin/hermes-kanban-workflow/" xlink:href="https://github.com/milyin/hermes-kanban-workflow/" target="_blank" rel="noopener noreferrer" aria-label="Hermes Kanban Workflow on GitHub">
+      <text x="921" y="36" font-size="17" font-weight="570" fill="#215e50" text-anchor="end" text-decoration="underline">https://github.com/milyin/hermes-kanban-workflow/</text>
+    </a>
     <g id="split-architect" inkscape:label="Architect profile">
       <rect x="20" y="79" width="212" height="378" rx="10" fill="#ffffff" stroke="#adc2bb"/>
       <text x="51" y="118" font-size="22" font-weight="400" fill="#215e50" id="split-architect-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">👷</text>

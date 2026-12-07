@@ -34,17 +34,13 @@ format:
         document.addEventListener('DOMContentLoaded', () => {
           const slide = document.getElementById('workflow-animation');
           const title = slide.querySelector('h2');
-          const openingTitle = title.querySelector('a');
+          const openingTitle = title.textContent;
           title.setAttribute('aria-live', 'polite');
 
           function updateTitle() {
             const activeStep = slide.querySelector('.workflow-step.current-fragment');
-            const nextTitle = activeStep?.dataset.title;
-            if (nextTitle) {
-              if (title.textContent !== nextTitle) title.textContent = nextTitle;
-            } else if (!title.contains(openingTitle)) {
-              title.replaceChildren(openingTitle);
-            }
+            const nextTitle = activeStep?.dataset.title || openingTitle;
+            if (title.textContent !== nextTitle) title.textContent = nextTitle;
           }
 
           for (const event of ['ready', 'slidechanged', 'fragmentshown', 'fragmenthidden']) {
@@ -94,7 +90,7 @@ filters:
 ::: {.narrative-notes pane="2"}
 :::
 
-## [Hermes Kanban Workflow plugin](https://milyin.github.io/hermes-kanban-workflow){target="_blank" rel="noopener noreferrer"}
+## Hermes Kanban Workflow plugin
 
 <div class="deck-brand"><img src="../assets/zetta-scale-logo.svg" alt="ZettaScale"></div>
 
@@ -104,7 +100,7 @@ filters:
 ::: {.narrative-notes pane="3"}
 :::
 
-## [Hermes Kanban Workflow plugin](https://milyin.github.io/hermes-kanban-workflow){target="_blank" rel="noopener noreferrer"} {#workflow-animation}
+## Hermes Kanban Workflow plugin {#workflow-animation}
 
 <div class="deck-brand"><img src="../assets/zetta-scale-logo.svg" alt="ZettaScale"></div>
 

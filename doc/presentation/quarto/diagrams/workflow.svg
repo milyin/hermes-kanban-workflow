@@ -15,6 +15,9 @@
     <a id="presentation-site" class="overview-only" display="none" href="https://milyin.github.io/hermes-kanban-workflow" xlink:href="https://milyin.github.io/hermes-kanban-workflow" target="_blank" rel="noopener noreferrer" aria-label="Hermes Kanban Workflow presentation">
       <text x="1212" y="36" font-size="17" font-weight="570" fill="#215e50" text-anchor="end" text-decoration="underline">milyin.github.io/hermes-kanban-workflow ↗</text>
     </a>
+    <a id="repository-site" class="project-only" href="https://github.com/milyin/hermes-kanban-workflow/" xlink:href="https://github.com/milyin/hermes-kanban-workflow/" target="_blank" rel="noopener noreferrer" aria-label="Hermes Kanban Workflow on GitHub">
+      <text x="908" y="36" font-size="17" font-weight="570" fill="#215e50" text-anchor="end" text-decoration="underline">https://github.com/milyin/hermes-kanban-workflow/</text>
+    </a>
     <rect x="16" y="60" width="565" height="466" rx="10" fill="#edf4f0" stroke="#a9beb9" class="workflow-services-frame"/>
     <text x="31" y="87" font-size="21" font-weight="690" fill="#172936">Services</text>
     <g id="overview-services" display="none" class="overview-only" inkscape:label="Interfaces · slide 2 only" inkscape:groupmode="layer">
@@ -336,15 +339,15 @@
           <path d="M899 176 H936 V475 H992" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#output-end)"/>
           <path d="M899 176 H936 V475 H992" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
         </g>
-        <rect x="694" y="13" width="175" height="37" rx="6" fill="#f3f8f2" stroke="#a8c0b1"/>
-        <text x="782" y="37" font-size="16" font-weight="600" fill="#215e50" text-anchor="middle">Project memory</text>
+        <rect x="729" y="45" width="168" height="29" rx="6" fill="#f3f8f2" stroke="#a8c0b1" id="project-memory"/>
+        <text x="813" y="65" font-size="16" font-weight="600" fill="#215e50" text-anchor="middle">Project memory</text>
         <g id="daily-memory-exchange" inkscape:label="Read and write project memory">
-          <path d="M774 50 V100" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
-          <path d="M774 50 V100" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#input-end)"/>
-          <path d="M774 50 V100" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
-          <path d="M788 102 V52" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
-          <path d="M788 102 V52" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#output-end)"/>
-          <path d="M788 102 V52" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+          <path d="M806 74 V100" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+          <path d="M806 74 V100" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#input-end)"/>
+          <path d="M806 74 V100" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
+          <path d="M820 102 V76" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+          <path d="M820 102 V76" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#output-end)"/>
+          <path d="M820 102 V76" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream"/>
         </g>
       </g>
     </g>
