@@ -100,7 +100,8 @@ local function diagram(slide)
     local ending = assert(source:find("</svg>%s*$"), "Missing closing SVG tag in " .. path)
     source = source:sub(1, ending - 1) .. table.concat(fragments, "\n") .. source:sub(ending)
     local json = pandoc.json.encode(slide.animation):gsub("<", "\\u003c")
-    timeline = '<script type="application/json" class="workflow-timeline">' .. json .. '</script>'
+    timeline = '<p class="workflow-message" aria-live="polite"></p>' ..
+      '<script type="application/json" class="workflow-timeline">' .. json .. '</script>'
   end
   return pandoc.RawBlock("html", '<div class="' .. classes .. '" data-namespace="' .. namespace .. '">\n' .. source .. timeline .. '\n</div>')
 end

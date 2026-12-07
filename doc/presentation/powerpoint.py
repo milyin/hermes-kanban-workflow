@@ -70,30 +70,30 @@ def add_slide(deck, spec, step=None):
     slide.name = f"{spec['id']}-{step_id}" if step_id else spec['id']
     layout = spec.get('layout', '')
     animation = spec.get('animation')
-    titles = [spec['title']]
-    if step is not None:
-        titles = [step['title']]
-    elif animation:
-        titles.extend(entry['title'] for entry in animation['steps'])
-    title_shapes = {}
-    for title in dict.fromkeys(titles):
-        if layout == 'closing':
-            shape = text_box(slide.shapes, 30, 103, 250, 230, 48, title, bold=True, wrap=True, tracking=-145)
-        else:
-            shape = text_box(slide.shapes, 22, 23, 1080, 62, 48, title, bold=True, tracking=-155)
-        shape.name = 'Title' if step is not None or title == spec['title'] else title
-        title_shapes[title] = shape
+    title = spec['title']
+    if layout == 'closing':
+        shape = text_box(slide.shapes, 30, 103, 250, 230, 48, title, bold=True, wrap=True, tracking=-145)
+    else:
+        shape = text_box(slide.shapes, 22, 23, 1080, 62, 48, title, bold=True, tracking=-155)
+    shape.name = 'Title'
     if spec.get('columns'):
         opening(slide.shapes, spec['columns'])
     else:
         drawing = Drawing(spec['diagram'], 'animation' if animation else layout, spec.get('view_width'))
         drawing.draw(slide.shapes, animation, step=step)
+        message_shapes = {}
+        if animation:
+            entries = [step] if step is not None else animation['steps']
+            for message in dict.fromkeys(entry['message'] for entry in entries if entry['message']):
+                shape = text_box(slide.shapes, 22, 650, 1236, 40, 28, message, bold=True)
+                shape.name = 'Workflow message' if step is not None else message
+                message_shapes[message] = shape
         if step is not None:
             duration = max((effect['duration_ms'] for effect in step['effects'] if effect['kind'] == 'move'), default=0)
             if duration:
                 add_workflow_transition(slide, duration)
         elif animation:
-            add_animation(slide, drawing, animation, title_shapes, spec['title'])
+            add_animation(slide, drawing, animation, message_shapes)
     notes = spec['notes'].replace('**', '')
     if spec.get('diagram'):
         notes += '\n\nEmoji artwork: Twemoji by Twitter, Inc. and contributors (CC BY 4.0). https://github.com/jdecked/twemoji'
@@ -109,7 +109,7 @@ def export_powerpoint(model, output, *, web=False):
     for spec in model['slides']:
         animation = spec.get('animation')
         if web and animation:
-            initial = dict(id=None, title=spec['title'], overlays=[], streams=[],
+            initial = dict(id=None, message='', overlays=[], streams=[],
                            visible=dict.fromkeys(animation['initial_hidden'], False), positions={}, effects=[])
             add_slide(deck, spec, initial)
             for step in animation['steps']:

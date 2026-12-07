@@ -4,15 +4,13 @@ document.addEventListener('DOMContentLoaded', () => {
   if (!drawing) return;
   const slide = drawing.closest('section');
 
-  const title = slide.querySelector('h2');
-  const openingTitle = title.textContent;
+  const message = drawing.querySelector('.workflow-message');
   const timeline = JSON.parse(slide.querySelector('.workflow-timeline').textContent);
   const steps = timeline.steps;
   drawing.style.setProperty('--stream-duration', timeline.stream_period_ms + 'ms');
   const targets = [...slide.querySelectorAll('[data-animation-target]')];
   const streams = new Map(steps.flatMap(step => step.streams).map(id => [id, document.getElementById(drawing.dataset.namespace + "-" + id)]));
   let previousIndex = -1;
-  title.setAttribute('aria-live', 'polite');
 
   function update() {
     const active = slide.querySelector('.workflow-step.current-fragment');
@@ -43,7 +41,7 @@ document.addEventListener('DOMContentLoaded', () => {
     for (const [id, group] of streams) {
       group.classList.toggle('stream-active', step?.streams.includes(id) ?? false);
     }
-    title.textContent = step?.title ?? openingTitle;
+    message.textContent = step?.message ?? '';
     previousIndex = index;
   }
 
