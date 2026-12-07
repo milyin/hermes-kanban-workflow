@@ -1,5 +1,8 @@
 """Regression checks for the shared timeline and its editable PowerPoint effects."""
 
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +19,35 @@ NS = {'p': 'http://schemas.openxmlformats.org/presentationml/2006/main',
 
 
 class PresentationTest(unittest.TestCase):
+    def test_build_reports_missing_quarto_without_a_traceback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'output'
+            result = subprocess.run(
+                [sys.executable, str(ROOT / 'build.py'), '--output-dir', str(output)],
+                env=dict(os.environ, PATH=directory), cwd=ROOT, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("Quarto executable 'quarto' was not found", result.stderr)
+            self.assertIn('--format pptx', result.stderr)
+            self.assertNotIn('Traceback', result.stderr)
+            self.assertFalse(output.exists())
+
+    def test_build_resolves_relative_quarto_path_from_caller(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            quarto = work / 'quarto'
+            quarto.write_text('#!/bin/sh\n'
+                              'test "$3" = --output && test "$5" = --output-dir || exit 1\n'
+                              'printf rendered > "$6/$4"\n')
+            quarto.chmod(0o755)
+            result = subprocess.run(
+                [sys.executable, str(ROOT / 'build.py'), '--format', 'html', '--quarto', './quarto',
+                 '--output-dir', 'output'],
+                env=dict(os.environ, PATH=directory), cwd=work, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((work / 'output/hermes-kanban.html').read_text(), 'rendered')
+
     def test_storyboard(self):
         timeline = load_presentation()['slides'][3]['animation']
         steps = {step['id']: step for step in timeline['steps']}

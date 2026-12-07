@@ -20,18 +20,26 @@ def main():
     parser.add_argument('--quarto', default='quarto', help='Quarto executable used for HTML')
     args = parser.parse_args()
 
+    quarto = None
+    if args.format in ('all', 'html'):
+        quarto = shutil.which(os.path.expanduser(args.quarto))
+        if quarto is None:
+            parser.error(f'Quarto executable {args.quarto!r} was not found. Install Quarto on PATH, '
+                         'pass its path with --quarto, or use --format pptx for a PowerPoint-only build.')
+        quarto = os.path.abspath(quarto)
+
     model = load_presentation(args.no_background)
     output_dir = args.output_dir.resolve() if args.output_dir else ROOT / 'quarto'
     output_dir.mkdir(parents=True, exist_ok=True)
     name = 'hermes-kanban-no-background' if args.no_background else 'hermes-kanban'
-    if args.format in ('all', 'html'):
+    if quarto is not None:
         with tempfile.TemporaryDirectory() as work_dir:
             work = Path(work_dir)
             model_path = work / 'presentation.json'
             model_path.write_text(json.dumps(model), encoding='utf-8')
             environment = dict(os.environ, PRESENTATION_MODEL=str(model_path))
             render_name = 'presentation-' + work.name + '.html'
-            command = [args.quarto, 'render', 'presentation.qmd', '--output', render_name,
+            command = [quarto, 'render', 'presentation.qmd', '--output', render_name,
                        '--output-dir', str(work), '--quiet']
             try:
                 subprocess.run(command, cwd=ROOT / 'quarto', env=environment, check=True)

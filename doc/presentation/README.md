@@ -5,7 +5,7 @@ Run the commands below from `doc/presentation`, the directory containing this RE
 ## Prerequisites
 
 - Python 3.11 or newer. On Debian or Ubuntu, install `python3-venv` if `python3 -m venv` is unavailable.
-- Quarto for HTML. Put `quarto` on your `PATH` or pass its executable path with `--quarto`.
+- Quarto for HTML. On macOS with Homebrew, run `brew install --cask quarto`. Check that `quarto --version` works before building HTML. If Quarto is outside your `PATH`, pass its executable path with `--quarto`. PowerPoint-only builds work without Quarto.
 - Cairo for PowerPoint. Run `brew install cairo` on macOS or `sudo apt install libcairo2` on Debian or Ubuntu.
 
 Create a local Python environment and install the build dependencies. If you already created `build/presentation-venv` in this directory, start with the install command.
@@ -47,7 +47,7 @@ This writes `hermes-kanban-no-background.html` and `hermes-kanban-no-background.
 | `--format pptx` | Build the PowerPoint deck. |
 | `--no-background` | Omit the template background and add `-no-background` to the output filename. |
 | `--output-dir PATH` | Write the files to `PATH` instead of `quarto/`. Relative paths start from `doc/presentation` when you run the command here. |
-| `--quarto PATH` | Use a particular Quarto executable for HTML. The default is `quarto` on `PATH`. |
+| `--quarto PATH` | Use a particular Quarto executable for HTML. Pass an absolute path or a path relative to `doc/presentation`. The default is `quarto` on `PATH`. |
 | `-h`, `--help` | Show the command-line options. |
 
 This example selects the Quarto executable explicitly and writes the HTML deck to a separate directory.
