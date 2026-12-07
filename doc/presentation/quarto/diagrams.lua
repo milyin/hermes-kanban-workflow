@@ -100,7 +100,8 @@ local function diagram(slide)
     local ending = assert(source:find("</svg>%s*$"), "Missing closing SVG tag in " .. path)
     source = source:sub(1, ending - 1) .. table.concat(fragments, "\n") .. source:sub(ending)
     local json = pandoc.json.encode(slide.animation):gsub("<", "\\u003c")
-    timeline = '<script type="application/json" class="workflow-timeline">' .. json .. '</script>'
+    timeline = '<p class="workflow-message" aria-live="polite"></p>' ..
+      '<script type="application/json" class="workflow-timeline">' .. json .. '</script>'
   end
   return pandoc.RawBlock("html", '<div class="' .. classes .. '" data-namespace="' .. namespace .. '">\n' .. source .. timeline .. '\n</div>')
 end
@@ -134,9 +135,12 @@ local function presentation()
   local model = pandoc.json.decode(json)
   local template = model.template
   local logo = template.logo
-  local logo_src = embed_image("../", logo.image)
-  local brand = string.format('<div class="deck-brand" style="top:%dpx;right:%dpx;width:%dpx"><img src="%s" alt="%s"></div>',
-                              logo.top, logo.right, logo.width, logo_src, escape(logo.alt))
+  local brand
+  if logo then
+    local logo_src = embed_image("../", logo.image)
+    brand = string.format('<div class="deck-brand" style="top:%dpx;right:%dpx;width:%dpx"><img src="%s" alt="%s"></div>',
+                          logo.top, logo.right, logo.width, logo_src, escape(logo.alt))
+  end
   local blocks = {}
   for index, slide in ipairs(model.slides) do
     local classes = slide.layout and {slide.layout} or {}
@@ -146,7 +150,9 @@ local function presentation()
       local color = type(template.background) == "string" and template.background or "transparent"
       blocks[#blocks + 1] = pandoc.RawBlock("html", '<style>:root{--r-background-color:' .. color .. '}</style>')
     end
-    blocks[#blocks + 1] = pandoc.RawBlock("html", brand)
+    if brand then
+      blocks[#blocks + 1] = pandoc.RawBlock("html", brand)
+    end
     blocks[#blocks + 1] = slide.columns and opening(slide) or diagram(slide)
     blocks[#blocks + 1] = pandoc.Div(pandoc.read(slide.notes, "markdown").blocks, pandoc.Attr("", {"notes"}))
   end

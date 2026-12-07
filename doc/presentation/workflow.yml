@@ -67,41 +67,41 @@ actions:
 
 steps:
   - id: plan-trigger
-    title: Architect plan daily work
+    message: Architect plan daily work
     actions: [plan-activation]
   - id: plan-flow
     actions: [plan-data]
   - id: backlog-trigger
-    title: Architect plan nearest steps
+    message: Architect plan nearest steps
     actions: [backlog-activation]
   - id: backlog-flow
     actions: [backlog-data, create-cards]
   - id: block
-    title: 'Problem: kanban blocked the unassigned cards :-('
+    message: 'Problem: kanban blocked the unassigned cards :-('
     actions: [activate-board, block-cards]
   - id: coordinate-trigger
-    title: Coordinator resolves the block
+    message: Coordinator resolves the block
     actions: [coordinator-activation]
   - id: coordinate-flow
     actions: [coordinator-data, assign-developer]
   - id: claim
-    title: Kanban executes the card by Developer
+    message: Kanban executes the card by Developer
     actions: [activate-board, move-to-development]
   - id: develop-trigger
-    title: Developer implements the task
+    message: Developer implements the task
     actions: [developer-activation]
   - id: develop-flow
     actions: [developer-data]
   - id: handoff
-    title: Kanban moves the card to Review
+    message: Kanban moves the card to Review
     actions: [activate-board, move-to-review, assign-reviewer]
   - id: review-trigger
-    title: Reviewer checks the implementation
+    message: Reviewer checks the implementation
     actions: [reviewer-activation]
   - id: review-flow
     actions: [reviewer-data]
   - id: complete
-    title: Kanban moves the card to Done
+    message: Kanban moves the card to Done
     actions: [activate-board, move-to-done]
   - id: deactivate
     actions: [deactivate-board]

@@ -26,7 +26,7 @@ def milliseconds(value, owner):
     return value
 
 
-def compile_animation(path, drawing, opening_title):
+def compile_animation(path, drawing):
     source = load_yaml(path)
     objects = {}
     for node in drawing.iter():
@@ -74,7 +74,7 @@ def compile_animation(path, drawing, opening_title):
             ids([move['from'], move['to']], name + '.move lanes')
             milliseconds(move['duration_ms'], name + '.move.duration_ms')
 
-    title = opening_title
+    message = ''
     visible = dict.fromkeys(hidden, False)
     positions = {}
     lanes = {}
@@ -82,11 +82,12 @@ def compile_animation(path, drawing, opening_title):
     step_ids = set()
     for step in source['steps']:
         identifier = step['id']
-        check(set(step) <= {'id', 'title', 'actions'}, f'Unknown field in step {identifier}')
+        check(set(step) <= {'id', 'message', 'title', 'actions'}, f'Unknown field in step {identifier}')
         check(isinstance(identifier, str) and re.fullmatch(r'[a-z0-9-]+', identifier) and identifier not in step_ids,
               f'Invalid or repeated step ID: {identifier}')
         step_ids.add(identifier)
-        title = step.get('title', title)
+        message = step.get('message', step.get('title', message))
+        check(isinstance(message, str), f'{identifier}.message must be a string')
         names = ids(step['actions'], identifier + '.actions', actions)
         overlays = [actions[name] for name in names if 'overlay' in actions[name]]
         check(len(overlays) == 1, f'Step {identifier} needs exactly one overlay action')
@@ -112,14 +113,14 @@ def compile_animation(path, drawing, opening_title):
                 lanes[target] = move['to']
                 positions[target] = end
                 effects.append(dict(kind='move', target=target, start=start, end=end, duration_ms=move['duration_ms']))
-        steps.append(dict(id=identifier, title=title, overlays=overlays[0]['overlay'],
+        steps.append(dict(id=identifier, message=message, overlays=overlays[0]['overlay'],
                           streams=overlays[0].get('stream', []), visible=visible.copy(),
                           positions=positions.copy(), effects=effects))
     return dict(initial_hidden=hidden, stream_period_ms=period, steps=steps)
 
 
-def load_presentation(no_background=False):
-    template = load_yaml(ROOT / 'template.yml')
+def load_presentation(no_background=False, *, no_template=False):
+    template = {'background': None} if no_template else load_yaml(ROOT / 'template.yml')
     if no_background:
         template['background'] = None
     elif template['background'] is not None:
@@ -144,7 +145,7 @@ def load_presentation(no_background=False):
         if 'diagram' in slide:
             drawing = ET.parse(ROOT / slide['diagram']).getroot()
             if 'animation' in slide:
-                slide['animation'] = compile_animation(ROOT / slide['animation'], drawing, slide['title'])
+                slide['animation'] = compile_animation(ROOT / slide['animation'], drawing)
     return dict(template=template, slides=slides)
 
 
