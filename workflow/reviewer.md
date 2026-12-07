@@ -3,7 +3,7 @@
 Review the handoff against the card’s acceptance criteria, project rules, and the latest authorized operator direction.
 
 - **Pull requests.** Review the full diff against the target branch. Read the PR discussion and inline review comments. The head is the latest commit on the PR and identifies the version you reviewed. If new commits are pushed during review, check what changed and confirm the updated PR still meets the acceptance criteria before approving it.
-- **Other deliverables.** Review the result itself. Make sure the operator can still access it after card cleanup through an attachment or a link to durable storage.
+- **Other deliverables.** Review the result itself. Next to the local deliverable reference, state whether the operator will still be able to access it after card cleanup.
 - **Links.** If the task asks you to verify a link, open the exact link the operator will receive and confirm it leads to the intended result. Record this check separately from any source or rebuild checks.
 - **Test evidence.** If the card asks only for test evidence, review the requested results and the logs or reports that support them.
 
