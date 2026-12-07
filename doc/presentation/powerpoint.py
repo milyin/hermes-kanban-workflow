@@ -13,7 +13,7 @@ from pptx_timing import add_animation
 
 
 def apply_template(master, template):
-    if template['background']:
+    if template.get('background'):
         fill = master.background.fill
         fill.solid()
         fill.fore_color.rgb = color(template['background'])
@@ -22,11 +22,12 @@ def apply_template(master, template):
         if background is not None:
             master._element.cSld.remove(background)
 
-    logo = template['logo']
-    shapes = SlideShapes(master._element.spTree, master)
-    shape = picture(shapes, image_file(ROOT / logo['image']), CANVAS_WIDTH - logo['right'] - logo['width'],
-                    logo['top'], logo['width'])
-    shape.name = logo['alt']
+    logo = template.get('logo')
+    if logo:
+        shapes = SlideShapes(master._element.spTree, master)
+        shape = picture(shapes, image_file(ROOT / logo['image']), CANVAS_WIDTH - logo['right'] - logo['width'],
+                        logo['top'], logo['width'])
+        shape.name = logo['alt']
 
 
 def opening(shapes, columns):

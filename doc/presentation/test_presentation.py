@@ -76,16 +76,17 @@ class PresentationTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'missing-shape'):
                 compile_animation(path, drawing, 'Opening title')
 
-    def test_both_powerpoint_background_modes_and_click_effects(self):
-        for no_background in (False, True):
-            with self.subTest(no_background=no_background), tempfile.TemporaryDirectory() as directory:
-                model = load_presentation(no_background)
+    def test_powerpoint_template_modes_and_click_effects(self):
+        for no_background, no_template in ((False, False), (True, False), (False, True)):
+            with self.subTest(no_background=no_background, no_template=no_template), tempfile.TemporaryDirectory() as directory:
+                model = load_presentation(no_background, no_template=no_template)
                 path = Path(directory) / 'presentation.pptx'
                 export_powerpoint(model, path)
                 with ZipFile(path) as deck:
                     master = ET.fromstring(deck.read('ppt/slideMasters/slideMaster1.xml'))
-                    self.assertIsNotNone(master.find('.//p:pic/p:nvPicPr/p:cNvPr[@name="ZettaScale"]', NS))
-                    self.assertEqual(master.find('p:cSld/p:bg', NS) is None, no_background)
+                    logo = master.find('.//p:pic/p:nvPicPr/p:cNvPr[@name="ZettaScale"]', NS)
+                    self.assertEqual(logo is None, no_template)
+                    self.assertEqual(master.find('p:cSld/p:bg', NS) is None, no_background or no_template)
                     slides = ET.fromstring(deck.read('ppt/presentation.xml')).findall('p:sldIdLst/p:sldId', NS)
                     self.assertEqual(len(slides), 6)
                     for pane in range(1, 7):

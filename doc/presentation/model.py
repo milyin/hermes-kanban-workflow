@@ -118,8 +118,8 @@ def compile_animation(path, drawing, opening_title):
     return dict(initial_hidden=hidden, stream_period_ms=period, steps=steps)
 
 
-def load_presentation(no_background=False):
-    template = load_yaml(ROOT / 'template.yml')
+def load_presentation(no_background=False, *, no_template=False):
+    template = {'background': None} if no_template else load_yaml(ROOT / 'template.yml')
     if no_background:
         template['background'] = None
     elif template['background'] is not None:

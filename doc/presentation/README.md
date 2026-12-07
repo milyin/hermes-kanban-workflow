@@ -38,6 +38,14 @@ build/presentation-venv/bin/python build.py --format all --no-background --outpu
 
 This writes `hermes-kanban-no-background.html` and `hermes-kanban-no-background.pptx` to `build/presentation/plain/`. Both keep the logo and animations. Use `--format html` or `--format pptx` with `--no-background` to build just one file.
 
+## Build PowerPoint without the template
+
+```bash
+build/presentation-venv/bin/python build.py --format pptx --no-template
+```
+
+Open `quarto/hermes-kanban-no-template.pptx`. This version uses PowerPoint's default canvas color and omits the logo. It keeps the editable slides, speaker notes, and animation steps.
+
 ## Build options
 
 | Option | Effect |
@@ -46,6 +54,7 @@ This writes `hermes-kanban-no-background.html` and `hermes-kanban-no-background.
 | `--format html` | Build the Quarto HTML deck. |
 | `--format pptx` | Build the PowerPoint deck. |
 | `--no-background` | Omit the template background and add `-no-background` to the output filename. |
+| `--no-template` | Omit the background and logo and add `-no-template` to the output filename. |
 | `--output-dir PATH` | Write the files to `PATH` instead of `quarto/`. Relative paths start from `doc/presentation` when you run the command here. |
 | `--quarto PATH` | Use a particular Quarto executable for HTML. Pass an absolute path or a path relative to `doc/presentation`. The default is `quarto` on `PATH`. |
 | `-h`, `--help` | Show the command-line options. |
