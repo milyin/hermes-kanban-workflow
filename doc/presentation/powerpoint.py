@@ -2,6 +2,9 @@
 
 from PIL import Image
 from pptx import Presentation
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+from pptx.oxml.ns import qn
+from pptx.oxml.xmlchemy import OxmlElement
 from pptx.shapes.shapetree import SlideShapes
 
 from model import ROOT
@@ -71,4 +74,14 @@ def export_powerpoint(model, output):
         if spec.get('diagram'):
             notes += '\n\nEmoji artwork: Twemoji by Twitter, Inc. and contributors (CC BY 4.0). https://github.com/jdecked/twemoji'
         slide.notes_slide.notes_text_frame.text = notes
+
+    # python-pptx creates the notes master relationship without listing it in
+    # presentation.xml. Keynote requires the list to import a deck with notes.
+    if deck._element.find(qn('p:notesMasterIdLst')) is None:
+        relationship_id = deck.part.relate_to(deck.part.notes_master_part, RT.NOTES_MASTER)
+        notes_masters = OxmlElement('p:notesMasterIdLst')
+        notes_master = OxmlElement('p:notesMasterId')
+        notes_master.set(qn('r:id'), relationship_id)
+        notes_masters.append(notes_master)
+        deck._element.insert_element_before(notes_masters, 'p:handoutMasterIdLst', 'p:sldIdLst', 'p:sldSz')
     deck.save(output)
