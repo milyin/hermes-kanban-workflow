@@ -1,6 +1,6 @@
 # Build the Hermes Kanban presentation
 
-Run the commands below from the repository root. The build produces a self-contained HTML deck and an editable PowerPoint deck. Slide 4 has the same 15 animation steps in both formats.
+Run the commands below from the repository root. If your terminal is already in `doc/presentation`, follow the [build guide for this directory](BUILD.md). The build produces a self-contained HTML deck and an editable PowerPoint deck. Slide 4 has the same 15 animation steps in both formats.
 
 ## Prerequisites
 
