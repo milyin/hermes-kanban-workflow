@@ -71,7 +71,7 @@ Draw one large Hermes box with the [Hermes logo](assets/hermes-brand.png) beside
 
 > Hermes gives people several ways to interact with the agent, through messaging, the terminal, or the web dashboard. Cron schedules work, and the Kanban board tracks it. Each profile can have its own role prompt. Next, we’ll give those profiles distinct roles in the project workflow.
 
-## Pane 3 · The project gives profiles distinct roles
+## Pane 3 · Hermes Kanban Workflow plugin
 
 **Timing** 1:15–1:55
 
@@ -82,7 +82,7 @@ Turn the generic Hermes view into a concrete project setup. The board holds task
 ### On-screen text and layout
 
 ```text
-The project gives profiles distinct roles
+Hermes Kanban Workflow plugin
 
 Hermes [Hermes logo]
 ├── Services (left)
@@ -105,16 +105,16 @@ Hermes [Hermes logo]
     ├── 🧑‍⚖️ Reviewer
     │   "Check the work against the task requirements."
     └── 🧑‍💼 Coordinator
-        "Route cards and resolve blockers."
+        "Control cards route and resolve blockers"
 
-kanban-presentation [GitHub icon] (one box to the right of Hermes)
-├── Sources
-├── Issues
-├── PRs
-└── Wiki
+ZettaScaleLabs/zetta-zenoh [GitHub icon] (one box to the right of Hermes)
+├── Sources [folder and file tree]
+├── Issues [issue list]
+├── PRs [branch and merge diagram]
+└── Wiki [open pages]
 ```
 
-Reuse pane 2’s diagram. For this view, hide the website link and the column containing Messaging, Terminal UI, and Web dashboard. Place the shared Kanban board and Cron table in the Services box, and use the concrete task names, roles, unframed Unicode emojis, and prompts shown above. Place one GitHub project box for `kanban-presentation` outside Hermes with exactly the four nested boxes shown. Display the full diagram when the pane opens.
+Reuse pane 2’s diagram. For this view, hide the website link and the column containing Messaging, Terminal UI, and Web dashboard. Place the shared Kanban board and Cron table in the Services box, and use the concrete task names, roles, unframed Unicode emojis, and prompts shown above. Place one wide GitHub project box for `ZettaScaleLabs/zetta-zenoh` outside Hermes. Align its top and bottom with the Hermes box, match the gap between Services and Profiles, and give each nested box its own illustration. Display the full diagram when the pane opens.
 
 The task titles illustrate the board. The Cron table uses the [repository’s default schedules](../../workflow/code/cron.yaml#L10-L47) and short summaries of the scheduled actions.
 
@@ -122,38 +122,43 @@ The task titles illustrate the board. The Cron table uses the [repository’s de
 
 > Here’s what that looks like for one project. The board holds the work, and Cron starts the Architect and Coordinator on their schedules. The Architect plans the work. The Developer implements and tests an assigned task, and the Reviewer checks the result independently. The Coordinator keeps the board moving and deals with blockers. On the right are the project’s sources, issues, pull requests, and Wiki. Now let’s follow how those pieces interact.
 
-## Pane 4 · How the board, cron and profiles connect
+## Pane 4 · Hermes Kanban Workflow plugin
 
 **Timing** 1:55–3:20
 
 ### Narrative logic
 
-Follow the work from scheduled planning into implementation and independent review, then show how the Coordinator keeps the board moving. For each profile run, first show what starts it, then show the data it reads and writes.
+Follow three cards from planning and assignment, then follow one card through development, review, and completion. Show both what the profiles do and when Kanban itself updates the board.
 
 ### On-screen text and layout
 
-**Title** How the board, cron and profiles connect
+**Opening title** Hermes Kanban Workflow plugin
 
-Reuse pane 3’s complete diagram as the fixed background, including the `kanban-presentation` GitHub project box. Draw the animations over that diagram. Show the diagram by itself when the pane opens.
+Reuse pane 3’s diagram, including the `ZettaScaleLabs/zetta-zenoh` GitHub project box. Show the empty Kanban lanes when the pane opens. Keep the layout and title size fixed while the title changes and the cards appear, gain status and assignment marks, and move between lanes.
 
 ### Animation sequence
 
-Each of the five animations takes two clicks.
+Each profile run takes two clicks and keeps the same title for both. An independent Kanban action takes one click. The board is highlighted during those actions and returns to its normal appearance on the final click.
 
 1. **Activation.** Clear the entire previous overlay. Highlight the triggering Cron row or Kanban card and draw a static arrow from it to the profile.
 2. **Data flow.** Keep the highlight and hide the static trigger arrow. Draw all the animation’s data-flow arrows at once. Show data streaming in the direction it travels.
 
-| Animation | Activation | Data flow |
+| On-screen title | Activation | Data flow or board change |
 | --- | --- | --- |
-| Plan project | Cron’s **plan project** row starts Architect. | Kanban cards, Sources, and PRs flow to Architect. Architect reads and updates project memory, shown beside the profile. An example report flows from Architect to Wiki. |
-| Create cards | Cron’s **create cards** row starts Architect. | Existing cards, Issues, and PRs flow to Architect. New issues and backlog updates flow back to Issues and Kanban. |
-| Develop a task | The **Fix login retry** card in **In Progress** starts Developer. | Task details flow from the card to Developer. Sources and relevant Issues or PRs flow from the GitHub project to Developer. Code changes and a PR flow back to the GitHub project. The result and test evidence flow back to the card. |
-| Review a task | The **Review API change** card in **Review** starts Reviewer. | Task details and evidence flow from the card to Reviewer. The PR and relevant Sources flow from the GitHub project to Reviewer. Findings and the review outcome flow back to the card. |
-| Check cards | Cron’s **check cards** row starts Coordinator. | Card status and blockers flow from Kanban to Coordinator. Routing decisions and blocker updates flow back to the affected cards. |
+| Architect plan daily work | Cron’s **plan project** row starts Architect. | The board starts empty. Project Sources, Issues, and PRs flow to Architect. Architect reads and updates project memory. A report flows from Architect to Wiki. |
+| Architect plan nearest steps | Cron’s **create cards** row starts Architect. | Issues and PRs flow to Architect. Backlog updates flow to Kanban. **Add CSV export**, **Update docs**, and **Fix login retry** appear one by one in **To Do**, each unassigned. |
+| Problem: kanban blocked the unassigned cards :-( | Kanban activates. | A 🚫 appears in the top-right corner of each card, one card at a time. |
+| Coordinator resolves the block | Cron’s **check cards** row starts Coordinator. | Card status and blockers flow from Kanban to Coordinator. On each card in turn, the 🚫 fades out as `@developer` appears. |
+| Kanban executes the card by Developer | Kanban activates. | **Add CSV export** moves from **To Do** to **In Progress**. |
+| Developer implements the task | **Add CSV export** starts Developer. | Task details flow to Developer. Project Sources and Issues or PRs flow from GitHub to Developer. Code changes and a PR flow back to GitHub. Results and evidence flow back to the card. The card stays in **In Progress**. |
+| Kanban moves the card to Review | Kanban activates. | **Add CSV export** moves from **In Progress** to **Review** and its assignee changes from `@developer` to `@reviewer`. |
+| Reviewer checks the implementation | **Add CSV export** starts Reviewer. | Task details and evidence flow from the card to Reviewer. The PR and relevant Sources flow from GitHub to Reviewer. Findings and the review outcome flow back to the card. The card stays in **Review**. |
+| Kanban moves the card to Done | Kanban activates. | **Add CSV export** moves from **Review** to **Done**. |
+| Kanban moves the card to Done | Kanban deactivates. | The board highlight clears and the previous title stays visible. **Add CSV export** stays in **Done**, assigned to `@reviewer`. |
 
 ### Speaker notes
 
-> Cron starts the Architect for project planning. The Architect checks the board and the project, uses what it already knows, and saves the updated plan. A Wiki report is one possible output. The next scheduled pass turns the plan into issues and actionable cards. A card starts the Developer, who uses the project sources and returns changes, a PR, and test evidence. A card in Review starts the Reviewer, who reads the PR and records the outcome on the card. On its own schedule, the Coordinator checks for blockers and updates the board so work can move forward.
+> Start with an empty board. Cron starts the Architect to plan the project, then starts a second pass that creates three unassigned cards. Kanban marks them blocked. On its own scheduled pass, the Coordinator assigns them to the Developer profile and clears the blocks. Kanban takes the first card into In Progress. The Developer works from the card and the project sources, then returns a PR and test evidence. Kanban moves that same card into Review and assigns it to the Reviewer. The Reviewer checks the work and records the outcome. Kanban then moves the card to Done. The board settles with the finished card visible.
 
 ## Pane 5 · Shared roles, project-specific guidance
 

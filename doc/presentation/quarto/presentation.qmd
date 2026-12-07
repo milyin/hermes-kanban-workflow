@@ -1,6 +1,17 @@
 ---
 pagetitle: Hermes Kanban
 output-file: hermes-kanban.html
+workflow-titles:
+  plan: Architect plan daily work
+  backlog: Architect plan nearest steps
+  block: "Problem: kanban blocked the unassigned cards :-("
+  coordinate: Coordinator resolves the block
+  claim: Kanban executes the card by Developer
+  develop: Developer implements the task
+  handoff: Kanban moves the card to Review
+  review: Reviewer checks the implementation
+  complete: &completion-title Kanban moves the card to Done
+  deactivate: *completion-title
 format:
   revealjs:
     theme: simple
@@ -17,6 +28,27 @@ format:
     slide-number: c/t
     html-math-method: plain
     embed-resources: true
+    include-after-body:
+      text: |
+        <script>
+        document.addEventListener('DOMContentLoaded', () => {
+          const slide = document.getElementById('workflow-animation');
+          const title = slide.querySelector('h2');
+          const openingTitle = title.textContent;
+          title.setAttribute('aria-live', 'polite');
+
+          function updateTitle() {
+            const activeStep = slide.querySelector('.workflow-step.current-fragment');
+            const nextTitle = activeStep?.dataset.title || openingTitle;
+            if (title.textContent !== nextTitle) title.textContent = nextTitle;
+          }
+
+          for (const event of ['ready', 'slidechanged', 'fragmentshown', 'fragmenthidden']) {
+            Reveal.on(event, updateTitle);
+          }
+          updateTitle();
+        });
+        </script>
 filters:
   - diagrams.lua
 ---
@@ -52,13 +84,13 @@ filters:
 
 <div class="deck-brand"><img src="../assets/zetta-scale-logo.svg" alt="ZettaScale"></div>
 
-::: {.editable-diagram .workflow-overview file="diagrams/workflow.svg" namespace="overview"}
+::: {.editable-diagram .workflow-overview file="diagrams/workflow.svg" namespace="overview" view-width="1236"}
 :::
 
 ::: {.narrative-notes pane="2"}
 :::
 
-## The project gives profiles distinct roles
+## Hermes Kanban Workflow plugin
 
 <div class="deck-brand"><img src="../assets/zetta-scale-logo.svg" alt="ZettaScale"></div>
 
@@ -68,11 +100,11 @@ filters:
 ::: {.narrative-notes pane="3"}
 :::
 
-## How the board, cron and profiles connect
+## Hermes Kanban Workflow plugin {#workflow-animation}
 
 <div class="deck-brand"><img src="../assets/zetta-scale-logo.svg" alt="ZettaScale"></div>
 
-::: {.editable-diagram file="diagrams/workflow.svg" namespace="workflow" sequence="plan, backlog, develop, review, coordinate"}
+::: {.editable-diagram file="diagrams/workflow.svg" namespace="workflow" sequence="plan, backlog, block, coordinate, claim, develop, handoff, review, complete, deactivate"}
 :::
 
 ::: {.narrative-notes pane="4"}

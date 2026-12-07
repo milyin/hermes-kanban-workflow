@@ -666,7 +666,7 @@ margin: 0 0.8em 0.2em -1em;  vertical-align: middle;
 .reveal .slides { text-align: left; }
 .reveal .slides > section { box-sizing: border-box; padding: 18px 22px 0; }
 .reveal .slides h2 {
-font-size: 51px;
+font-size: 48px;
 font-weight: 720;
 letter-spacing: -.042em;
 line-height: 1.08;
@@ -721,10 +721,43 @@ mix-blend-mode: multiply;
 
 .reveal .slides section .workflow-step { visibility: hidden; opacity: 0; transition: none; }
 .reveal .slides section .workflow-step.current-fragment { visibility: visible; opacity: 1; }
+
+.workflow-animated .static-kanban-card { display: none; }
+.workflow-animated .animated-kanban-cards { display: inline !important; }
+.animated-kanban-card { --kanban-stagger: 0s; opacity: 0; visibility: hidden; transition: transform .6s ease, opacity .22s ease; }
+.animated-kanban-card:nth-child(2) { --kanban-stagger: .34s; }
+.animated-kanban-card:nth-child(3) { --kanban-stagger: .68s; }
+.kanban-blocked, .kanban-assignee { opacity: 0; transition: opacity .22s ease; }
+.workflow-animated svg:has(.workflow-step.current-fragment[data-board]:not([data-board="empty"])) .animated-kanban-card {
+opacity: 1;
+visibility: visible;
+}
+.workflow-animated svg:has(.current-fragment[data-step="backlog-flow"]) .animated-kanban-card {
+transition-delay: 0s, var(--kanban-stagger);
+}
+.workflow-animated svg:has(.workflow-step.current-fragment[data-board="blocked"]) .kanban-blocked,
+.workflow-animated svg:has(.workflow-step.current-fragment[data-board]:not([data-board="empty"], [data-board="created"], [data-board="blocked"])) .kanban-assignee {
+opacity: 1;
+}
+.workflow-animated svg:has(.current-fragment[data-step="block"]) .kanban-blocked,
+.workflow-animated svg:has(.current-fragment[data-step="coordinate-flow"]) :is(.kanban-blocked, .kanban-assignee) {
+transition-delay: var(--kanban-stagger);
+}
+.workflow-animated svg:has(.workflow-step.current-fragment[data-board="in-progress"]) .moving-kanban-card { transform: translateX(131px); }
+.workflow-animated svg:has(.workflow-step.current-fragment[data-board="review"]) .moving-kanban-card { transform: translateX(262px); }
+.workflow-animated svg:has(.workflow-step.current-fragment[data-board="done"]) .moving-kanban-card { transform: translateX(393px); }
+.kanban-reviewer-assignee { visibility: hidden; }
+.workflow-animated svg:has(.workflow-step.current-fragment:is([data-board="review"], [data-board="done"])) .moving-kanban-card .kanban-assignee {
+visibility: hidden;
+}
+.workflow-animated svg:has(.workflow-step.current-fragment:is([data-board="review"], [data-board="done"])) .kanban-reviewer-assignee {
+visibility: visible;
+}
 @keyframes move-data { to { stroke-dashoffset: -19; } }
 .data-stream { animation: move-data .85s linear infinite; }
 @media (prefers-reduced-motion: reduce) {
 .data-stream { animation: none; }
+.animated-kanban-card, .kanban-blocked, .kanban-assignee { transition-duration: 0s; }
 }
 </style>
   <style type="text/css">.reveal
@@ -1347,12 +1380,12 @@ display:block!important;
         <g id="overview-lane-todo" inkscape:label="To Do">
           <rect x="38" y="143" width="125" height="172" rx="6" fill="#e9edf0" stroke="none" />
           <text x="47" y="165" font-size="15" font-weight="680" fill="#485968">To Do</text>
-          <g id="overview-card-add-csv-export" inkscape:label="Add CSV export">
+          <g id="overview-card-add-csv-export" class="static-kanban-card" inkscape:label="Add CSV export">
             <rect x="43" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
             <text x="49" y="201" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task A</text>
             <text x="49" y="201" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Add CSV export</text>
           </g>
-          <g id="overview-card-update-docs" inkscape:label="Update docs">
+          <g id="overview-card-update-docs" class="static-kanban-card" inkscape:label="Update docs">
             <rect x="43" y="224" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
             <text x="49" y="248" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task B</text>
             <text x="49" y="248" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Update docs</text>
@@ -1361,7 +1394,7 @@ display:block!important;
         <g id="overview-lane-progress" inkscape:label="In Progress">
           <rect x="169" y="143" width="125" height="172" rx="6" fill="#deeefa" stroke="none" />
           <text x="178" y="165" font-size="15" font-weight="680" fill="#1d547e">In Progress</text>
-          <g id="overview-card-fix-login-retry" inkscape:label="Fix login retry">
+          <g id="overview-card-fix-login-retry" class="static-kanban-card" inkscape:label="Fix login retry">
             <rect x="174" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
             <text x="180" y="201" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task C</text>
             <text x="180" y="201" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Fix login retry</text>
@@ -1370,7 +1403,7 @@ display:block!important;
         <g id="overview-lane-review" inkscape:label="Review">
           <rect x="300" y="143" width="125" height="172" rx="6" fill="#fcf0d7" stroke="none" />
           <text x="309" y="165" font-size="15" font-weight="680" fill="#795019">Review</text>
-          <g id="overview-card-review-api-change" inkscape:label="Review API change">
+          <g id="overview-card-review-api-change" class="static-kanban-card" inkscape:label="Review API change">
             <rect x="305" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
             <text x="311" y="201" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task D</text>
             <text x="311" y="193" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Review API</text>
@@ -1380,10 +1413,31 @@ display:block!important;
         <g id="overview-lane-done" inkscape:label="Done">
           <rect x="431" y="143" width="125" height="172" rx="6" fill="#e1efe2" stroke="none" />
           <text x="440" y="165" font-size="15" font-weight="680" fill="#2a653b">Done</text>
-          <g id="overview-card-set-up-ci" inkscape:label="Set up CI">
+          <g id="overview-card-set-up-ci" class="static-kanban-card" inkscape:label="Set up CI">
             <rect x="436" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
             <text x="442" y="201" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task E</text>
             <text x="442" y="201" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Set up CI</text>
+          </g>
+        </g>
+        <g id="overview-animated-kanban-cards" display="none" class="animated-kanban-cards" inkscape:label="Animated cards · slide 4">
+          <g id="overview-animated-card-add-csv-export" class="animated-kanban-card moving-kanban-card" inkscape:label="Add CSV export">
+            <rect x="43" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
+            <text x="50" y="193" font-size="12" font-weight="590" fill="#172936">Add CSV export</text>
+            <text x="50" y="208" font-size="10.5" font-weight="570" fill="#1d547e" aria-hidden="true" class="kanban-assignee">@developer</text>
+            <text x="50" y="208" font-size="10.5" font-weight="570" fill="#795019" aria-hidden="true" class="kanban-reviewer-assignee">@reviewer</text>
+            <text x="141" y="192" font-size="12.5" font-weight="400" fill="#ac521c" aria-hidden="true" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif" class="kanban-blocked">🚫</text>
+          </g>
+          <g id="overview-animated-card-update-docs" class="animated-kanban-card" inkscape:label="Update docs">
+            <rect x="43" y="224" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
+            <text x="50" y="240" font-size="12" font-weight="590" fill="#172936">Update docs</text>
+            <text x="50" y="255" font-size="10.5" font-weight="570" fill="#1d547e" aria-hidden="true" class="kanban-assignee">@developer</text>
+            <text x="141" y="239" font-size="12.5" font-weight="400" fill="#ac521c" aria-hidden="true" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif" class="kanban-blocked">🚫</text>
+          </g>
+          <g id="overview-animated-card-fix-login-retry" class="animated-kanban-card" inkscape:label="Fix login retry">
+            <rect x="43" y="271" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
+            <text x="50" y="287" font-size="12" font-weight="590" fill="#172936">Fix login retry</text>
+            <text x="50" y="302" font-size="10.5" font-weight="570" fill="#1d547e" aria-hidden="true" class="kanban-assignee">@developer</text>
+            <text x="141" y="286" font-size="12.5" font-weight="400" fill="#ac521c" aria-hidden="true" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif" class="kanban-blocked">🚫</text>
           </g>
         </g>
       </g>
@@ -1468,8 +1522,8 @@ display:block!important;
         <g id="overview-profile-coordinator-project" class="project-only" inkscape:label="Named role">
           <text x="679" y="440" font-size="22" font-weight="400" fill="#215e50" id="overview-profile-coordinator-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">🧑‍💼</text>
           <text x="707" y="439" font-size="22" font-weight="690" fill="#172936">Coordinator</text>
-          <text x="663" y="467" font-size="16" font-weight="400" fill="#496273">Route cards and resolve</text>
-          <text x="663" y="487" font-size="16" font-weight="400" fill="#496273">blockers.</text>
+          <text x="663" y="467" font-size="16" font-weight="400" fill="#496273">Control cards route and</text>
+          <text x="663" y="487" font-size="16" font-weight="400" fill="#496273">resolve blockers</text>
         </g>
         <g id="overview-profile-coordinator-overview" display="none" class="overview-only" inkscape:label="Placeholder role">
           <text x="679" y="440" font-size="20" font-weight="400" fill="#215e50" id="overview-profile-coordinator-overview-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">👤</text>
@@ -1479,30 +1533,84 @@ display:block!important;
       </g>
     </g>
     <g id="overview-project-area" class="project-only" inkscape:label="Project · slides 3 and 4">
-      <g id="overview-github-project" inkscape:label="GitHub · kanban-presentation">
-        <rect x="1002" y="101" width="230" height="368" rx="11" fill="#fffefa" stroke="#819c95" stroke-width="1.5" />
-        <image x="1015" y="114" width="23" height="23" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48cGF0aCBkPSJNMTAuMzAzIDE2LjY1MmMtMi44MzctLjM0NC00LjgzNS0yLjM4NS00LjgzNS01LjAyOCAwLTEuMDc0LjM4Ny0yLjIzNSAxLjAzMS0zLjAwOC0uMjc5LS43MDktLjIzNi0yLjIxNC4wODYtMi44MzcuODYtLjEwNyAyLjAyLjM0NCAyLjcwOC45NjcuODE2LS4yNTggMS42NzYtLjM4NiAyLjcyOC0uMzg2IDEuMDUzIDAgMS45MTMuMTI4IDIuNjg2LjM2NS42NjYtLjYwMiAxLjg0OC0xLjA1MyAyLjcwOC0uOTQ2LjMuNTgxLjM0NCAyLjA4NS4wNjQgMi44MTUuNjg4LjgxNyAxLjA1MyAxLjkxMyAxLjA1MyAzLjAzIDAgMi42NDMtMS45OTggNC42NDEtNC44NzcgNS4wMDYuNzMuNDczIDEuMjI0IDEuNTA0IDEuMjI0IDIuNjg2djIuMjM1YzAgLjY0NC41MzcgMS4wMSAxLjE4Mi43NTIgMy44ODktMS40ODMgNi45NC01LjM3MiA2Ljk0LTEwLjE4NSAwLTYuMDgxLTQuOTQyLTExLjA0NC0xMS4wMjItMTEuMDQ0LTYuMDgxIDAtMTAuOTggNC45NjMtMTAuOTggMTEuMDQ0YTEwLjg0IDEwLjg0IDAgMCAwIDcuMTEyIDEwLjIwNmMuNTguMjE1IDEuMTM5LS4xNzIgMS4xMzktLjc1MnYtMS43MTlhMi43NjggMi43NjggMCAwIDEtMS4wMzIuMjE1Yy0xLjQxOCAwLTIuMjU2LS43NzMtMi44NTctMi4yMTMtLjIzNy0uNTgtLjQ5NS0uOTI0LS45ODktLjk4OC0uMjU4LS4wMjItLjM0NC0uMTI5LS4zNDQtLjI1OCAwLS4yNTguNDMtLjQ1MS44Ni0uNDUxLjYyMyAwIDEuMTYuMzg2IDEuNzE5IDEuMTgxLjQzLjYyMy44ODEuOTAzIDEuNDE4LjkwMy41MzcgMCAuODgxLS4xOTQgMS4zNzUtLjY4OC4zNjUtLjM2NS42NDUtLjY4Ny45MDMtLjkwMloiLz48L3N2Zz4="></image>
-        <text x="1046" y="132" font-size="16.8" font-weight="690" fill="#172936">kanban-presentation</text>
+      <g id="overview-github-project" inkscape:label="GitHub · ZettaScaleLabs/zetta-zenoh">
+        <rect x="981" y="2" width="290" height="542" rx="11" fill="#fffefa" stroke="#819c95" stroke-width="1.5" />
+        <image x="994" y="15" width="23" height="23" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48cGF0aCBkPSJNMTAuMzAzIDE2LjY1MmMtMi44MzctLjM0NC00LjgzNS0yLjM4NS00LjgzNS01LjAyOCAwLTEuMDc0LjM4Ny0yLjIzNSAxLjAzMS0zLjAwOC0uMjc5LS43MDktLjIzNi0yLjIxNC4wODYtMi44MzcuODYtLjEwNyAyLjAyLjM0NCAyLjcwOC45NjcuODE2LS4yNTggMS42NzYtLjM4NiAyLjcyOC0uMzg2IDEuMDUzIDAgMS45MTMuMTI4IDIuNjg2LjM2NS42NjYtLjYwMiAxLjg0OC0xLjA1MyAyLjcwOC0uOTQ2LjMuNTgxLjM0NCAyLjA4NS4wNjQgMi44MTUuNjg4LjgxNyAxLjA1MyAxLjkxMyAxLjA1MyAzLjAzIDAgMi42NDMtMS45OTggNC42NDEtNC44NzcgNS4wMDYuNzMuNDczIDEuMjI0IDEuNTA0IDEuMjI0IDIuNjg2djIuMjM1YzAgLjY0NC41MzcgMS4wMSAxLjE4Mi43NTIgMy44ODktMS40ODMgNi45NC01LjM3MiA2Ljk0LTEwLjE4NSAwLTYuMDgxLTQuOTQyLTExLjA0NC0xMS4wMjItMTEuMDQ0LTYuMDgxIDAtMTAuOTggNC45NjMtMTAuOTggMTEuMDQ0YTEwLjg0IDEwLjg0IDAgMCAwIDcuMTEyIDEwLjIwNmMuNTguMjE1IDEuMTM5LS4xNzIgMS4xMzktLjc1MnYtMS43MTlhMi43NjggMi43NjggMCAwIDEtMS4wMzIuMjE1Yy0xLjQxOCAwLTIuMjU2LS43NzMtMi44NTctMi4yMTMtLjIzNy0uNTgtLjQ5NS0uOTI0LS45ODktLjk4OC0uMjU4LS4wMjItLjM0NC0uMTI5LS4zNDQtLjI1OCAwLS4yNTguNDMtLjQ1MS44Ni0uNDUxLjYyMyAwIDEuMTYuMzg2IDEuNzE5IDEuMTgxLjQzLjYyMy44ODEuOTAzIDEuNDE4LjkwMy41MzcgMCAuODgxLS4xOTQgMS4zNzUtLjY4OC4zNjUtLjM2NS42NDUtLjY4Ny45MDMtLjkwMloiLz48L3N2Zz4="></image>
+        <text x="1025" y="33" font-size="16.8" font-weight="690" fill="#172936">ZettaScaleLabs/zetta-zenoh</text>
         <g id="overview-resource-sources" inkscape:label="Sources">
-          <rect x="1015" y="157" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6" />
-          <text x="1027" y="187" font-size="18" font-weight="600" fill="#172936">Sources</text>
+          <rect x="994" y="60" width="264" height="110" rx="7" fill="#edf4f0" stroke="#becec6" />
+          <text x="1006" y="92" font-size="20" font-weight="650" fill="#172936">Sources</text>
+          <g id="overview-sources-graphic" transform="translate(1133 84)" aria-hidden="true" inkscape:label="Sources illustration">
+            <path d="M1 22 V13 H14 L20 19 H34 V44 H1 Z" fill="#cce4d9" stroke="#215e50" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M34 32 H51 M51 10 V54 M51 10 H67 M51 32 H67 M51 54 H67" fill="none" stroke="#215e50" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            <rect x="67" y="2" width="37" height="16" rx="3" fill="#ffffff" stroke="#93bcb0" />
+            <path d="M73 10 H95" fill="none" stroke="#609f8e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            <rect x="67" y="24" width="37" height="16" rx="3" fill="#ffffff" stroke="#93bcb0" />
+            <path d="M73 32 H95" fill="none" stroke="#609f8e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            <rect x="67" y="46" width="37" height="16" rx="3" fill="#ffffff" stroke="#93bcb0" />
+            <path d="M73 54 H95" fill="none" stroke="#609f8e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          </g>
         </g>
         <g id="overview-resource-issues" inkscape:label="Issues">
-          <rect x="1015" y="231" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6" />
-          <text x="1027" y="261" font-size="18" font-weight="600" fill="#172936">Issues</text>
+          <rect x="994" y="178" width="264" height="110" rx="7" fill="#edf4f0" stroke="#becec6" />
+          <text x="1006" y="210" font-size="20" font-weight="650" fill="#172936">Issues</text>
+          <g id="overview-issues-graphic" transform="translate(1133 202)" aria-hidden="true" inkscape:label="Issues illustration">
+            <rect x="3" y="0" width="101" height="62" rx="6" fill="#ffffff" stroke="#a8c0bb" />
+            <circle cx="18" cy="13" r="4.5" fill="none" stroke="#215e50" stroke-width="2"></circle>
+            <path d="M30 13 H90" fill="none" stroke="#789693" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="18" cy="31" r="4.5" fill="none" stroke="#a46423" stroke-width="2"></circle>
+            <path d="M30 31 H76" fill="none" stroke="#789693" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="18" cy="49" r="4.5" fill="none" stroke="#176d91" stroke-width="2"></circle>
+            <path d="M30 49 H90" fill="none" stroke="#789693" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+          </g>
         </g>
         <g id="overview-resource-prs" inkscape:label="PRs">
-          <rect x="1015" y="305" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6" />
-          <text x="1027" y="335" font-size="18" font-weight="600" fill="#172936">PRs</text>
+          <rect x="994" y="296" width="264" height="110" rx="7" fill="#edf4f0" stroke="#becec6" />
+          <text x="1006" y="328" font-size="20" font-weight="650" fill="#172936">PRs</text>
+          <g id="overview-prs-graphic" transform="translate(1133 320)" aria-hidden="true" inkscape:label="PRs illustration">
+            <path d="M7 43 H102" fill="none" stroke="#215e50" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M24 43 C34 43 33 16 48 16 H66 C82 16 81 43 94 43" fill="none" stroke="#176d91" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="7" cy="43" r="4" fill="#ffffff" stroke="#215e50" stroke-width="2"></circle>
+            <circle cx="24" cy="43" r="4" fill="#ffffff" stroke="#215e50" stroke-width="2"></circle>
+            <circle cx="53" cy="16" r="4" fill="#ffffff" stroke="#176d91" stroke-width="2"></circle>
+            <circle cx="66" cy="16" r="4" fill="#ffffff" stroke="#176d91" stroke-width="2"></circle>
+            <circle cx="94" cy="43" r="4" fill="#ffffff" stroke="#215e50" stroke-width="2"></circle>
+          </g>
         </g>
         <g id="overview-resource-wiki" inkscape:label="Wiki">
-          <rect x="1015" y="379" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6" />
-          <text x="1027" y="409" font-size="18" font-weight="600" fill="#172936">Wiki</text>
+          <rect x="994" y="414" width="264" height="110" rx="7" fill="#edf4f0" stroke="#becec6" />
+          <text x="1006" y="446" font-size="20" font-weight="650" fill="#172936">Wiki</text>
+          <g id="overview-wiki-graphic" transform="translate(1133 438)" aria-hidden="true" inkscape:label="Wiki illustration">
+            <path d="M4 13 Q27 4 54 18 Q79 4 103 13 V54 Q77 49 54 64 Q27 49 4 54Z" fill="#ffffff" stroke="#215e50" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M54 18 V64 M13 24 Q30 21 45 29 M13 34 Q30 31 45 39 M13 44 Q30 41 45 49 M64 29 Q79 21 94 24 M64 39 Q79 31 94 34 M64 49 Q79 41 94 44" fill="none" stroke="#65988a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+          </g>
         </g>
       </g>
     </g>
   </g>
   <g id="overview-workflow-overlays" style="display:none" inkscape:label="Animation overlays · toggle layers to edit" inkscape:groupmode="layer">
+    <g id="overview-highlight-kanban" inkscape:label="Kanban activates">
+      <rect x="25" y="99" width="547" height="231" rx="10" fill="none" stroke="#ac521c" stroke-width="2.8" />
+    </g>
+    <g id="overview-action-block" data-board="blocked" inkscape:label="Kanban blocks unassigned cards" inkscape:groupmode="layer">
+      <title>Kanban blocks unassigned cards</title>
+      <use href="#overview-highlight-kanban" />
+    </g>
+    <g id="overview-action-claim" data-board="in-progress" inkscape:label="Kanban starts the first card" inkscape:groupmode="layer">
+      <title>Kanban starts the first card</title>
+      <use href="#overview-highlight-kanban" />
+    </g>
+    <g id="overview-action-handoff" data-board="review" inkscape:label="Kanban moves the first card to Review" inkscape:groupmode="layer">
+      <title>Kanban moves the first card to Review</title>
+      <use href="#overview-highlight-kanban" />
+    </g>
+    <g id="overview-action-complete" data-board="done" inkscape:label="Kanban moves the first card to Done" inkscape:groupmode="layer">
+      <title>Kanban moves the first card to Done</title>
+      <use href="#overview-highlight-kanban" />
+    </g>
+    <g id="overview-action-deactivate" inkscape:label="Kanban deactivates" inkscape:groupmode="layer">
+      <title>Kanban deactivates</title>
+    </g>
     <g id="overview-overlays-plan" inkscape:label="Plan overlays" inkscape:groupmode="layer">
       <g id="overview-highlight-plan" inkscape:label="Highlight">
         <rect x="35" y="400" width="526" height="31" rx="5" fill="#f9e3ca" stroke="#ac521c" fill-opacity=".34" stroke-width="2.2" />
@@ -1515,24 +1623,32 @@ display:block!important;
         <path d="M571 220 H599 V129 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
         <path d="M571 220 H599 V129 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
         <path d="M571 220 H599 V129 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 178 H963 V145 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 178 H963 V145 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
-        <path d="M1015 178 H963 V145 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 323 H950 V161 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 323 H950 V161 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
-        <path d="M1015 323 H950 V161 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M899 176 H936 V402 H1013" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M899 176 H936 V402 H1013" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-output-end)" />
-        <path d="M899 176 H936 V402 H1013" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <path d="M994 122 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M994 122 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
+        <path d="M994 122 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <g id="overview-daily-issues-input" inkscape:label="Issues flow to Architect">
+          <path d="M994 229 H968 V140 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M994 229 H968 V140 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
+          <path d="M994 229 H968 V140 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
+        <path d="M994 345 H952 V156 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M994 345 H952 V156 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
+        <path d="M994 345 H952 V156 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <g id="overview-daily-wiki-output" inkscape:label="Architect reports to Wiki">
+          <path d="M899 176 H936 V475 H992" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M899 176 H936 V475 H992" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-output-end)" />
+          <path d="M899 176 H936 V475 H992" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
         <rect x="694" y="13" width="175" height="37" rx="6" fill="#f3f8f2" stroke="#a8c0b1" />
         <text x="782" y="37" font-size="16" font-weight="600" fill="#215e50" text-anchor="middle">Project memory</text>
-        <path d="M737 50 V100" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M737 50 V100" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
-        <path d="M737 50 V100" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M825 102 V52" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M825 102 V52" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-output-end)" />
-        <path d="M825 102 V52" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <text x="1008" y="445" font-size="14" font-weight="560" fill="#215e50">Example report</text>
+        <g id="overview-daily-memory-exchange" inkscape:label="Read and write project memory">
+          <path d="M774 50 V100" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M774 50 V100" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
+          <path d="M774 50 V100" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M788 102 V52" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M788 102 V52" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-output-end)" />
+          <path d="M788 102 V52" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
       </g>
     </g>
     <g id="overview-overlays-backlog" inkscape:label="Backlog overlays" inkscape:groupmode="layer">
@@ -1543,22 +1659,26 @@ display:block!important;
         <path d="M561 449 H611 V154 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
         <path d="M561 449 H611 V154 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-trigger-end)" />
       </g>
-      <g id="overview-flow-backlog" inkscape:label="Data flow">
-        <path d="M571 224 H601 V136 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M571 224 H601 V136 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
-        <path d="M571 224 H601 V136 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M649 154 H615 V244 H573" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M649 154 H615 V244 H573" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-output-end)" />
-        <path d="M649 154 H615 V244 H573" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 248 H960 V133 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 248 H960 V133 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
-        <path d="M1015 248 H960 V133 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 327 H947 V151 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 327 H947 V151 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
-        <path d="M1015 327 H947 V151 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M897 171 H982 V263 H1013" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M897 171 H982 V263 H1013" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-output-end)" />
-        <path d="M897 171 H982 V263 H1013" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+      <g id="overview-flow-backlog" data-board="created" inkscape:label="Data flow">
+        <g id="overview-backlog-kanban-exchange" inkscape:label="Read and update Kanban">
+          <path d="M571 225 H600 V135 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M571 225 H600 V135 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
+          <path d="M571 225 H600 V135 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M649 149 H614 V239 H573" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M649 149 H614 V239 H573" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-output-end)" />
+          <path d="M649 149 H614 V239 H573" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
+        <g id="overview-backlog-issues-exchange" inkscape:label="Read and update Issues">
+          <path d="M994 223 H957 V135 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M994 223 H957 V135 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
+          <path d="M994 223 H957 V135 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M897 149 H943 V237 H992" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M897 149 H943 V237 H992" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-output-end)" />
+          <path d="M897 149 H943 V237 H992" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
+        <path d="M994 344 H929 V165 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M994 344 H929 V165 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
+        <path d="M994 344 H929 V165 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
       </g>
     </g>
     <g id="overview-overlays-develop" inkscape:label="Develop overlays" inkscape:groupmode="layer">
@@ -1566,28 +1686,32 @@ display:block!important;
         <rect x="174" y="177" width="115" height="39" rx="5" fill="#f9e3ca" stroke="#ac521c" fill-opacity=".34" stroke-width="2.2" />
       </g>
       <g id="overview-trigger-develop" inkscape:label="Static trigger">
-        <path d="M231 217 V264 H612 V242 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M231 217 V264 H612 V242 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-trigger-end)" />
+        <path d="M231 217 V242 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M231 217 V242 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-trigger-end)" />
       </g>
       <g id="overview-flow-develop" inkscape:label="Data flow">
-        <path d="M216 217 V259 H597 V233 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M216 217 V259 H597 V233 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
-        <path d="M216 217 V259 H597 V233 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M649 257 H608 V277 H247 V218" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M649 257 H608 V277 H247 V218" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-output-end)" />
-        <path d="M649 257 H608 V277 H247 V218" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 171 H958 V224 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 171 H958 V224 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
-        <path d="M1015 171 H958 V224 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 246 H947 V238 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 246 H947 V238 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
-        <path d="M1015 246 H947 V238 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M897 252 H983 V193 H1013" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M897 252 H983 V193 H1013" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-output-end)" />
-        <path d="M897 252 H983 V193 H1013" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M897 268 H971 V326 H1013" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M897 268 H971 V326 H1013" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-output-end)" />
-        <path d="M897 268 H971 V326 H1013" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <g id="overview-develop-card-exchange" inkscape:label="Read and update the assigned card">
+          <path d="M226 217 V240 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M226 217 V240 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
+          <path d="M226 217 V240 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M649 254 H212 V218" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M649 254 H212 V218" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-output-end)" />
+          <path d="M649 254 H212 V218" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
+        <g id="overview-develop-sources-exchange" inkscape:label="Read and update Sources">
+          <path d="M994 112 H947 V222 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M994 112 H947 V222 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
+          <path d="M994 112 H947 V222 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M897 236 H961 V126 H992" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M897 236 H961 V126 H992" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-output-end)" />
+          <path d="M897 236 H961 V126 H992" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
+        <path d="M994 252 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M994 252 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
+        <path d="M994 252 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <path d="M897 270 H939 V342 H992" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M897 270 H939 V342 H992" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-output-end)" />
+        <path d="M897 270 H939 V342 H992" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
       </g>
     </g>
     <g id="overview-overlays-review" inkscape:label="Review overlays" inkscape:groupmode="layer">
@@ -1595,22 +1719,24 @@ display:block!important;
         <rect x="305" y="177" width="115" height="39" rx="5" fill="#f9e3ca" stroke="#ac521c" fill-opacity=".34" stroke-width="2.2" />
       </g>
       <g id="overview-trigger-review" inkscape:label="Static trigger">
-        <path d="M363 217 V274 H610 V343 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M363 217 V274 H610 V343 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-trigger-end)" />
+        <path d="M363 217 V317 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M363 217 V317 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-trigger-end)" />
       </g>
       <g id="overview-flow-review" inkscape:label="Data flow">
-        <path d="M348 217 V257 H598 V335 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M348 217 V257 H598 V335 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
-        <path d="M348 217 V257 H598 V335 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M649 355 H614 V280 H379 V218" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M649 355 H614 V280 H379 V218" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-output-end)" />
-        <path d="M649 355 H614 V280 H379 V218" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 187 H975 V337 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 187 H975 V337 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
-        <path d="M1015 187 H975 V337 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 331 H954 V356 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 331 H954 V356 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
-        <path d="M1015 331 H954 V356 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <g id="overview-review-card-exchange" inkscape:label="Read and update the review card">
+          <path d="M365 217 V309 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M365 217 V309 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
+          <path d="M365 217 V309 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M649 323 H351 V218" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M649 323 H351 V218" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-output-end)" />
+          <path d="M649 323 H351 V218" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
+        <path d="M994 119 H966 V332 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M994 119 H966 V332 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
+        <path d="M994 119 H966 V332 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <path d="M994 355 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M994 355 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
+        <path d="M994 355 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
       </g>
     </g>
     <g id="overview-overlays-coordinate" inkscape:label="Coordinate overlays" inkscape:groupmode="layer">
@@ -1621,13 +1747,15 @@ display:block!important;
         <path d="M561 484 H606 V448 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
         <path d="M561 484 H606 V448 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-trigger-end)" />
       </g>
-      <g id="overview-flow-coordinate" inkscape:label="Data flow">
-        <path d="M571 273 H599 V439 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M571 273 H599 V439 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
-        <path d="M571 273 H599 V439 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M649 458 H615 V293 H573" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M649 458 H615 V293 H573" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-output-end)" />
-        <path d="M649 458 H615 V293 H573" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+      <g id="overview-flow-coordinate" data-board="assigned" inkscape:label="Data flow">
+        <g id="overview-coordinate-kanban-exchange" inkscape:label="Read and update Kanban">
+          <path d="M571 278 H612 V435 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M571 278 H612 V435 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-input-end)" />
+          <path d="M571 278 H612 V435 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M649 449 H598 V292 H573" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M649 449 H598 V292 H573" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#overview-output-end)" />
+          <path d="M649 449 H598 V292 H573" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
       </g>
     </g>
   </g>
@@ -1648,13 +1776,13 @@ overflow: hidden!important;
 display:block!important;
 }</style></aside>
 </section>
-<section id="the-project-gives-profiles-distinct-roles" class="slide level2">
-<h2>The project gives profiles distinct roles</h2>
+<section id="hermes-kanban-workflow-plugin" class="slide level2">
+<h2>Hermes Kanban Workflow plugin</h2>
 <div class="deck-brand">
 <img role="img" aria-label="ZettaScale" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMTIgNDYiIHJvbGU9ImltZyIgYXJpYS1sYWJlbGxlZGJ5PSJ6ZXR0YS1zY2FsZS1sb2dvLXRpdGxlIHpldHRhLXNjYWxlLWxvZ28tZGVzYyI+CiAgPHRpdGxlIGlkPSJ6ZXR0YS1zY2FsZS1sb2dvLXRpdGxlIj5aZXR0YSBTY2FsZSBsb2dvPC90aXRsZT4KICA8ZGVzYyBpZD0iemV0dGEtc2NhbGUtbG9nby1kZXNjIj5BIHJldXNhYmxlIFpldHRhIFNjYWxlIGxvZ28gbWFyayBhbmQgd29yZG1hcmsuPC9kZXNjPgogIDxnIGlkPSJ6ZXR0YS1zY2FsZS1sb2dvIj4KICAgIDxwYXRoIGZpbGw9IiMxNDdkZmYiIGZpbGwtcnVsZT0iZXZlbm9kZCIgZD0iTTkuMjggMCBIMzYuOTMgQTM4IDM4IDAgMCAxIDM2Ljc4IDUuNDIgQTMwIDMwIDAgMCAxIDM1LjY1IDEwLjI4IEEyMiAyMiAwIDAgMSAzMy41NiAxNC43IEExOCAxOCAwIDAgMSAyOS45MyAxOC45NiBMMzIuNjIgMjAuNjEgQTEyIDEyIDAgMCAxIDM0LjM4IDIyLjQ0IEExMS41IDExLjUgMCAwIDEgMzYuNDUgMjguMTYgQTExLjggMTEuOCAwIDAgMSAzNS45NSAzNC40NSBBMTIuOCAxMi44IDAgMCAxIDMyLjQ3IDM5LjgzIEExNCAxNCAwIDAgMSAyNy40MiA0MS45NiBIMCBBMzggMzggMCAwIDEgLjA3IDM2LjczIEEyNSAyNSAwIDAgMSAxLjMxIDMxLjQyIEEyMSAyMSAwIDAgMSAzLjgyIDI2LjUyIEw2LjkyIDIzIEw0LjEyIDIxLjI0IEExNiAxNiAwIDAgMSAyLjMyIDE5LjMgQTE1LjUgMTUuNSAwIDAgMSAuMDQgMTAuMDYgQTExLjQgMTEuNCAwIDAgMSA1Ljk5IDEuMDggQTE4IDE4IDAgMCAxIDkuMjggMCBaIE0zMi4yOSA1LjE2IEExOCAxOCAwIDAgMSAyOC45NiAxMy4wNSBBMTYgMTAuOCAwIDAgMSAyMS42NiAxOC4yNSBIOC43MiBBNi41NSA2LjU1IDAgMCAxIDQuNTYgMTMuMzUgQTcuMDUgNy4wNSAwIDAgMSA1LjEzIDguNTMgQTggOCAwIDAgMSA4LjIzIDUuMzUgSDMyLjI5IFogTTMyLjI5IDI4LjQyIEE2Ljk1IDYuOTUgMCAwIDEgMjguNzMgMzYuNTggSDQuNjQgQTIxLjMgMjEuMyAwIDAgMSA4LjA0IDI4LjcyIEExOS40IDkuMiAwIDAgMSAxNS4wNCAyMy42NSBBNTAgOCAwIDAgMSAyOC4wNiAyMy42NyBBNi45IDYuOSAwIDAgMSAzMi4yOSAyOC40MiBaIi8+CiAgICA8cGF0aCBmaWxsPSIjMGIxNjQxIiBkPSJNNDUgMTUuMyA1Mi43NCA3LjE0VjcuMDhINDUuMzZWNC4xOUg1Ny4xVjcuNDdMNDkuMjggMTUuNzVINTcuNDdWMTguNjRINDVaTTYyLjgzIDEyLjY4UTYzLjAxIDE0LjMgNjQuMDkgMTUuMjFRNjUuMTcgMTYuMTEgNjYuNzEgMTYuMTFRNjguMDYgMTYuMTEgNjguOTggMTUuNTVRNjkuOSAxNSA3MC41OSAxNC4xNUw3My4xOCAxNi4xMVE3MS45MiAxNy42OCA3MC4zNSAxOC4zNFE2OC43OSAxOSA2Ny4wNyAxOVE2NS40NSAxOSA2NCAxOC40NlE2Mi41NSAxNy45MiA2MS41IDE2LjkyUTYwLjQ1IDE1LjkzIDU5LjgzIDE0LjUzUTU5LjIxIDEzLjEzIDU5LjIxIDExLjQxUTU5LjIxIDkuNyA1OS44MyA4LjNRNjAuNDUgNi45IDYxLjUgNS45UTYyLjU1IDQuOTEgNjQgNC4zN1E2NS40NSAzLjgyIDY3LjA3IDMuODJRNjguNTggMy44MiA2OS44MyA0LjM1UTcxLjA4IDQuODggNzEuOTYgNS44N1E3Mi44NSA2Ljg3IDczLjM1IDguMzNRNzMuODUgOS43OSA3My44NSAxMS42OFYxMi42OFpNNzAuMjMgOS45N1E3MC4yIDguMzcgNjkuMjQgNy40NVE2OC4yOCA2LjUzIDY2LjU2IDYuNTNRNjQuOTMgNi41MyA2My45OCA3LjQ3UTYzLjA0IDguNCA2Mi44MyA5Ljk3Wk03NC45MyA3LjI2VjQuMTlINzcuOTFWMEg4MS41MlY0LjE5SDg1LjVWNy4yNkg4MS41MlYxMy41OFE4MS41MiAxNC42NiA4MS45MyAxNS4zUTgyLjM0IDE1LjkzIDgzLjU0IDE1LjkzUTg0LjAyIDE1LjkzIDg0LjYgMTUuODJRODUuMTcgMTUuNzIgODUuNSAxNS40OFYxOC41MlE4NC45MyAxOC43OSA4NC4xIDE4Ljg5UTgzLjI3IDE5IDgyLjY0IDE5UTgxLjE5IDE5IDgwLjI3IDE4LjY4UTc5LjM2IDE4LjM3IDc4LjgzIDE3LjcyUTc4LjMgMTcuMDcgNzguMTEgMTYuMTFRNzcuOTEgMTUuMTUgNzcuOTEgMTMuODhWNy4yNlpNODYuMDQgNy4yNlY0LjE5SDg5LjAyVjBIOTIuNjRWNC4xOUg5Ni42MVY3LjI2SDkyLjY0VjEzLjU4UTkyLjY0IDE0LjY2IDkzLjA0IDE1LjNROTMuNDUgMTUuOTMgOTQuNjUgMTUuOTNROTUuMTMgMTUuOTMgOTUuNzEgMTUuODJROTYuMjggMTUuNzIgOTYuNjEgMTUuNDhWMTguNTJROTYuMDQgMTguNzkgOTUuMjEgMTguODlROTQuMzggMTkgOTMuNzUgMTlROTIuMyAxOSA5MS4zOSAxOC42OFE5MC40NyAxOC4zNyA4OS45NCAxNy43MlE4OS40MSAxNy4wNyA4OS4yMiAxNi4xMVE4OS4wMiAxNS4xNSA4OS4wMiAxMy44OFY3LjI2Wk0xMDcuODcgMTYuNjVIMTA3Ljc4UTEwNyAxNy44OSAxMDUuNzkgMTguNDRRMTA0LjU5IDE5IDEwMy4xNCAxOVExMDIuMTUgMTkgMTAxLjIgMTguNzNRMTAwLjI1IDE4LjQ2IDk5LjUyIDE3LjkyUTk4Ljc4IDE3LjM3IDk4LjMzIDE2LjU2UTk3Ljg3IDE1Ljc1IDk3Ljg3IDE0LjY2UTk3Ljg3IDEzLjQ5IDk4LjMgMTIuNjZROTguNzIgMTEuODMgOTkuNDMgMTEuMjhRMTAwLjEzIDEwLjcyIDEwMS4wNyAxMC4zOVExMDIgMTAuMDYgMTAzLjAxIDkuODlRMTA0LjAyIDkuNzMgMTA1LjA0IDkuNjhRMTA2LjA2IDkuNjQgMTA2Ljk3IDkuNjRIMTA3Ljg3VjkuMjRRMTA3Ljg3IDcuODkgMTA2Ljk0IDcuMjFRMTA2IDYuNTMgMTA0LjU2IDYuNTNRMTAzLjQyIDYuNTMgMTAyLjQyIDYuOTRRMTAxLjQzIDcuMzUgMTAwLjcxIDguMDRMOTguODEgNi4xNFExMDAuMDEgNC45MSAxMDEuNjIgNC4zN1ExMDMuMjMgMy44MiAxMDQuOTUgMy44MlExMDYuNDkgMy44MiAxMDcuNTQgNC4xN1ExMDguNTkgNC41MiAxMDkuMjkgNS4wNlExMDkuOTggNS42IDExMC4zNiA2LjMxUTExMC43MyA3LjAyIDExMC45IDcuNzRRMTExLjA2IDguNDYgMTExLjA5IDkuMTRRMTExLjEyIDkuODIgMTExLjEyIDEwLjMzVjE4LjY0SDEwNy44N1pNMTA3LjY2IDEyLjE2SDEwNi45MVExMDYuMTYgMTIuMTYgMTA1LjIyIDEyLjIzUTEwNC4yOSAxMi4yOSAxMDMuNDYgMTIuNTFRMTAyLjYzIDEyLjc0IDEwMi4wNiAxMy4xN1ExMDEuNDkgMTMuNjEgMTAxLjQ5IDE0LjM5UTEwMS40OSAxNC45IDEwMS43MSAxNS4yNVExMDEuOTQgMTUuNiAxMDIuMyAxNS44NFExMDIuNjYgMTYuMDggMTAzLjExIDE2LjE4UTEwMy41NyAxNi4yOSAxMDQuMDIgMTYuMjlRMTA1Ljg4IDE2LjI5IDEwNi43NyAxNS40UTEwNy42NiAxNC41MSAxMDcuNjYgMTIuOThaIi8+CiAgICA8cGF0aCBmaWxsPSIjMGIxNjQxIiBkPSJNNDguMDUgMzcuNjhRNDguMTkgMzkuMDIgNDkuMDcgMzkuNTVRNDkuOTYgNDAuMDkgNTEuMTkgNDAuMDlRNTEuNjIgNDAuMDkgNTIuMTcgNDAuMDJRNTIuNzEgMzkuOTYgNTMuMiAzOS43N1E1My42OCAzOS41OCA1My45OSAzOS4yMlE1NC4yOSAzOC44NiA1NC4yNyAzOC4yN1E1NC4yNCAzNy42OCA1My44NCAzNy4zUTUzLjQ0IDM2LjkzIDUyLjgxIDM2LjdRNTIuMTggMzYuNDcgNTEuMzggMzYuMzFRNTAuNTcgMzYuMTUgNDkuNzQgMzUuOTZRNDguODggMzUuNzggNDguMDkgMzUuNTFRNDcuMyAzNS4yNCA0Ni42NyAzNC43OVE0Ni4wNCAzNC4zMyA0NS42NyAzMy42MlE0NS4yOSAzMi45MSA0NS4yOSAzMS44N1E0NS4yOSAzMC43NCA0NS44NCAyOS45OFE0Ni4zOSAyOS4yMSA0Ny4yNCAyOC43NVE0OC4wOCAyOC4yOCA0OS4xMSAyOC4wOVE1MC4xNCAyNy45IDUxLjA4IDI3LjlRNTIuMTUgMjcuOSA1My4xMyAyOC4xM1E1NC4xMSAyOC4zNiA1NC45IDI4Ljg3UTU1LjY5IDI5LjM4IDU2LjIxIDMwLjE5UTU2LjczIDMxLjAxIDU2Ljg3IDMyLjE2SDUzLjY4UTUzLjQ2IDMxLjA2IDUyLjY3IDMwLjY5UTUxLjg4IDMwLjMxIDUwLjg3IDMwLjMxUTUwLjU0IDMwLjMxIDUwLjEgMzAuMzdRNDkuNjYgMzAuNDIgNDkuMjcgMzAuNTdRNDguODggMzAuNzEgNDguNjIgMzFRNDguMzUgMzEuMjggNDguMzUgMzEuNzNRNDguMzUgMzIuMjkgNDguNzQgMzIuNjRRNDkuMTIgMzIuOTkgNDkuNzUgMzMuMjJRNTAuMzggMzMuNDUgNTEuMTkgMzMuNjFRNTEuOTkgMzMuNzcgNTIuODUgMzMuOTZRNTMuNjggMzQuMTQgNTQuNDggMzQuNDFRNTUuMjkgMzQuNjggNTUuOTIgMzUuMTNRNTYuNTQgMzUuNTkgNTYuOTMgMzYuMjlRNTcuMzIgMzYuOTggNTcuMzIgMzhRNTcuMzIgMzkuMjMgNTYuNzYgNDAuMDlRNTYuMiA0MC45NSA1NS4zIDQxLjQ4UTU0LjQgNDIuMDIgNTMuMyA0Mi4yNlE1Mi4yMSA0Mi41IDUxLjEzIDQyLjVRNDkuODIgNDIuNSA0OC43MSA0Mi4yMVE0Ny42IDQxLjkxIDQ2Ljc4IDQxLjMxUTQ1Ljk2IDQwLjcxIDQ1LjUgMzkuODFRNDUuMDMgMzguOTEgNDUgMzcuNjhaTTY5IDMyLjkxUTY4LjgxIDMxLjYyIDY3Ljk3IDMwLjk3UTY3LjEyIDMwLjMxIDY1Ljg0IDMwLjMxUTY1LjI1IDMwLjMxIDY0LjU4IDMwLjUxUTYzLjkxIDMwLjcxIDYzLjM1IDMxLjI2UTYyLjc5IDMxLjgxIDYyLjQxIDMyLjc5UTYyLjA0IDMzLjc3IDYyLjA0IDM1LjM1UTYyLjA0IDM2LjIxIDYyLjI0IDM3LjA2UTYyLjQ0IDM3LjkyIDYyLjg4IDM4LjU5UTYzLjMyIDM5LjI2IDY0LjAyIDM5LjY3UTY0LjcxIDQwLjA5IDY1LjcxIDQwLjA5UTY3LjA0IDQwLjA5IDY3LjkyIDM5LjI2UTY4Ljc5IDM4LjQzIDY5IDM2LjkzSDcyLjA1UTcxLjYyIDM5LjYzIDcwIDQxLjA3UTY4LjM4IDQyLjUgNjUuNzEgNDIuNVE2NC4wNyA0Mi41IDYyLjgzIDQxLjk1UTYxLjU4IDQxLjQgNjAuNzIgNDAuNDVRNTkuODcgMzkuNSA1OS40MiAzOC4xOVE1OC45OCAzNi44OCA1OC45OCAzNS4zNVE1OC45OCAzMy43OSA1OS40MSAzMi40M1E1OS44NCAzMS4wNiA2MC43IDMwLjA2UTYxLjU1IDI5LjA1IDYyLjgzIDI4LjQ4UTY0LjEgMjcuOSA2NS44MSAyNy45UTY3LjAyIDI3LjkgNjguMSAyOC4yMVE2OS4xOSAyOC41MiA3MC4wMyAyOS4xM1E3MC44OCAyOS43NSA3MS40MSAzMC42OVE3MS45NSAzMS42MiA3Mi4wNSAzMi45MVpNODYuMTQgMzkuMDRRODYuMTQgMzkuNjEgODYuMjkgMzkuODVRODYuNDQgNDAuMDkgODYuODcgNDAuMDlRODcgNDAuMDkgODcuMTkgNDAuMDlRODcuMzggNDAuMDkgODcuNjIgNDAuMDRWNDIuMTVRODcuNDYgNDIuMjEgODcuMiA0Mi4yN1E4Ni45NSA0Mi4zNCA4Ni42OCA0Mi4zOVE4Ni40MSA0Mi40NSA4Ni4xNCA0Mi40N1E4NS44OCA0Mi41IDg1LjY5IDQyLjVRODQuNzUgNDIuNSA4NC4xMyA0Mi4xMlE4My41MiA0MS43NSA4My4zMyA0MC44MVE4Mi40MiA0MS43IDgxLjA5IDQyLjFRNzkuNzcgNDIuNSA3OC41NCA0Mi41UTc3LjYgNDIuNSA3Ni43NCA0Mi4yNVE3NS44OCA0MS45OSA3NS4yMyA0MS41UTc0LjU3IDQxIDc0LjE4IDQwLjI0UTczLjc5IDM5LjQ3IDczLjc5IDM4LjQ2UTczLjc5IDM3LjE3IDc0LjI2IDM2LjM3UTc0LjczIDM1LjU2IDc1LjUgMzUuMTFRNzYuMjYgMzQuNjUgNzcuMjEgMzQuNDVRNzguMTYgMzQuMjUgNzkuMTIgMzQuMTRRNzkuOTYgMzMuOTggODAuNzEgMzMuOTJRODEuNDYgMzMuODUgODIuMDMgMzMuNjlRODIuNjEgMzMuNTMgODIuOTQgMzMuMTlRODMuMjggMzIuODYgODMuMjggMzIuMTlRODMuMjggMzEuNiA4MyAzMS4yMlE4Mi43MSAzMC44NSA4Mi4zIDMwLjY1UTgxLjg4IDMwLjQ1IDgxLjM4IDMwLjM4UTgwLjg3IDMwLjMxIDgwLjQxIDMwLjMxUTc5LjEyIDMwLjMxIDc4LjI5IDMwLjg1UTc3LjQ2IDMxLjM4IDc3LjM2IDMyLjUxSDc0LjNRNzQuMzggMzEuMTcgNzQuOTUgMzAuMjlRNzUuNTEgMjkuNCA3Ni4zOCAyOC44N1E3Ny4yNSAyOC4zMyA3OC4zNSAyOC4xMlE3OS40NSAyNy45IDgwLjYgMjcuOVE4MS42MiAyNy45IDgyLjYxIDI4LjEyUTgzLjYgMjguMzMgODQuMzkgMjguODFRODUuMTggMjkuMjkgODUuNjYgMzAuMDZRODYuMTQgMzAuODIgODYuMTQgMzEuOTJaTTgzLjA5IDM1LjE5UTgyLjM5IDM1LjY0IDgxLjM4IDM1Ljc0UTgwLjM2IDM1LjgzIDc5LjM0IDM2LjAyUTc4Ljg2IDM2LjEgNzguNCAzNi4yNVE3Ny45NSAzNi4zOSA3Ny42IDM2LjY1UTc3LjI1IDM2LjkgNzcuMDUgMzcuMzJRNzYuODUgMzcuNzMgNzYuODUgMzguMzJRNzYuODUgMzguODMgNzcuMTQgMzkuMThRNzcuNDQgMzkuNTMgNzcuODUgMzkuNzNRNzguMjcgMzkuOTMgNzguNzYgNDAuMDFRNzkuMjYgNDAuMDkgNzkuNjYgNDAuMDlRODAuMTcgNDAuMDkgODAuNzYgMzkuOTZRODEuMzUgMzkuODIgODEuODcgMzkuNVE4Mi4zOSAzOS4xOCA4Mi43NCAzOC42OFE4My4wOSAzOC4xOSA4My4wOSAzNy40NlpNODkuNTIgMjNIOTIuNTdWNDIuMTJIODkuNTJaTTEwNS40IDMzLjk4UTEwNS4zNSAzMy4yNiAxMDUuMDkgMzIuNTlRMTA0Ljg0IDMxLjkyIDEwNC40IDMxLjQyUTEwMy45NiAzMC45MyAxMDMuMzMgMzAuNjJRMTAyLjcgMzAuMzEgMTAxLjkyIDMwLjMxUTEwMS4xMiAzMC4zMSAxMDAuNDYgMzAuNTlROTkuOCAzMC44OCA5OS4zMyAzMS4zN1E5OC44NyAzMS44NyA5OC41OCAzMi41NFE5OC4zIDMzLjIxIDk4LjI4IDMzLjk4Wk05OC4yOCAzNS45OVE5OC4yOCAzNi43OSA5OC41IDM3LjU0UTk4LjczIDM4LjI5IDk5LjE5IDM4Ljg2UTk5LjY0IDM5LjQyIDEwMC4zNCAzOS43NVExMDEuMDQgNDAuMDkgMTAyIDQwLjA5UTEwMy4zNCA0MC4wOSAxMDQuMTYgMzkuNTFRMTA0Ljk3IDM4Ljk0IDEwNS4zNyAzNy43OUgxMDguMjdRMTA4LjAzIDM4LjkxIDEwNy40NCAzOS43OVExMDYuODUgNDAuNjggMTA2LjAyIDQxLjI4UTEwNS4xOSA0MS44OCAxMDQuMTYgNDIuMTlRMTAzLjEyIDQyLjUgMTAyIDQyLjVRMTAwLjM3IDQyLjUgOTkuMTEgNDEuOTZROTcuODUgNDEuNDMgOTYuOTggNDAuNDZROTYuMTEgMzkuNSA5NS42NyAzOC4xNlE5NS4yMiAzNi44MiA5NS4yMiAzNS4yMVE5NS4yMiAzMy43NCA5NS42OSAzMi40MlE5Ni4xNiAzMS4wOSA5Ny4wMyAzMC4wOFE5Ny45IDI5LjA4IDk5LjEzIDI4LjQ5UTEwMC4zNyAyNy45IDEwMS45MiAyNy45UTEwMy41NSAyNy45IDEwNC44NSAyOC41OFExMDYuMTUgMjkuMjcgMTA3LjAxIDMwLjM5UTEwNy44NyAzMS41MiAxMDguMjUgMzIuOThRMTA4LjY0IDM0LjQ0IDEwOC40NiAzNS45OVoiLz4KICA8L2c+Cjwvc3ZnPgo=" alt="ZettaScale">
 </div>
 <div class="slide-diagram">
-<svg xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="1236" height="548" viewbox="0 0 1236 548" role="img" aria-label="Hermes services, Kanban board, Cron schedules, and profiles">
+<svg xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="1275" height="548" viewbox="0 0 1275 548" role="img" aria-label="Hermes services, Kanban board, Cron schedules, and profiles">
   <title>Hermes services, Kanban board, Cron schedules, and profiles</title>
   <style>text { font-family: Helvetica Neue, Arial, sans-serif; } .mono { font-family: SFMono-Regular, Menlo, monospace; }</style>
   <defs>
@@ -1732,12 +1860,12 @@ display:block!important;
         <g id="project-lane-todo" inkscape:label="To Do">
           <rect x="38" y="143" width="125" height="172" rx="6" fill="#e9edf0" stroke="none" />
           <text x="47" y="165" font-size="15" font-weight="680" fill="#485968">To Do</text>
-          <g id="project-card-add-csv-export" inkscape:label="Add CSV export">
+          <g id="project-card-add-csv-export" class="static-kanban-card" inkscape:label="Add CSV export">
             <rect x="43" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
             <text x="49" y="201" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task A</text>
             <text x="49" y="201" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Add CSV export</text>
           </g>
-          <g id="project-card-update-docs" inkscape:label="Update docs">
+          <g id="project-card-update-docs" class="static-kanban-card" inkscape:label="Update docs">
             <rect x="43" y="224" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
             <text x="49" y="248" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task B</text>
             <text x="49" y="248" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Update docs</text>
@@ -1746,7 +1874,7 @@ display:block!important;
         <g id="project-lane-progress" inkscape:label="In Progress">
           <rect x="169" y="143" width="125" height="172" rx="6" fill="#deeefa" stroke="none" />
           <text x="178" y="165" font-size="15" font-weight="680" fill="#1d547e">In Progress</text>
-          <g id="project-card-fix-login-retry" inkscape:label="Fix login retry">
+          <g id="project-card-fix-login-retry" class="static-kanban-card" inkscape:label="Fix login retry">
             <rect x="174" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
             <text x="180" y="201" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task C</text>
             <text x="180" y="201" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Fix login retry</text>
@@ -1755,7 +1883,7 @@ display:block!important;
         <g id="project-lane-review" inkscape:label="Review">
           <rect x="300" y="143" width="125" height="172" rx="6" fill="#fcf0d7" stroke="none" />
           <text x="309" y="165" font-size="15" font-weight="680" fill="#795019">Review</text>
-          <g id="project-card-review-api-change" inkscape:label="Review API change">
+          <g id="project-card-review-api-change" class="static-kanban-card" inkscape:label="Review API change">
             <rect x="305" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
             <text x="311" y="201" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task D</text>
             <text x="311" y="193" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Review API</text>
@@ -1765,10 +1893,31 @@ display:block!important;
         <g id="project-lane-done" inkscape:label="Done">
           <rect x="431" y="143" width="125" height="172" rx="6" fill="#e1efe2" stroke="none" />
           <text x="440" y="165" font-size="15" font-weight="680" fill="#2a653b">Done</text>
-          <g id="project-card-set-up-ci" inkscape:label="Set up CI">
+          <g id="project-card-set-up-ci" class="static-kanban-card" inkscape:label="Set up CI">
             <rect x="436" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
             <text x="442" y="201" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task E</text>
             <text x="442" y="201" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Set up CI</text>
+          </g>
+        </g>
+        <g id="project-animated-kanban-cards" display="none" class="animated-kanban-cards" inkscape:label="Animated cards · slide 4">
+          <g id="project-animated-card-add-csv-export" class="animated-kanban-card moving-kanban-card" inkscape:label="Add CSV export">
+            <rect x="43" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
+            <text x="50" y="193" font-size="12" font-weight="590" fill="#172936">Add CSV export</text>
+            <text x="50" y="208" font-size="10.5" font-weight="570" fill="#1d547e" aria-hidden="true" class="kanban-assignee">@developer</text>
+            <text x="50" y="208" font-size="10.5" font-weight="570" fill="#795019" aria-hidden="true" class="kanban-reviewer-assignee">@reviewer</text>
+            <text x="141" y="192" font-size="12.5" font-weight="400" fill="#ac521c" aria-hidden="true" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif" class="kanban-blocked">🚫</text>
+          </g>
+          <g id="project-animated-card-update-docs" class="animated-kanban-card" inkscape:label="Update docs">
+            <rect x="43" y="224" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
+            <text x="50" y="240" font-size="12" font-weight="590" fill="#172936">Update docs</text>
+            <text x="50" y="255" font-size="10.5" font-weight="570" fill="#1d547e" aria-hidden="true" class="kanban-assignee">@developer</text>
+            <text x="141" y="239" font-size="12.5" font-weight="400" fill="#ac521c" aria-hidden="true" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif" class="kanban-blocked">🚫</text>
+          </g>
+          <g id="project-animated-card-fix-login-retry" class="animated-kanban-card" inkscape:label="Fix login retry">
+            <rect x="43" y="271" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
+            <text x="50" y="287" font-size="12" font-weight="590" fill="#172936">Fix login retry</text>
+            <text x="50" y="302" font-size="10.5" font-weight="570" fill="#1d547e" aria-hidden="true" class="kanban-assignee">@developer</text>
+            <text x="141" y="286" font-size="12.5" font-weight="400" fill="#ac521c" aria-hidden="true" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif" class="kanban-blocked">🚫</text>
           </g>
         </g>
       </g>
@@ -1853,8 +2002,8 @@ display:block!important;
         <g id="project-profile-coordinator-project" class="project-only" inkscape:label="Named role">
           <text x="679" y="440" font-size="22" font-weight="400" fill="#215e50" id="project-profile-coordinator-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">🧑‍💼</text>
           <text x="707" y="439" font-size="22" font-weight="690" fill="#172936">Coordinator</text>
-          <text x="663" y="467" font-size="16" font-weight="400" fill="#496273">Route cards and resolve</text>
-          <text x="663" y="487" font-size="16" font-weight="400" fill="#496273">blockers.</text>
+          <text x="663" y="467" font-size="16" font-weight="400" fill="#496273">Control cards route and</text>
+          <text x="663" y="487" font-size="16" font-weight="400" fill="#496273">resolve blockers</text>
         </g>
         <g id="project-profile-coordinator-overview" display="none" class="overview-only" inkscape:label="Placeholder role">
           <text x="679" y="440" font-size="20" font-weight="400" fill="#215e50" id="project-profile-coordinator-overview-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">👤</text>
@@ -1864,30 +2013,84 @@ display:block!important;
       </g>
     </g>
     <g id="project-project-area" class="project-only" inkscape:label="Project · slides 3 and 4">
-      <g id="project-github-project" inkscape:label="GitHub · kanban-presentation">
-        <rect x="1002" y="101" width="230" height="368" rx="11" fill="#fffefa" stroke="#819c95" stroke-width="1.5" />
-        <image x="1015" y="114" width="23" height="23" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48cGF0aCBkPSJNMTAuMzAzIDE2LjY1MmMtMi44MzctLjM0NC00LjgzNS0yLjM4NS00LjgzNS01LjAyOCAwLTEuMDc0LjM4Ny0yLjIzNSAxLjAzMS0zLjAwOC0uMjc5LS43MDktLjIzNi0yLjIxNC4wODYtMi44MzcuODYtLjEwNyAyLjAyLjM0NCAyLjcwOC45NjcuODE2LS4yNTggMS42NzYtLjM4NiAyLjcyOC0uMzg2IDEuMDUzIDAgMS45MTMuMTI4IDIuNjg2LjM2NS42NjYtLjYwMiAxLjg0OC0xLjA1MyAyLjcwOC0uOTQ2LjMuNTgxLjM0NCAyLjA4NS4wNjQgMi44MTUuNjg4LjgxNyAxLjA1MyAxLjkxMyAxLjA1MyAzLjAzIDAgMi42NDMtMS45OTggNC42NDEtNC44NzcgNS4wMDYuNzMuNDczIDEuMjI0IDEuNTA0IDEuMjI0IDIuNjg2djIuMjM1YzAgLjY0NC41MzcgMS4wMSAxLjE4Mi43NTIgMy44ODktMS40ODMgNi45NC01LjM3MiA2Ljk0LTEwLjE4NSAwLTYuMDgxLTQuOTQyLTExLjA0NC0xMS4wMjItMTEuMDQ0LTYuMDgxIDAtMTAuOTggNC45NjMtMTAuOTggMTEuMDQ0YTEwLjg0IDEwLjg0IDAgMCAwIDcuMTEyIDEwLjIwNmMuNTguMjE1IDEuMTM5LS4xNzIgMS4xMzktLjc1MnYtMS43MTlhMi43NjggMi43NjggMCAwIDEtMS4wMzIuMjE1Yy0xLjQxOCAwLTIuMjU2LS43NzMtMi44NTctMi4yMTMtLjIzNy0uNTgtLjQ5NS0uOTI0LS45ODktLjk4OC0uMjU4LS4wMjItLjM0NC0uMTI5LS4zNDQtLjI1OCAwLS4yNTguNDMtLjQ1MS44Ni0uNDUxLjYyMyAwIDEuMTYuMzg2IDEuNzE5IDEuMTgxLjQzLjYyMy44ODEuOTAzIDEuNDE4LjkwMy41MzcgMCAuODgxLS4xOTQgMS4zNzUtLjY4OC4zNjUtLjM2NS42NDUtLjY4Ny45MDMtLjkwMloiLz48L3N2Zz4="></image>
-        <text x="1046" y="132" font-size="16.8" font-weight="690" fill="#172936">kanban-presentation</text>
+      <g id="project-github-project" inkscape:label="GitHub · ZettaScaleLabs/zetta-zenoh">
+        <rect x="981" y="2" width="290" height="542" rx="11" fill="#fffefa" stroke="#819c95" stroke-width="1.5" />
+        <image x="994" y="15" width="23" height="23" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48cGF0aCBkPSJNMTAuMzAzIDE2LjY1MmMtMi44MzctLjM0NC00LjgzNS0yLjM4NS00LjgzNS01LjAyOCAwLTEuMDc0LjM4Ny0yLjIzNSAxLjAzMS0zLjAwOC0uMjc5LS43MDktLjIzNi0yLjIxNC4wODYtMi44MzcuODYtLjEwNyAyLjAyLjM0NCAyLjcwOC45NjcuODE2LS4yNTggMS42NzYtLjM4NiAyLjcyOC0uMzg2IDEuMDUzIDAgMS45MTMuMTI4IDIuNjg2LjM2NS42NjYtLjYwMiAxLjg0OC0xLjA1MyAyLjcwOC0uOTQ2LjMuNTgxLjM0NCAyLjA4NS4wNjQgMi44MTUuNjg4LjgxNyAxLjA1MyAxLjkxMyAxLjA1MyAzLjAzIDAgMi42NDMtMS45OTggNC42NDEtNC44NzcgNS4wMDYuNzMuNDczIDEuMjI0IDEuNTA0IDEuMjI0IDIuNjg2djIuMjM1YzAgLjY0NC41MzcgMS4wMSAxLjE4Mi43NTIgMy44ODktMS40ODMgNi45NC01LjM3MiA2Ljk0LTEwLjE4NSAwLTYuMDgxLTQuOTQyLTExLjA0NC0xMS4wMjItMTEuMDQ0LTYuMDgxIDAtMTAuOTggNC45NjMtMTAuOTggMTEuMDQ0YTEwLjg0IDEwLjg0IDAgMCAwIDcuMTEyIDEwLjIwNmMuNTguMjE1IDEuMTM5LS4xNzIgMS4xMzktLjc1MnYtMS43MTlhMi43NjggMi43NjggMCAwIDEtMS4wMzIuMjE1Yy0xLjQxOCAwLTIuMjU2LS43NzMtMi44NTctMi4yMTMtLjIzNy0uNTgtLjQ5NS0uOTI0LS45ODktLjk4OC0uMjU4LS4wMjItLjM0NC0uMTI5LS4zNDQtLjI1OCAwLS4yNTguNDMtLjQ1MS44Ni0uNDUxLjYyMyAwIDEuMTYuMzg2IDEuNzE5IDEuMTgxLjQzLjYyMy44ODEuOTAzIDEuNDE4LjkwMy41MzcgMCAuODgxLS4xOTQgMS4zNzUtLjY4OC4zNjUtLjM2NS42NDUtLjY4Ny45MDMtLjkwMloiLz48L3N2Zz4="></image>
+        <text x="1025" y="33" font-size="16.8" font-weight="690" fill="#172936">ZettaScaleLabs/zetta-zenoh</text>
         <g id="project-resource-sources" inkscape:label="Sources">
-          <rect x="1015" y="157" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6" />
-          <text x="1027" y="187" font-size="18" font-weight="600" fill="#172936">Sources</text>
+          <rect x="994" y="60" width="264" height="110" rx="7" fill="#edf4f0" stroke="#becec6" />
+          <text x="1006" y="92" font-size="20" font-weight="650" fill="#172936">Sources</text>
+          <g id="project-sources-graphic" transform="translate(1133 84)" aria-hidden="true" inkscape:label="Sources illustration">
+            <path d="M1 22 V13 H14 L20 19 H34 V44 H1 Z" fill="#cce4d9" stroke="#215e50" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M34 32 H51 M51 10 V54 M51 10 H67 M51 32 H67 M51 54 H67" fill="none" stroke="#215e50" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            <rect x="67" y="2" width="37" height="16" rx="3" fill="#ffffff" stroke="#93bcb0" />
+            <path d="M73 10 H95" fill="none" stroke="#609f8e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            <rect x="67" y="24" width="37" height="16" rx="3" fill="#ffffff" stroke="#93bcb0" />
+            <path d="M73 32 H95" fill="none" stroke="#609f8e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            <rect x="67" y="46" width="37" height="16" rx="3" fill="#ffffff" stroke="#93bcb0" />
+            <path d="M73 54 H95" fill="none" stroke="#609f8e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          </g>
         </g>
         <g id="project-resource-issues" inkscape:label="Issues">
-          <rect x="1015" y="231" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6" />
-          <text x="1027" y="261" font-size="18" font-weight="600" fill="#172936">Issues</text>
+          <rect x="994" y="178" width="264" height="110" rx="7" fill="#edf4f0" stroke="#becec6" />
+          <text x="1006" y="210" font-size="20" font-weight="650" fill="#172936">Issues</text>
+          <g id="project-issues-graphic" transform="translate(1133 202)" aria-hidden="true" inkscape:label="Issues illustration">
+            <rect x="3" y="0" width="101" height="62" rx="6" fill="#ffffff" stroke="#a8c0bb" />
+            <circle cx="18" cy="13" r="4.5" fill="none" stroke="#215e50" stroke-width="2"></circle>
+            <path d="M30 13 H90" fill="none" stroke="#789693" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="18" cy="31" r="4.5" fill="none" stroke="#a46423" stroke-width="2"></circle>
+            <path d="M30 31 H76" fill="none" stroke="#789693" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="18" cy="49" r="4.5" fill="none" stroke="#176d91" stroke-width="2"></circle>
+            <path d="M30 49 H90" fill="none" stroke="#789693" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+          </g>
         </g>
         <g id="project-resource-prs" inkscape:label="PRs">
-          <rect x="1015" y="305" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6" />
-          <text x="1027" y="335" font-size="18" font-weight="600" fill="#172936">PRs</text>
+          <rect x="994" y="296" width="264" height="110" rx="7" fill="#edf4f0" stroke="#becec6" />
+          <text x="1006" y="328" font-size="20" font-weight="650" fill="#172936">PRs</text>
+          <g id="project-prs-graphic" transform="translate(1133 320)" aria-hidden="true" inkscape:label="PRs illustration">
+            <path d="M7 43 H102" fill="none" stroke="#215e50" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M24 43 C34 43 33 16 48 16 H66 C82 16 81 43 94 43" fill="none" stroke="#176d91" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="7" cy="43" r="4" fill="#ffffff" stroke="#215e50" stroke-width="2"></circle>
+            <circle cx="24" cy="43" r="4" fill="#ffffff" stroke="#215e50" stroke-width="2"></circle>
+            <circle cx="53" cy="16" r="4" fill="#ffffff" stroke="#176d91" stroke-width="2"></circle>
+            <circle cx="66" cy="16" r="4" fill="#ffffff" stroke="#176d91" stroke-width="2"></circle>
+            <circle cx="94" cy="43" r="4" fill="#ffffff" stroke="#215e50" stroke-width="2"></circle>
+          </g>
         </g>
         <g id="project-resource-wiki" inkscape:label="Wiki">
-          <rect x="1015" y="379" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6" />
-          <text x="1027" y="409" font-size="18" font-weight="600" fill="#172936">Wiki</text>
+          <rect x="994" y="414" width="264" height="110" rx="7" fill="#edf4f0" stroke="#becec6" />
+          <text x="1006" y="446" font-size="20" font-weight="650" fill="#172936">Wiki</text>
+          <g id="project-wiki-graphic" transform="translate(1133 438)" aria-hidden="true" inkscape:label="Wiki illustration">
+            <path d="M4 13 Q27 4 54 18 Q79 4 103 13 V54 Q77 49 54 64 Q27 49 4 54Z" fill="#ffffff" stroke="#215e50" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M54 18 V64 M13 24 Q30 21 45 29 M13 34 Q30 31 45 39 M13 44 Q30 41 45 49 M64 29 Q79 21 94 24 M64 39 Q79 31 94 34 M64 49 Q79 41 94 44" fill="none" stroke="#65988a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+          </g>
         </g>
       </g>
     </g>
   </g>
   <g id="project-workflow-overlays" style="display:none" inkscape:label="Animation overlays · toggle layers to edit" inkscape:groupmode="layer">
+    <g id="project-highlight-kanban" inkscape:label="Kanban activates">
+      <rect x="25" y="99" width="547" height="231" rx="10" fill="none" stroke="#ac521c" stroke-width="2.8" />
+    </g>
+    <g id="project-action-block" data-board="blocked" inkscape:label="Kanban blocks unassigned cards" inkscape:groupmode="layer">
+      <title>Kanban blocks unassigned cards</title>
+      <use href="#project-highlight-kanban" />
+    </g>
+    <g id="project-action-claim" data-board="in-progress" inkscape:label="Kanban starts the first card" inkscape:groupmode="layer">
+      <title>Kanban starts the first card</title>
+      <use href="#project-highlight-kanban" />
+    </g>
+    <g id="project-action-handoff" data-board="review" inkscape:label="Kanban moves the first card to Review" inkscape:groupmode="layer">
+      <title>Kanban moves the first card to Review</title>
+      <use href="#project-highlight-kanban" />
+    </g>
+    <g id="project-action-complete" data-board="done" inkscape:label="Kanban moves the first card to Done" inkscape:groupmode="layer">
+      <title>Kanban moves the first card to Done</title>
+      <use href="#project-highlight-kanban" />
+    </g>
+    <g id="project-action-deactivate" inkscape:label="Kanban deactivates" inkscape:groupmode="layer">
+      <title>Kanban deactivates</title>
+    </g>
     <g id="project-overlays-plan" inkscape:label="Plan overlays" inkscape:groupmode="layer">
       <g id="project-highlight-plan" inkscape:label="Highlight">
         <rect x="35" y="400" width="526" height="31" rx="5" fill="#f9e3ca" stroke="#ac521c" fill-opacity=".34" stroke-width="2.2" />
@@ -1900,24 +2103,32 @@ display:block!important;
         <path d="M571 220 H599 V129 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
         <path d="M571 220 H599 V129 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
         <path d="M571 220 H599 V129 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 178 H963 V145 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 178 H963 V145 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
-        <path d="M1015 178 H963 V145 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 323 H950 V161 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 323 H950 V161 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
-        <path d="M1015 323 H950 V161 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M899 176 H936 V402 H1013" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M899 176 H936 V402 H1013" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-output-end)" />
-        <path d="M899 176 H936 V402 H1013" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <path d="M994 122 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M994 122 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
+        <path d="M994 122 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <g id="project-daily-issues-input" inkscape:label="Issues flow to Architect">
+          <path d="M994 229 H968 V140 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M994 229 H968 V140 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
+          <path d="M994 229 H968 V140 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
+        <path d="M994 345 H952 V156 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M994 345 H952 V156 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
+        <path d="M994 345 H952 V156 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <g id="project-daily-wiki-output" inkscape:label="Architect reports to Wiki">
+          <path d="M899 176 H936 V475 H992" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M899 176 H936 V475 H992" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-output-end)" />
+          <path d="M899 176 H936 V475 H992" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
         <rect x="694" y="13" width="175" height="37" rx="6" fill="#f3f8f2" stroke="#a8c0b1" />
         <text x="782" y="37" font-size="16" font-weight="600" fill="#215e50" text-anchor="middle">Project memory</text>
-        <path d="M737 50 V100" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M737 50 V100" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
-        <path d="M737 50 V100" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M825 102 V52" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M825 102 V52" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-output-end)" />
-        <path d="M825 102 V52" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <text x="1008" y="445" font-size="14" font-weight="560" fill="#215e50">Example report</text>
+        <g id="project-daily-memory-exchange" inkscape:label="Read and write project memory">
+          <path d="M774 50 V100" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M774 50 V100" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
+          <path d="M774 50 V100" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M788 102 V52" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M788 102 V52" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-output-end)" />
+          <path d="M788 102 V52" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
       </g>
     </g>
     <g id="project-overlays-backlog" inkscape:label="Backlog overlays" inkscape:groupmode="layer">
@@ -1928,22 +2139,26 @@ display:block!important;
         <path d="M561 449 H611 V154 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
         <path d="M561 449 H611 V154 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-trigger-end)" />
       </g>
-      <g id="project-flow-backlog" inkscape:label="Data flow">
-        <path d="M571 224 H601 V136 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M571 224 H601 V136 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
-        <path d="M571 224 H601 V136 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M649 154 H615 V244 H573" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M649 154 H615 V244 H573" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-output-end)" />
-        <path d="M649 154 H615 V244 H573" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 248 H960 V133 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 248 H960 V133 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
-        <path d="M1015 248 H960 V133 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 327 H947 V151 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 327 H947 V151 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
-        <path d="M1015 327 H947 V151 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M897 171 H982 V263 H1013" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M897 171 H982 V263 H1013" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-output-end)" />
-        <path d="M897 171 H982 V263 H1013" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+      <g id="project-flow-backlog" data-board="created" inkscape:label="Data flow">
+        <g id="project-backlog-kanban-exchange" inkscape:label="Read and update Kanban">
+          <path d="M571 225 H600 V135 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M571 225 H600 V135 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
+          <path d="M571 225 H600 V135 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M649 149 H614 V239 H573" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M649 149 H614 V239 H573" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-output-end)" />
+          <path d="M649 149 H614 V239 H573" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
+        <g id="project-backlog-issues-exchange" inkscape:label="Read and update Issues">
+          <path d="M994 223 H957 V135 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M994 223 H957 V135 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
+          <path d="M994 223 H957 V135 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M897 149 H943 V237 H992" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M897 149 H943 V237 H992" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-output-end)" />
+          <path d="M897 149 H943 V237 H992" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
+        <path d="M994 344 H929 V165 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M994 344 H929 V165 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
+        <path d="M994 344 H929 V165 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
       </g>
     </g>
     <g id="project-overlays-develop" inkscape:label="Develop overlays" inkscape:groupmode="layer">
@@ -1951,28 +2166,32 @@ display:block!important;
         <rect x="174" y="177" width="115" height="39" rx="5" fill="#f9e3ca" stroke="#ac521c" fill-opacity=".34" stroke-width="2.2" />
       </g>
       <g id="project-trigger-develop" inkscape:label="Static trigger">
-        <path d="M231 217 V264 H612 V242 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M231 217 V264 H612 V242 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-trigger-end)" />
+        <path d="M231 217 V242 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M231 217 V242 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-trigger-end)" />
       </g>
       <g id="project-flow-develop" inkscape:label="Data flow">
-        <path d="M216 217 V259 H597 V233 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M216 217 V259 H597 V233 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
-        <path d="M216 217 V259 H597 V233 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M649 257 H608 V277 H247 V218" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M649 257 H608 V277 H247 V218" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-output-end)" />
-        <path d="M649 257 H608 V277 H247 V218" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 171 H958 V224 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 171 H958 V224 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
-        <path d="M1015 171 H958 V224 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 246 H947 V238 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 246 H947 V238 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
-        <path d="M1015 246 H947 V238 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M897 252 H983 V193 H1013" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M897 252 H983 V193 H1013" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-output-end)" />
-        <path d="M897 252 H983 V193 H1013" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M897 268 H971 V326 H1013" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M897 268 H971 V326 H1013" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-output-end)" />
-        <path d="M897 268 H971 V326 H1013" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <g id="project-develop-card-exchange" inkscape:label="Read and update the assigned card">
+          <path d="M226 217 V240 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M226 217 V240 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
+          <path d="M226 217 V240 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M649 254 H212 V218" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M649 254 H212 V218" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-output-end)" />
+          <path d="M649 254 H212 V218" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
+        <g id="project-develop-sources-exchange" inkscape:label="Read and update Sources">
+          <path d="M994 112 H947 V222 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M994 112 H947 V222 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
+          <path d="M994 112 H947 V222 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M897 236 H961 V126 H992" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M897 236 H961 V126 H992" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-output-end)" />
+          <path d="M897 236 H961 V126 H992" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
+        <path d="M994 252 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M994 252 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
+        <path d="M994 252 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <path d="M897 270 H939 V342 H992" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M897 270 H939 V342 H992" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-output-end)" />
+        <path d="M897 270 H939 V342 H992" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
       </g>
     </g>
     <g id="project-overlays-review" inkscape:label="Review overlays" inkscape:groupmode="layer">
@@ -1980,22 +2199,24 @@ display:block!important;
         <rect x="305" y="177" width="115" height="39" rx="5" fill="#f9e3ca" stroke="#ac521c" fill-opacity=".34" stroke-width="2.2" />
       </g>
       <g id="project-trigger-review" inkscape:label="Static trigger">
-        <path d="M363 217 V274 H610 V343 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M363 217 V274 H610 V343 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-trigger-end)" />
+        <path d="M363 217 V317 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M363 217 V317 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-trigger-end)" />
       </g>
       <g id="project-flow-review" inkscape:label="Data flow">
-        <path d="M348 217 V257 H598 V335 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M348 217 V257 H598 V335 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
-        <path d="M348 217 V257 H598 V335 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M649 355 H614 V280 H379 V218" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M649 355 H614 V280 H379 V218" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-output-end)" />
-        <path d="M649 355 H614 V280 H379 V218" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 187 H975 V337 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 187 H975 V337 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
-        <path d="M1015 187 H975 V337 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 331 H954 V356 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 331 H954 V356 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
-        <path d="M1015 331 H954 V356 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <g id="project-review-card-exchange" inkscape:label="Read and update the review card">
+          <path d="M365 217 V309 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M365 217 V309 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
+          <path d="M365 217 V309 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M649 323 H351 V218" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M649 323 H351 V218" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-output-end)" />
+          <path d="M649 323 H351 V218" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
+        <path d="M994 119 H966 V332 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M994 119 H966 V332 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
+        <path d="M994 119 H966 V332 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <path d="M994 355 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M994 355 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
+        <path d="M994 355 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
       </g>
     </g>
     <g id="project-overlays-coordinate" inkscape:label="Coordinate overlays" inkscape:groupmode="layer">
@@ -2006,13 +2227,15 @@ display:block!important;
         <path d="M561 484 H606 V448 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
         <path d="M561 484 H606 V448 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-trigger-end)" />
       </g>
-      <g id="project-flow-coordinate" inkscape:label="Data flow">
-        <path d="M571 273 H599 V439 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M571 273 H599 V439 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
-        <path d="M571 273 H599 V439 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M649 458 H615 V293 H573" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M649 458 H615 V293 H573" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-output-end)" />
-        <path d="M649 458 H615 V293 H573" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+      <g id="project-flow-coordinate" data-board="assigned" inkscape:label="Data flow">
+        <g id="project-coordinate-kanban-exchange" inkscape:label="Read and update Kanban">
+          <path d="M571 278 H612 V435 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M571 278 H612 V435 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-input-end)" />
+          <path d="M571 278 H612 V435 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M649 449 H598 V292 H573" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M649 449 H598 V292 H573" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#project-output-end)" />
+          <path d="M649 449 H598 V292 H573" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
       </g>
     </g>
   </g>
@@ -2033,13 +2256,13 @@ overflow: hidden!important;
 display:block!important;
 }</style></aside>
 </section>
-<section id="how-the-board-cron-and-profiles-connect" class="slide level2">
-<h2>How the board, cron and profiles connect</h2>
+<section id="workflow-animation" class="slide level2">
+<h2>Hermes Kanban Workflow plugin</h2>
 <div class="deck-brand">
 <img role="img" aria-label="ZettaScale" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMTIgNDYiIHJvbGU9ImltZyIgYXJpYS1sYWJlbGxlZGJ5PSJ6ZXR0YS1zY2FsZS1sb2dvLXRpdGxlIHpldHRhLXNjYWxlLWxvZ28tZGVzYyI+CiAgPHRpdGxlIGlkPSJ6ZXR0YS1zY2FsZS1sb2dvLXRpdGxlIj5aZXR0YSBTY2FsZSBsb2dvPC90aXRsZT4KICA8ZGVzYyBpZD0iemV0dGEtc2NhbGUtbG9nby1kZXNjIj5BIHJldXNhYmxlIFpldHRhIFNjYWxlIGxvZ28gbWFyayBhbmQgd29yZG1hcmsuPC9kZXNjPgogIDxnIGlkPSJ6ZXR0YS1zY2FsZS1sb2dvIj4KICAgIDxwYXRoIGZpbGw9IiMxNDdkZmYiIGZpbGwtcnVsZT0iZXZlbm9kZCIgZD0iTTkuMjggMCBIMzYuOTMgQTM4IDM4IDAgMCAxIDM2Ljc4IDUuNDIgQTMwIDMwIDAgMCAxIDM1LjY1IDEwLjI4IEEyMiAyMiAwIDAgMSAzMy41NiAxNC43IEExOCAxOCAwIDAgMSAyOS45MyAxOC45NiBMMzIuNjIgMjAuNjEgQTEyIDEyIDAgMCAxIDM0LjM4IDIyLjQ0IEExMS41IDExLjUgMCAwIDEgMzYuNDUgMjguMTYgQTExLjggMTEuOCAwIDAgMSAzNS45NSAzNC40NSBBMTIuOCAxMi44IDAgMCAxIDMyLjQ3IDM5LjgzIEExNCAxNCAwIDAgMSAyNy40MiA0MS45NiBIMCBBMzggMzggMCAwIDEgLjA3IDM2LjczIEEyNSAyNSAwIDAgMSAxLjMxIDMxLjQyIEEyMSAyMSAwIDAgMSAzLjgyIDI2LjUyIEw2LjkyIDIzIEw0LjEyIDIxLjI0IEExNiAxNiAwIDAgMSAyLjMyIDE5LjMgQTE1LjUgMTUuNSAwIDAgMSAuMDQgMTAuMDYgQTExLjQgMTEuNCAwIDAgMSA1Ljk5IDEuMDggQTE4IDE4IDAgMCAxIDkuMjggMCBaIE0zMi4yOSA1LjE2IEExOCAxOCAwIDAgMSAyOC45NiAxMy4wNSBBMTYgMTAuOCAwIDAgMSAyMS42NiAxOC4yNSBIOC43MiBBNi41NSA2LjU1IDAgMCAxIDQuNTYgMTMuMzUgQTcuMDUgNy4wNSAwIDAgMSA1LjEzIDguNTMgQTggOCAwIDAgMSA4LjIzIDUuMzUgSDMyLjI5IFogTTMyLjI5IDI4LjQyIEE2Ljk1IDYuOTUgMCAwIDEgMjguNzMgMzYuNTggSDQuNjQgQTIxLjMgMjEuMyAwIDAgMSA4LjA0IDI4LjcyIEExOS40IDkuMiAwIDAgMSAxNS4wNCAyMy42NSBBNTAgOCAwIDAgMSAyOC4wNiAyMy42NyBBNi45IDYuOSAwIDAgMSAzMi4yOSAyOC40MiBaIi8+CiAgICA8cGF0aCBmaWxsPSIjMGIxNjQxIiBkPSJNNDUgMTUuMyA1Mi43NCA3LjE0VjcuMDhINDUuMzZWNC4xOUg1Ny4xVjcuNDdMNDkuMjggMTUuNzVINTcuNDdWMTguNjRINDVaTTYyLjgzIDEyLjY4UTYzLjAxIDE0LjMgNjQuMDkgMTUuMjFRNjUuMTcgMTYuMTEgNjYuNzEgMTYuMTFRNjguMDYgMTYuMTEgNjguOTggMTUuNTVRNjkuOSAxNSA3MC41OSAxNC4xNUw3My4xOCAxNi4xMVE3MS45MiAxNy42OCA3MC4zNSAxOC4zNFE2OC43OSAxOSA2Ny4wNyAxOVE2NS40NSAxOSA2NCAxOC40NlE2Mi41NSAxNy45MiA2MS41IDE2LjkyUTYwLjQ1IDE1LjkzIDU5LjgzIDE0LjUzUTU5LjIxIDEzLjEzIDU5LjIxIDExLjQxUTU5LjIxIDkuNyA1OS44MyA4LjNRNjAuNDUgNi45IDYxLjUgNS45UTYyLjU1IDQuOTEgNjQgNC4zN1E2NS40NSAzLjgyIDY3LjA3IDMuODJRNjguNTggMy44MiA2OS44MyA0LjM1UTcxLjA4IDQuODggNzEuOTYgNS44N1E3Mi44NSA2Ljg3IDczLjM1IDguMzNRNzMuODUgOS43OSA3My44NSAxMS42OFYxMi42OFpNNzAuMjMgOS45N1E3MC4yIDguMzcgNjkuMjQgNy40NVE2OC4yOCA2LjUzIDY2LjU2IDYuNTNRNjQuOTMgNi41MyA2My45OCA3LjQ3UTYzLjA0IDguNCA2Mi44MyA5Ljk3Wk03NC45MyA3LjI2VjQuMTlINzcuOTFWMEg4MS41MlY0LjE5SDg1LjVWNy4yNkg4MS41MlYxMy41OFE4MS41MiAxNC42NiA4MS45MyAxNS4zUTgyLjM0IDE1LjkzIDgzLjU0IDE1LjkzUTg0LjAyIDE1LjkzIDg0LjYgMTUuODJRODUuMTcgMTUuNzIgODUuNSAxNS40OFYxOC41MlE4NC45MyAxOC43OSA4NC4xIDE4Ljg5UTgzLjI3IDE5IDgyLjY0IDE5UTgxLjE5IDE5IDgwLjI3IDE4LjY4UTc5LjM2IDE4LjM3IDc4LjgzIDE3LjcyUTc4LjMgMTcuMDcgNzguMTEgMTYuMTFRNzcuOTEgMTUuMTUgNzcuOTEgMTMuODhWNy4yNlpNODYuMDQgNy4yNlY0LjE5SDg5LjAyVjBIOTIuNjRWNC4xOUg5Ni42MVY3LjI2SDkyLjY0VjEzLjU4UTkyLjY0IDE0LjY2IDkzLjA0IDE1LjNROTMuNDUgMTUuOTMgOTQuNjUgMTUuOTNROTUuMTMgMTUuOTMgOTUuNzEgMTUuODJROTYuMjggMTUuNzIgOTYuNjEgMTUuNDhWMTguNTJROTYuMDQgMTguNzkgOTUuMjEgMTguODlROTQuMzggMTkgOTMuNzUgMTlROTIuMyAxOSA5MS4zOSAxOC42OFE5MC40NyAxOC4zNyA4OS45NCAxNy43MlE4OS40MSAxNy4wNyA4OS4yMiAxNi4xMVE4OS4wMiAxNS4xNSA4OS4wMiAxMy44OFY3LjI2Wk0xMDcuODcgMTYuNjVIMTA3Ljc4UTEwNyAxNy44OSAxMDUuNzkgMTguNDRRMTA0LjU5IDE5IDEwMy4xNCAxOVExMDIuMTUgMTkgMTAxLjIgMTguNzNRMTAwLjI1IDE4LjQ2IDk5LjUyIDE3LjkyUTk4Ljc4IDE3LjM3IDk4LjMzIDE2LjU2UTk3Ljg3IDE1Ljc1IDk3Ljg3IDE0LjY2UTk3Ljg3IDEzLjQ5IDk4LjMgMTIuNjZROTguNzIgMTEuODMgOTkuNDMgMTEuMjhRMTAwLjEzIDEwLjcyIDEwMS4wNyAxMC4zOVExMDIgMTAuMDYgMTAzLjAxIDkuODlRMTA0LjAyIDkuNzMgMTA1LjA0IDkuNjhRMTA2LjA2IDkuNjQgMTA2Ljk3IDkuNjRIMTA3Ljg3VjkuMjRRMTA3Ljg3IDcuODkgMTA2Ljk0IDcuMjFRMTA2IDYuNTMgMTA0LjU2IDYuNTNRMTAzLjQyIDYuNTMgMTAyLjQyIDYuOTRRMTAxLjQzIDcuMzUgMTAwLjcxIDguMDRMOTguODEgNi4xNFExMDAuMDEgNC45MSAxMDEuNjIgNC4zN1ExMDMuMjMgMy44MiAxMDQuOTUgMy44MlExMDYuNDkgMy44MiAxMDcuNTQgNC4xN1ExMDguNTkgNC41MiAxMDkuMjkgNS4wNlExMDkuOTggNS42IDExMC4zNiA2LjMxUTExMC43MyA3LjAyIDExMC45IDcuNzRRMTExLjA2IDguNDYgMTExLjA5IDkuMTRRMTExLjEyIDkuODIgMTExLjEyIDEwLjMzVjE4LjY0SDEwNy44N1pNMTA3LjY2IDEyLjE2SDEwNi45MVExMDYuMTYgMTIuMTYgMTA1LjIyIDEyLjIzUTEwNC4yOSAxMi4yOSAxMDMuNDYgMTIuNTFRMTAyLjYzIDEyLjc0IDEwMi4wNiAxMy4xN1ExMDEuNDkgMTMuNjEgMTAxLjQ5IDE0LjM5UTEwMS40OSAxNC45IDEwMS43MSAxNS4yNVExMDEuOTQgMTUuNiAxMDIuMyAxNS44NFExMDIuNjYgMTYuMDggMTAzLjExIDE2LjE4UTEwMy41NyAxNi4yOSAxMDQuMDIgMTYuMjlRMTA1Ljg4IDE2LjI5IDEwNi43NyAxNS40UTEwNy42NiAxNC41MSAxMDcuNjYgMTIuOThaIi8+CiAgICA8cGF0aCBmaWxsPSIjMGIxNjQxIiBkPSJNNDguMDUgMzcuNjhRNDguMTkgMzkuMDIgNDkuMDcgMzkuNTVRNDkuOTYgNDAuMDkgNTEuMTkgNDAuMDlRNTEuNjIgNDAuMDkgNTIuMTcgNDAuMDJRNTIuNzEgMzkuOTYgNTMuMiAzOS43N1E1My42OCAzOS41OCA1My45OSAzOS4yMlE1NC4yOSAzOC44NiA1NC4yNyAzOC4yN1E1NC4yNCAzNy42OCA1My44NCAzNy4zUTUzLjQ0IDM2LjkzIDUyLjgxIDM2LjdRNTIuMTggMzYuNDcgNTEuMzggMzYuMzFRNTAuNTcgMzYuMTUgNDkuNzQgMzUuOTZRNDguODggMzUuNzggNDguMDkgMzUuNTFRNDcuMyAzNS4yNCA0Ni42NyAzNC43OVE0Ni4wNCAzNC4zMyA0NS42NyAzMy42MlE0NS4yOSAzMi45MSA0NS4yOSAzMS44N1E0NS4yOSAzMC43NCA0NS44NCAyOS45OFE0Ni4zOSAyOS4yMSA0Ny4yNCAyOC43NVE0OC4wOCAyOC4yOCA0OS4xMSAyOC4wOVE1MC4xNCAyNy45IDUxLjA4IDI3LjlRNTIuMTUgMjcuOSA1My4xMyAyOC4xM1E1NC4xMSAyOC4zNiA1NC45IDI4Ljg3UTU1LjY5IDI5LjM4IDU2LjIxIDMwLjE5UTU2LjczIDMxLjAxIDU2Ljg3IDMyLjE2SDUzLjY4UTUzLjQ2IDMxLjA2IDUyLjY3IDMwLjY5UTUxLjg4IDMwLjMxIDUwLjg3IDMwLjMxUTUwLjU0IDMwLjMxIDUwLjEgMzAuMzdRNDkuNjYgMzAuNDIgNDkuMjcgMzAuNTdRNDguODggMzAuNzEgNDguNjIgMzFRNDguMzUgMzEuMjggNDguMzUgMzEuNzNRNDguMzUgMzIuMjkgNDguNzQgMzIuNjRRNDkuMTIgMzIuOTkgNDkuNzUgMzMuMjJRNTAuMzggMzMuNDUgNTEuMTkgMzMuNjFRNTEuOTkgMzMuNzcgNTIuODUgMzMuOTZRNTMuNjggMzQuMTQgNTQuNDggMzQuNDFRNTUuMjkgMzQuNjggNTUuOTIgMzUuMTNRNTYuNTQgMzUuNTkgNTYuOTMgMzYuMjlRNTcuMzIgMzYuOTggNTcuMzIgMzhRNTcuMzIgMzkuMjMgNTYuNzYgNDAuMDlRNTYuMiA0MC45NSA1NS4zIDQxLjQ4UTU0LjQgNDIuMDIgNTMuMyA0Mi4yNlE1Mi4yMSA0Mi41IDUxLjEzIDQyLjVRNDkuODIgNDIuNSA0OC43MSA0Mi4yMVE0Ny42IDQxLjkxIDQ2Ljc4IDQxLjMxUTQ1Ljk2IDQwLjcxIDQ1LjUgMzkuODFRNDUuMDMgMzguOTEgNDUgMzcuNjhaTTY5IDMyLjkxUTY4LjgxIDMxLjYyIDY3Ljk3IDMwLjk3UTY3LjEyIDMwLjMxIDY1Ljg0IDMwLjMxUTY1LjI1IDMwLjMxIDY0LjU4IDMwLjUxUTYzLjkxIDMwLjcxIDYzLjM1IDMxLjI2UTYyLjc5IDMxLjgxIDYyLjQxIDMyLjc5UTYyLjA0IDMzLjc3IDYyLjA0IDM1LjM1UTYyLjA0IDM2LjIxIDYyLjI0IDM3LjA2UTYyLjQ0IDM3LjkyIDYyLjg4IDM4LjU5UTYzLjMyIDM5LjI2IDY0LjAyIDM5LjY3UTY0LjcxIDQwLjA5IDY1LjcxIDQwLjA5UTY3LjA0IDQwLjA5IDY3LjkyIDM5LjI2UTY4Ljc5IDM4LjQzIDY5IDM2LjkzSDcyLjA1UTcxLjYyIDM5LjYzIDcwIDQxLjA3UTY4LjM4IDQyLjUgNjUuNzEgNDIuNVE2NC4wNyA0Mi41IDYyLjgzIDQxLjk1UTYxLjU4IDQxLjQgNjAuNzIgNDAuNDVRNTkuODcgMzkuNSA1OS40MiAzOC4xOVE1OC45OCAzNi44OCA1OC45OCAzNS4zNVE1OC45OCAzMy43OSA1OS40MSAzMi40M1E1OS44NCAzMS4wNiA2MC43IDMwLjA2UTYxLjU1IDI5LjA1IDYyLjgzIDI4LjQ4UTY0LjEgMjcuOSA2NS44MSAyNy45UTY3LjAyIDI3LjkgNjguMSAyOC4yMVE2OS4xOSAyOC41MiA3MC4wMyAyOS4xM1E3MC44OCAyOS43NSA3MS40MSAzMC42OVE3MS45NSAzMS42MiA3Mi4wNSAzMi45MVpNODYuMTQgMzkuMDRRODYuMTQgMzkuNjEgODYuMjkgMzkuODVRODYuNDQgNDAuMDkgODYuODcgNDAuMDlRODcgNDAuMDkgODcuMTkgNDAuMDlRODcuMzggNDAuMDkgODcuNjIgNDAuMDRWNDIuMTVRODcuNDYgNDIuMjEgODcuMiA0Mi4yN1E4Ni45NSA0Mi4zNCA4Ni42OCA0Mi4zOVE4Ni40MSA0Mi40NSA4Ni4xNCA0Mi40N1E4NS44OCA0Mi41IDg1LjY5IDQyLjVRODQuNzUgNDIuNSA4NC4xMyA0Mi4xMlE4My41MiA0MS43NSA4My4zMyA0MC44MVE4Mi40MiA0MS43IDgxLjA5IDQyLjFRNzkuNzcgNDIuNSA3OC41NCA0Mi41UTc3LjYgNDIuNSA3Ni43NCA0Mi4yNVE3NS44OCA0MS45OSA3NS4yMyA0MS41UTc0LjU3IDQxIDc0LjE4IDQwLjI0UTczLjc5IDM5LjQ3IDczLjc5IDM4LjQ2UTczLjc5IDM3LjE3IDc0LjI2IDM2LjM3UTc0LjczIDM1LjU2IDc1LjUgMzUuMTFRNzYuMjYgMzQuNjUgNzcuMjEgMzQuNDVRNzguMTYgMzQuMjUgNzkuMTIgMzQuMTRRNzkuOTYgMzMuOTggODAuNzEgMzMuOTJRODEuNDYgMzMuODUgODIuMDMgMzMuNjlRODIuNjEgMzMuNTMgODIuOTQgMzMuMTlRODMuMjggMzIuODYgODMuMjggMzIuMTlRODMuMjggMzEuNiA4MyAzMS4yMlE4Mi43MSAzMC44NSA4Mi4zIDMwLjY1UTgxLjg4IDMwLjQ1IDgxLjM4IDMwLjM4UTgwLjg3IDMwLjMxIDgwLjQxIDMwLjMxUTc5LjEyIDMwLjMxIDc4LjI5IDMwLjg1UTc3LjQ2IDMxLjM4IDc3LjM2IDMyLjUxSDc0LjNRNzQuMzggMzEuMTcgNzQuOTUgMzAuMjlRNzUuNTEgMjkuNCA3Ni4zOCAyOC44N1E3Ny4yNSAyOC4zMyA3OC4zNSAyOC4xMlE3OS40NSAyNy45IDgwLjYgMjcuOVE4MS42MiAyNy45IDgyLjYxIDI4LjEyUTgzLjYgMjguMzMgODQuMzkgMjguODFRODUuMTggMjkuMjkgODUuNjYgMzAuMDZRODYuMTQgMzAuODIgODYuMTQgMzEuOTJaTTgzLjA5IDM1LjE5UTgyLjM5IDM1LjY0IDgxLjM4IDM1Ljc0UTgwLjM2IDM1LjgzIDc5LjM0IDM2LjAyUTc4Ljg2IDM2LjEgNzguNCAzNi4yNVE3Ny45NSAzNi4zOSA3Ny42IDM2LjY1UTc3LjI1IDM2LjkgNzcuMDUgMzcuMzJRNzYuODUgMzcuNzMgNzYuODUgMzguMzJRNzYuODUgMzguODMgNzcuMTQgMzkuMThRNzcuNDQgMzkuNTMgNzcuODUgMzkuNzNRNzguMjcgMzkuOTMgNzguNzYgNDAuMDFRNzkuMjYgNDAuMDkgNzkuNjYgNDAuMDlRODAuMTcgNDAuMDkgODAuNzYgMzkuOTZRODEuMzUgMzkuODIgODEuODcgMzkuNVE4Mi4zOSAzOS4xOCA4Mi43NCAzOC42OFE4My4wOSAzOC4xOSA4My4wOSAzNy40NlpNODkuNTIgMjNIOTIuNTdWNDIuMTJIODkuNTJaTTEwNS40IDMzLjk4UTEwNS4zNSAzMy4yNiAxMDUuMDkgMzIuNTlRMTA0Ljg0IDMxLjkyIDEwNC40IDMxLjQyUTEwMy45NiAzMC45MyAxMDMuMzMgMzAuNjJRMTAyLjcgMzAuMzEgMTAxLjkyIDMwLjMxUTEwMS4xMiAzMC4zMSAxMDAuNDYgMzAuNTlROTkuOCAzMC44OCA5OS4zMyAzMS4zN1E5OC44NyAzMS44NyA5OC41OCAzMi41NFE5OC4zIDMzLjIxIDk4LjI4IDMzLjk4Wk05OC4yOCAzNS45OVE5OC4yOCAzNi43OSA5OC41IDM3LjU0UTk4LjczIDM4LjI5IDk5LjE5IDM4Ljg2UTk5LjY0IDM5LjQyIDEwMC4zNCAzOS43NVExMDEuMDQgNDAuMDkgMTAyIDQwLjA5UTEwMy4zNCA0MC4wOSAxMDQuMTYgMzkuNTFRMTA0Ljk3IDM4Ljk0IDEwNS4zNyAzNy43OUgxMDguMjdRMTA4LjAzIDM4LjkxIDEwNy40NCAzOS43OVExMDYuODUgNDAuNjggMTA2LjAyIDQxLjI4UTEwNS4xOSA0MS44OCAxMDQuMTYgNDIuMTlRMTAzLjEyIDQyLjUgMTAyIDQyLjVRMTAwLjM3IDQyLjUgOTkuMTEgNDEuOTZROTcuODUgNDEuNDMgOTYuOTggNDAuNDZROTYuMTEgMzkuNSA5NS42NyAzOC4xNlE5NS4yMiAzNi44MiA5NS4yMiAzNS4yMVE5NS4yMiAzMy43NCA5NS42OSAzMi40MlE5Ni4xNiAzMS4wOSA5Ny4wMyAzMC4wOFE5Ny45IDI5LjA4IDk5LjEzIDI4LjQ5UTEwMC4zNyAyNy45IDEwMS45MiAyNy45UTEwMy41NSAyNy45IDEwNC44NSAyOC41OFExMDYuMTUgMjkuMjcgMTA3LjAxIDMwLjM5UTEwNy44NyAzMS41MiAxMDguMjUgMzIuOThRMTA4LjY0IDM0LjQ0IDEwOC40NiAzNS45OVoiLz4KICA8L2c+Cjwvc3ZnPgo=" alt="ZettaScale">
 </div>
-<div class="slide-diagram">
-<svg xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="1236" height="548" viewbox="0 0 1236 548" role="img" aria-label="Hermes services, Kanban board, Cron schedules, and profiles">
+<div class="slide-diagram workflow-animated">
+<svg xmlns="http://www.w3.org/2000/svg" xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="1275" height="548" viewbox="0 0 1275 548" role="img" aria-label="Hermes services, Kanban board, Cron schedules, and profiles">
   <title>Hermes services, Kanban board, Cron schedules, and profiles</title>
   <style>text { font-family: Helvetica Neue, Arial, sans-serif; } .mono { font-family: SFMono-Regular, Menlo, monospace; }</style>
   <defs>
@@ -2117,12 +2340,12 @@ display:block!important;
         <g id="workflow-lane-todo" inkscape:label="To Do">
           <rect x="38" y="143" width="125" height="172" rx="6" fill="#e9edf0" stroke="none" />
           <text x="47" y="165" font-size="15" font-weight="680" fill="#485968">To Do</text>
-          <g id="workflow-card-add-csv-export" inkscape:label="Add CSV export">
+          <g id="workflow-card-add-csv-export" class="static-kanban-card" inkscape:label="Add CSV export">
             <rect x="43" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
             <text x="49" y="201" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task A</text>
             <text x="49" y="201" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Add CSV export</text>
           </g>
-          <g id="workflow-card-update-docs" inkscape:label="Update docs">
+          <g id="workflow-card-update-docs" class="static-kanban-card" inkscape:label="Update docs">
             <rect x="43" y="224" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
             <text x="49" y="248" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task B</text>
             <text x="49" y="248" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Update docs</text>
@@ -2131,7 +2354,7 @@ display:block!important;
         <g id="workflow-lane-progress" inkscape:label="In Progress">
           <rect x="169" y="143" width="125" height="172" rx="6" fill="#deeefa" stroke="none" />
           <text x="178" y="165" font-size="15" font-weight="680" fill="#1d547e">In Progress</text>
-          <g id="workflow-card-fix-login-retry" inkscape:label="Fix login retry">
+          <g id="workflow-card-fix-login-retry" class="static-kanban-card" inkscape:label="Fix login retry">
             <rect x="174" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
             <text x="180" y="201" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task C</text>
             <text x="180" y="201" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Fix login retry</text>
@@ -2140,7 +2363,7 @@ display:block!important;
         <g id="workflow-lane-review" inkscape:label="Review">
           <rect x="300" y="143" width="125" height="172" rx="6" fill="#fcf0d7" stroke="none" />
           <text x="309" y="165" font-size="15" font-weight="680" fill="#795019">Review</text>
-          <g id="workflow-card-review-api-change" inkscape:label="Review API change">
+          <g id="workflow-card-review-api-change" class="static-kanban-card" inkscape:label="Review API change">
             <rect x="305" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
             <text x="311" y="201" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task D</text>
             <text x="311" y="193" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Review API</text>
@@ -2150,10 +2373,31 @@ display:block!important;
         <g id="workflow-lane-done" inkscape:label="Done">
           <rect x="431" y="143" width="125" height="172" rx="6" fill="#e1efe2" stroke="none" />
           <text x="440" y="165" font-size="15" font-weight="680" fill="#2a653b">Done</text>
-          <g id="workflow-card-set-up-ci" inkscape:label="Set up CI">
+          <g id="workflow-card-set-up-ci" class="static-kanban-card" inkscape:label="Set up CI">
             <rect x="436" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
             <text x="442" y="201" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task E</text>
             <text x="442" y="201" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Set up CI</text>
+          </g>
+        </g>
+        <g id="workflow-animated-kanban-cards" display="none" class="animated-kanban-cards" inkscape:label="Animated cards · slide 4">
+          <g id="workflow-animated-card-add-csv-export" class="animated-kanban-card moving-kanban-card" inkscape:label="Add CSV export">
+            <rect x="43" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
+            <text x="50" y="193" font-size="12" font-weight="590" fill="#172936">Add CSV export</text>
+            <text x="50" y="208" font-size="10.5" font-weight="570" fill="#1d547e" aria-hidden="true" class="kanban-assignee">@developer</text>
+            <text x="50" y="208" font-size="10.5" font-weight="570" fill="#795019" aria-hidden="true" class="kanban-reviewer-assignee">@reviewer</text>
+            <text x="141" y="192" font-size="12.5" font-weight="400" fill="#ac521c" aria-hidden="true" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif" class="kanban-blocked">🚫</text>
+          </g>
+          <g id="workflow-animated-card-update-docs" class="animated-kanban-card" inkscape:label="Update docs">
+            <rect x="43" y="224" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
+            <text x="50" y="240" font-size="12" font-weight="590" fill="#172936">Update docs</text>
+            <text x="50" y="255" font-size="10.5" font-weight="570" fill="#1d547e" aria-hidden="true" class="kanban-assignee">@developer</text>
+            <text x="141" y="239" font-size="12.5" font-weight="400" fill="#ac521c" aria-hidden="true" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif" class="kanban-blocked">🚫</text>
+          </g>
+          <g id="workflow-animated-card-fix-login-retry" class="animated-kanban-card" inkscape:label="Fix login retry">
+            <rect x="43" y="271" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4" />
+            <text x="50" y="287" font-size="12" font-weight="590" fill="#172936">Fix login retry</text>
+            <text x="50" y="302" font-size="10.5" font-weight="570" fill="#1d547e" aria-hidden="true" class="kanban-assignee">@developer</text>
+            <text x="141" y="286" font-size="12.5" font-weight="400" fill="#ac521c" aria-hidden="true" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif" class="kanban-blocked">🚫</text>
           </g>
         </g>
       </g>
@@ -2238,8 +2482,8 @@ display:block!important;
         <g id="workflow-profile-coordinator-project" class="project-only" inkscape:label="Named role">
           <text x="679" y="440" font-size="22" font-weight="400" fill="#215e50" id="workflow-profile-coordinator-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">🧑‍💼</text>
           <text x="707" y="439" font-size="22" font-weight="690" fill="#172936">Coordinator</text>
-          <text x="663" y="467" font-size="16" font-weight="400" fill="#496273">Route cards and resolve</text>
-          <text x="663" y="487" font-size="16" font-weight="400" fill="#496273">blockers.</text>
+          <text x="663" y="467" font-size="16" font-weight="400" fill="#496273">Control cards route and</text>
+          <text x="663" y="487" font-size="16" font-weight="400" fill="#496273">resolve blockers</text>
         </g>
         <g id="workflow-profile-coordinator-overview" display="none" class="overview-only" inkscape:label="Placeholder role">
           <text x="679" y="440" font-size="20" font-weight="400" fill="#215e50" id="workflow-profile-coordinator-overview-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">👤</text>
@@ -2249,30 +2493,84 @@ display:block!important;
       </g>
     </g>
     <g id="workflow-project-area" class="project-only" inkscape:label="Project · slides 3 and 4">
-      <g id="workflow-github-project" inkscape:label="GitHub · kanban-presentation">
-        <rect x="1002" y="101" width="230" height="368" rx="11" fill="#fffefa" stroke="#819c95" stroke-width="1.5" />
-        <image x="1015" y="114" width="23" height="23" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48cGF0aCBkPSJNMTAuMzAzIDE2LjY1MmMtMi44MzctLjM0NC00LjgzNS0yLjM4NS00LjgzNS01LjAyOCAwLTEuMDc0LjM4Ny0yLjIzNSAxLjAzMS0zLjAwOC0uMjc5LS43MDktLjIzNi0yLjIxNC4wODYtMi44MzcuODYtLjEwNyAyLjAyLjM0NCAyLjcwOC45NjcuODE2LS4yNTggMS42NzYtLjM4NiAyLjcyOC0uMzg2IDEuMDUzIDAgMS45MTMuMTI4IDIuNjg2LjM2NS42NjYtLjYwMiAxLjg0OC0xLjA1MyAyLjcwOC0uOTQ2LjMuNTgxLjM0NCAyLjA4NS4wNjQgMi44MTUuNjg4LjgxNyAxLjA1MyAxLjkxMyAxLjA1MyAzLjAzIDAgMi42NDMtMS45OTggNC42NDEtNC44NzcgNS4wMDYuNzMuNDczIDEuMjI0IDEuNTA0IDEuMjI0IDIuNjg2djIuMjM1YzAgLjY0NC41MzcgMS4wMSAxLjE4Mi43NTIgMy44ODktMS40ODMgNi45NC01LjM3MiA2Ljk0LTEwLjE4NSAwLTYuMDgxLTQuOTQyLTExLjA0NC0xMS4wMjItMTEuMDQ0LTYuMDgxIDAtMTAuOTggNC45NjMtMTAuOTggMTEuMDQ0YTEwLjg0IDEwLjg0IDAgMCAwIDcuMTEyIDEwLjIwNmMuNTguMjE1IDEuMTM5LS4xNzIgMS4xMzktLjc1MnYtMS43MTlhMi43NjggMi43NjggMCAwIDEtMS4wMzIuMjE1Yy0xLjQxOCAwLTIuMjU2LS43NzMtMi44NTctMi4yMTMtLjIzNy0uNTgtLjQ5NS0uOTI0LS45ODktLjk4OC0uMjU4LS4wMjItLjM0NC0uMTI5LS4zNDQtLjI1OCAwLS4yNTguNDMtLjQ1MS44Ni0uNDUxLjYyMyAwIDEuMTYuMzg2IDEuNzE5IDEuMTgxLjQzLjYyMy44ODEuOTAzIDEuNDE4LjkwMy41MzcgMCAuODgxLS4xOTQgMS4zNzUtLjY4OC4zNjUtLjM2NS42NDUtLjY4Ny45MDMtLjkwMloiLz48L3N2Zz4="></image>
-        <text x="1046" y="132" font-size="16.8" font-weight="690" fill="#172936">kanban-presentation</text>
+      <g id="workflow-github-project" inkscape:label="GitHub · ZettaScaleLabs/zetta-zenoh">
+        <rect x="981" y="2" width="290" height="542" rx="11" fill="#fffefa" stroke="#819c95" stroke-width="1.5" />
+        <image x="994" y="15" width="23" height="23" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48cGF0aCBkPSJNMTAuMzAzIDE2LjY1MmMtMi44MzctLjM0NC00LjgzNS0yLjM4NS00LjgzNS01LjAyOCAwLTEuMDc0LjM4Ny0yLjIzNSAxLjAzMS0zLjAwOC0uMjc5LS43MDktLjIzNi0yLjIxNC4wODYtMi44MzcuODYtLjEwNyAyLjAyLjM0NCAyLjcwOC45NjcuODE2LS4yNTggMS42NzYtLjM4NiAyLjcyOC0uMzg2IDEuMDUzIDAgMS45MTMuMTI4IDIuNjg2LjM2NS42NjYtLjYwMiAxLjg0OC0xLjA1MyAyLjcwOC0uOTQ2LjMuNTgxLjM0NCAyLjA4NS4wNjQgMi44MTUuNjg4LjgxNyAxLjA1MyAxLjkxMyAxLjA1MyAzLjAzIDAgMi42NDMtMS45OTggNC42NDEtNC44NzcgNS4wMDYuNzMuNDczIDEuMjI0IDEuNTA0IDEuMjI0IDIuNjg2djIuMjM1YzAgLjY0NC41MzcgMS4wMSAxLjE4Mi43NTIgMy44ODktMS40ODMgNi45NC01LjM3MiA2Ljk0LTEwLjE4NSAwLTYuMDgxLTQuOTQyLTExLjA0NC0xMS4wMjItMTEuMDQ0LTYuMDgxIDAtMTAuOTggNC45NjMtMTAuOTggMTEuMDQ0YTEwLjg0IDEwLjg0IDAgMCAwIDcuMTEyIDEwLjIwNmMuNTguMjE1IDEuMTM5LS4xNzIgMS4xMzktLjc1MnYtMS43MTlhMi43NjggMi43NjggMCAwIDEtMS4wMzIuMjE1Yy0xLjQxOCAwLTIuMjU2LS43NzMtMi44NTctMi4yMTMtLjIzNy0uNTgtLjQ5NS0uOTI0LS45ODktLjk4OC0uMjU4LS4wMjItLjM0NC0uMTI5LS4zNDQtLjI1OCAwLS4yNTguNDMtLjQ1MS44Ni0uNDUxLjYyMyAwIDEuMTYuMzg2IDEuNzE5IDEuMTgxLjQzLjYyMy44ODEuOTAzIDEuNDE4LjkwMy41MzcgMCAuODgxLS4xOTQgMS4zNzUtLjY4OC4zNjUtLjM2NS42NDUtLjY4Ny45MDMtLjkwMloiLz48L3N2Zz4="></image>
+        <text x="1025" y="33" font-size="16.8" font-weight="690" fill="#172936">ZettaScaleLabs/zetta-zenoh</text>
         <g id="workflow-resource-sources" inkscape:label="Sources">
-          <rect x="1015" y="157" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6" />
-          <text x="1027" y="187" font-size="18" font-weight="600" fill="#172936">Sources</text>
+          <rect x="994" y="60" width="264" height="110" rx="7" fill="#edf4f0" stroke="#becec6" />
+          <text x="1006" y="92" font-size="20" font-weight="650" fill="#172936">Sources</text>
+          <g id="workflow-sources-graphic" transform="translate(1133 84)" aria-hidden="true" inkscape:label="Sources illustration">
+            <path d="M1 22 V13 H14 L20 19 H34 V44 H1 Z" fill="#cce4d9" stroke="#215e50" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M34 32 H51 M51 10 V54 M51 10 H67 M51 32 H67 M51 54 H67" fill="none" stroke="#215e50" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            <rect x="67" y="2" width="37" height="16" rx="3" fill="#ffffff" stroke="#93bcb0" />
+            <path d="M73 10 H95" fill="none" stroke="#609f8e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            <rect x="67" y="24" width="37" height="16" rx="3" fill="#ffffff" stroke="#93bcb0" />
+            <path d="M73 32 H95" fill="none" stroke="#609f8e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            <rect x="67" y="46" width="37" height="16" rx="3" fill="#ffffff" stroke="#93bcb0" />
+            <path d="M73 54 H95" fill="none" stroke="#609f8e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          </g>
         </g>
         <g id="workflow-resource-issues" inkscape:label="Issues">
-          <rect x="1015" y="231" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6" />
-          <text x="1027" y="261" font-size="18" font-weight="600" fill="#172936">Issues</text>
+          <rect x="994" y="178" width="264" height="110" rx="7" fill="#edf4f0" stroke="#becec6" />
+          <text x="1006" y="210" font-size="20" font-weight="650" fill="#172936">Issues</text>
+          <g id="workflow-issues-graphic" transform="translate(1133 202)" aria-hidden="true" inkscape:label="Issues illustration">
+            <rect x="3" y="0" width="101" height="62" rx="6" fill="#ffffff" stroke="#a8c0bb" />
+            <circle cx="18" cy="13" r="4.5" fill="none" stroke="#215e50" stroke-width="2"></circle>
+            <path d="M30 13 H90" fill="none" stroke="#789693" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="18" cy="31" r="4.5" fill="none" stroke="#a46423" stroke-width="2"></circle>
+            <path d="M30 31 H76" fill="none" stroke="#789693" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="18" cy="49" r="4.5" fill="none" stroke="#176d91" stroke-width="2"></circle>
+            <path d="M30 49 H90" fill="none" stroke="#789693" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+          </g>
         </g>
         <g id="workflow-resource-prs" inkscape:label="PRs">
-          <rect x="1015" y="305" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6" />
-          <text x="1027" y="335" font-size="18" font-weight="600" fill="#172936">PRs</text>
+          <rect x="994" y="296" width="264" height="110" rx="7" fill="#edf4f0" stroke="#becec6" />
+          <text x="1006" y="328" font-size="20" font-weight="650" fill="#172936">PRs</text>
+          <g id="workflow-prs-graphic" transform="translate(1133 320)" aria-hidden="true" inkscape:label="PRs illustration">
+            <path d="M7 43 H102" fill="none" stroke="#215e50" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M24 43 C34 43 33 16 48 16 H66 C82 16 81 43 94 43" fill="none" stroke="#176d91" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="7" cy="43" r="4" fill="#ffffff" stroke="#215e50" stroke-width="2"></circle>
+            <circle cx="24" cy="43" r="4" fill="#ffffff" stroke="#215e50" stroke-width="2"></circle>
+            <circle cx="53" cy="16" r="4" fill="#ffffff" stroke="#176d91" stroke-width="2"></circle>
+            <circle cx="66" cy="16" r="4" fill="#ffffff" stroke="#176d91" stroke-width="2"></circle>
+            <circle cx="94" cy="43" r="4" fill="#ffffff" stroke="#215e50" stroke-width="2"></circle>
+          </g>
         </g>
         <g id="workflow-resource-wiki" inkscape:label="Wiki">
-          <rect x="1015" y="379" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6" />
-          <text x="1027" y="409" font-size="18" font-weight="600" fill="#172936">Wiki</text>
+          <rect x="994" y="414" width="264" height="110" rx="7" fill="#edf4f0" stroke="#becec6" />
+          <text x="1006" y="446" font-size="20" font-weight="650" fill="#172936">Wiki</text>
+          <g id="workflow-wiki-graphic" transform="translate(1133 438)" aria-hidden="true" inkscape:label="Wiki illustration">
+            <path d="M4 13 Q27 4 54 18 Q79 4 103 13 V54 Q77 49 54 64 Q27 49 4 54Z" fill="#ffffff" stroke="#215e50" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M54 18 V64 M13 24 Q30 21 45 29 M13 34 Q30 31 45 39 M13 44 Q30 41 45 49 M64 29 Q79 21 94 24 M64 39 Q79 31 94 34 M64 49 Q79 41 94 44" fill="none" stroke="#65988a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+          </g>
         </g>
       </g>
     </g>
   </g>
   <g id="workflow-workflow-overlays" style="display:none" inkscape:label="Animation overlays · toggle layers to edit" inkscape:groupmode="layer">
+    <g id="workflow-highlight-kanban" inkscape:label="Kanban activates">
+      <rect x="25" y="99" width="547" height="231" rx="10" fill="none" stroke="#ac521c" stroke-width="2.8" />
+    </g>
+    <g id="workflow-action-block" data-board="blocked" inkscape:label="Kanban blocks unassigned cards" inkscape:groupmode="layer">
+      <title>Kanban blocks unassigned cards</title>
+      <use href="#workflow-highlight-kanban" />
+    </g>
+    <g id="workflow-action-claim" data-board="in-progress" inkscape:label="Kanban starts the first card" inkscape:groupmode="layer">
+      <title>Kanban starts the first card</title>
+      <use href="#workflow-highlight-kanban" />
+    </g>
+    <g id="workflow-action-handoff" data-board="review" inkscape:label="Kanban moves the first card to Review" inkscape:groupmode="layer">
+      <title>Kanban moves the first card to Review</title>
+      <use href="#workflow-highlight-kanban" />
+    </g>
+    <g id="workflow-action-complete" data-board="done" inkscape:label="Kanban moves the first card to Done" inkscape:groupmode="layer">
+      <title>Kanban moves the first card to Done</title>
+      <use href="#workflow-highlight-kanban" />
+    </g>
+    <g id="workflow-action-deactivate" inkscape:label="Kanban deactivates" inkscape:groupmode="layer">
+      <title>Kanban deactivates</title>
+    </g>
     <g id="workflow-overlays-plan" inkscape:label="Plan overlays" inkscape:groupmode="layer">
       <g id="workflow-highlight-plan" inkscape:label="Highlight">
         <rect x="35" y="400" width="526" height="31" rx="5" fill="#f9e3ca" stroke="#ac521c" fill-opacity=".34" stroke-width="2.2" />
@@ -2285,24 +2583,32 @@ display:block!important;
         <path d="M571 220 H599 V129 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
         <path d="M571 220 H599 V129 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
         <path d="M571 220 H599 V129 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 178 H963 V145 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 178 H963 V145 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
-        <path d="M1015 178 H963 V145 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 323 H950 V161 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 323 H950 V161 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
-        <path d="M1015 323 H950 V161 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M899 176 H936 V402 H1013" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M899 176 H936 V402 H1013" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-output-end)" />
-        <path d="M899 176 H936 V402 H1013" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <path d="M994 122 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M994 122 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
+        <path d="M994 122 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <g id="workflow-daily-issues-input" inkscape:label="Issues flow to Architect">
+          <path d="M994 229 H968 V140 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M994 229 H968 V140 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
+          <path d="M994 229 H968 V140 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
+        <path d="M994 345 H952 V156 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M994 345 H952 V156 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
+        <path d="M994 345 H952 V156 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <g id="workflow-daily-wiki-output" inkscape:label="Architect reports to Wiki">
+          <path d="M899 176 H936 V475 H992" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M899 176 H936 V475 H992" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-output-end)" />
+          <path d="M899 176 H936 V475 H992" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
         <rect x="694" y="13" width="175" height="37" rx="6" fill="#f3f8f2" stroke="#a8c0b1" />
         <text x="782" y="37" font-size="16" font-weight="600" fill="#215e50" text-anchor="middle">Project memory</text>
-        <path d="M737 50 V100" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M737 50 V100" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
-        <path d="M737 50 V100" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M825 102 V52" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M825 102 V52" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-output-end)" />
-        <path d="M825 102 V52" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <text x="1008" y="445" font-size="14" font-weight="560" fill="#215e50">Example report</text>
+        <g id="workflow-daily-memory-exchange" inkscape:label="Read and write project memory">
+          <path d="M774 50 V100" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M774 50 V100" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
+          <path d="M774 50 V100" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M788 102 V52" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M788 102 V52" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-output-end)" />
+          <path d="M788 102 V52" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
       </g>
     </g>
     <g id="workflow-overlays-backlog" inkscape:label="Backlog overlays" inkscape:groupmode="layer">
@@ -2313,22 +2619,26 @@ display:block!important;
         <path d="M561 449 H611 V154 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
         <path d="M561 449 H611 V154 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-trigger-end)" />
       </g>
-      <g id="workflow-flow-backlog" inkscape:label="Data flow">
-        <path d="M571 224 H601 V136 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M571 224 H601 V136 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
-        <path d="M571 224 H601 V136 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M649 154 H615 V244 H573" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M649 154 H615 V244 H573" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-output-end)" />
-        <path d="M649 154 H615 V244 H573" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 248 H960 V133 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 248 H960 V133 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
-        <path d="M1015 248 H960 V133 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 327 H947 V151 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 327 H947 V151 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
-        <path d="M1015 327 H947 V151 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M897 171 H982 V263 H1013" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M897 171 H982 V263 H1013" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-output-end)" />
-        <path d="M897 171 H982 V263 H1013" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+      <g id="workflow-flow-backlog" data-board="created" inkscape:label="Data flow">
+        <g id="workflow-backlog-kanban-exchange" inkscape:label="Read and update Kanban">
+          <path d="M571 225 H600 V135 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M571 225 H600 V135 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
+          <path d="M571 225 H600 V135 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M649 149 H614 V239 H573" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M649 149 H614 V239 H573" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-output-end)" />
+          <path d="M649 149 H614 V239 H573" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
+        <g id="workflow-backlog-issues-exchange" inkscape:label="Read and update Issues">
+          <path d="M994 223 H957 V135 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M994 223 H957 V135 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
+          <path d="M994 223 H957 V135 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M897 149 H943 V237 H992" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M897 149 H943 V237 H992" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-output-end)" />
+          <path d="M897 149 H943 V237 H992" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
+        <path d="M994 344 H929 V165 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M994 344 H929 V165 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
+        <path d="M994 344 H929 V165 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
       </g>
     </g>
     <g id="workflow-overlays-develop" inkscape:label="Develop overlays" inkscape:groupmode="layer">
@@ -2336,28 +2646,32 @@ display:block!important;
         <rect x="174" y="177" width="115" height="39" rx="5" fill="#f9e3ca" stroke="#ac521c" fill-opacity=".34" stroke-width="2.2" />
       </g>
       <g id="workflow-trigger-develop" inkscape:label="Static trigger">
-        <path d="M231 217 V264 H612 V242 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M231 217 V264 H612 V242 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-trigger-end)" />
+        <path d="M231 217 V242 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M231 217 V242 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-trigger-end)" />
       </g>
       <g id="workflow-flow-develop" inkscape:label="Data flow">
-        <path d="M216 217 V259 H597 V233 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M216 217 V259 H597 V233 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
-        <path d="M216 217 V259 H597 V233 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M649 257 H608 V277 H247 V218" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M649 257 H608 V277 H247 V218" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-output-end)" />
-        <path d="M649 257 H608 V277 H247 V218" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 171 H958 V224 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 171 H958 V224 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
-        <path d="M1015 171 H958 V224 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 246 H947 V238 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 246 H947 V238 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
-        <path d="M1015 246 H947 V238 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M897 252 H983 V193 H1013" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M897 252 H983 V193 H1013" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-output-end)" />
-        <path d="M897 252 H983 V193 H1013" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M897 268 H971 V326 H1013" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M897 268 H971 V326 H1013" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-output-end)" />
-        <path d="M897 268 H971 V326 H1013" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <g id="workflow-develop-card-exchange" inkscape:label="Read and update the assigned card">
+          <path d="M226 217 V240 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M226 217 V240 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
+          <path d="M226 217 V240 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M649 254 H212 V218" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M649 254 H212 V218" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-output-end)" />
+          <path d="M649 254 H212 V218" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
+        <g id="workflow-develop-sources-exchange" inkscape:label="Read and update Sources">
+          <path d="M994 112 H947 V222 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M994 112 H947 V222 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
+          <path d="M994 112 H947 V222 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M897 236 H961 V126 H992" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M897 236 H961 V126 H992" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-output-end)" />
+          <path d="M897 236 H961 V126 H992" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
+        <path d="M994 252 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M994 252 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
+        <path d="M994 252 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <path d="M897 270 H939 V342 H992" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M897 270 H939 V342 H992" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-output-end)" />
+        <path d="M897 270 H939 V342 H992" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
       </g>
     </g>
     <g id="workflow-overlays-review" inkscape:label="Review overlays" inkscape:groupmode="layer">
@@ -2365,22 +2679,24 @@ display:block!important;
         <rect x="305" y="177" width="115" height="39" rx="5" fill="#f9e3ca" stroke="#ac521c" fill-opacity=".34" stroke-width="2.2" />
       </g>
       <g id="workflow-trigger-review" inkscape:label="Static trigger">
-        <path d="M363 217 V274 H610 V343 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M363 217 V274 H610 V343 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-trigger-end)" />
+        <path d="M363 217 V317 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M363 217 V317 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-trigger-end)" />
       </g>
       <g id="workflow-flow-review" inkscape:label="Data flow">
-        <path d="M348 217 V257 H598 V335 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M348 217 V257 H598 V335 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
-        <path d="M348 217 V257 H598 V335 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M649 355 H614 V280 H379 V218" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M649 355 H614 V280 H379 V218" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-output-end)" />
-        <path d="M649 355 H614 V280 H379 V218" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 187 H975 V337 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 187 H975 V337 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
-        <path d="M1015 187 H975 V337 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M1015 331 H954 V356 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M1015 331 H954 V356 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
-        <path d="M1015 331 H954 V356 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <g id="workflow-review-card-exchange" inkscape:label="Read and update the review card">
+          <path d="M365 217 V309 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M365 217 V309 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
+          <path d="M365 217 V309 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M649 323 H351 V218" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M649 323 H351 V218" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-output-end)" />
+          <path d="M649 323 H351 V218" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
+        <path d="M994 119 H966 V332 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M994 119 H966 V332 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
+        <path d="M994 119 H966 V332 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        <path d="M994 355 H899" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+        <path d="M994 355 H899" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
+        <path d="M994 355 H899" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
       </g>
     </g>
     <g id="workflow-overlays-coordinate" inkscape:label="Coordinate overlays" inkscape:groupmode="layer">
@@ -2391,30 +2707,37 @@ display:block!important;
         <path d="M561 484 H606 V448 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
         <path d="M561 484 H606 V448 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-trigger-end)" />
       </g>
-      <g id="workflow-flow-coordinate" inkscape:label="Data flow">
-        <path d="M571 273 H599 V439 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M571 273 H599 V439 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
-        <path d="M571 273 H599 V439 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
-        <path d="M649 458 H615 V293 H573" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
-        <path d="M649 458 H615 V293 H573" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-output-end)" />
-        <path d="M649 458 H615 V293 H573" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+      <g id="workflow-flow-coordinate" data-board="assigned" inkscape:label="Data flow">
+        <g id="workflow-coordinate-kanban-exchange" inkscape:label="Read and update Kanban">
+          <path d="M571 278 H612 V435 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M571 278 H612 V435 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-input-end)" />
+          <path d="M571 278 H612 V435 H647" fill="none" stroke="#d5fbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+          <path d="M649 449 H598 V292 H573" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86" />
+          <path d="M649 449 H598 V292 H573" fill="none" stroke="#24765e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#workflow-output-end)" />
+          <path d="M649 449 H598 V292 H573" fill="none" stroke="#d7ffeb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 15" class="data-stream" />
+        </g>
       </g>
     </g>
   </g>
-<g class="fragment custom workflow-step" data-fragment-index="0" data-step="plan-trigger"><use href="#workflow-highlight-plan" /><use href="#workflow-trigger-plan" /></g>
-<g class="fragment custom workflow-step" data-fragment-index="1" data-step="plan-flow"><use href="#workflow-highlight-plan" /><use href="#workflow-flow-plan" /></g>
-<g class="fragment custom workflow-step" data-fragment-index="2" data-step="backlog-trigger"><use href="#workflow-highlight-backlog" /><use href="#workflow-trigger-backlog" /></g>
-<g class="fragment custom workflow-step" data-fragment-index="3" data-step="backlog-flow"><use href="#workflow-highlight-backlog" /><use href="#workflow-flow-backlog" /></g>
-<g class="fragment custom workflow-step" data-fragment-index="4" data-step="develop-trigger"><use href="#workflow-highlight-develop" /><use href="#workflow-trigger-develop" /></g>
-<g class="fragment custom workflow-step" data-fragment-index="5" data-step="develop-flow"><use href="#workflow-highlight-develop" /><use href="#workflow-flow-develop" /></g>
-<g class="fragment custom workflow-step" data-fragment-index="6" data-step="review-trigger"><use href="#workflow-highlight-review" /><use href="#workflow-trigger-review" /></g>
-<g class="fragment custom workflow-step" data-fragment-index="7" data-step="review-flow"><use href="#workflow-highlight-review" /><use href="#workflow-flow-review" /></g>
-<g class="fragment custom workflow-step" data-fragment-index="8" data-step="coordinate-trigger"><use href="#workflow-highlight-coordinate" /><use href="#workflow-trigger-coordinate" /></g>
-<g class="fragment custom workflow-step" data-fragment-index="9" data-step="coordinate-flow"><use href="#workflow-highlight-coordinate" /><use href="#workflow-flow-coordinate" /></g></svg>
+<g class="fragment custom workflow-step" data-fragment-index="0" data-step="plan-trigger" data-board="empty" data-title="Architect plan daily work"><use href="#workflow-highlight-plan" /><use href="#workflow-trigger-plan" /></g>
+<g class="fragment custom workflow-step" data-fragment-index="1" data-step="plan-flow" data-board="empty" data-title="Architect plan daily work"><use href="#workflow-highlight-plan" /><use href="#workflow-flow-plan" /></g>
+<g class="fragment custom workflow-step" data-fragment-index="2" data-step="backlog-trigger" data-board="empty" data-title="Architect plan nearest steps"><use href="#workflow-highlight-backlog" /><use href="#workflow-trigger-backlog" /></g>
+<g class="fragment custom workflow-step" data-fragment-index="3" data-step="backlog-flow" data-board="created" data-title="Architect plan nearest steps"><use href="#workflow-highlight-backlog" /><use href="#workflow-flow-backlog" /></g>
+<g class="fragment custom workflow-step" data-fragment-index="4" data-step="block" data-board="blocked" data-title="Problem: kanban blocked the unassigned cards :-("><use href="#workflow-action-block" /></g>
+<g class="fragment custom workflow-step" data-fragment-index="5" data-step="coordinate-trigger" data-board="blocked" data-title="Coordinator resolves the block"><use href="#workflow-highlight-coordinate" /><use href="#workflow-trigger-coordinate" /></g>
+<g class="fragment custom workflow-step" data-fragment-index="6" data-step="coordinate-flow" data-board="assigned" data-title="Coordinator resolves the block"><use href="#workflow-highlight-coordinate" /><use href="#workflow-flow-coordinate" /></g>
+<g class="fragment custom workflow-step" data-fragment-index="7" data-step="claim" data-board="in-progress" data-title="Kanban executes the card by Developer"><use href="#workflow-action-claim" /></g>
+<g class="fragment custom workflow-step" data-fragment-index="8" data-step="develop-trigger" data-board="in-progress" data-title="Developer implements the task"><use href="#workflow-highlight-develop" /><use href="#workflow-trigger-develop" /></g>
+<g class="fragment custom workflow-step" data-fragment-index="9" data-step="develop-flow" data-board="in-progress" data-title="Developer implements the task"><use href="#workflow-highlight-develop" /><use href="#workflow-flow-develop" /></g>
+<g class="fragment custom workflow-step" data-fragment-index="10" data-step="handoff" data-board="review" data-title="Kanban moves the card to Review"><use href="#workflow-action-handoff" /></g>
+<g class="fragment custom workflow-step" data-fragment-index="11" data-step="review-trigger" data-board="review" data-title="Reviewer checks the implementation"><use href="#workflow-highlight-review" /><use href="#workflow-trigger-review" /></g>
+<g class="fragment custom workflow-step" data-fragment-index="12" data-step="review-flow" data-board="review" data-title="Reviewer checks the implementation"><use href="#workflow-highlight-review" /><use href="#workflow-flow-review" /></g>
+<g class="fragment custom workflow-step" data-fragment-index="13" data-step="complete" data-board="done" data-title="Kanban moves the card to Done"><use href="#workflow-action-complete" /></g>
+<g class="fragment custom workflow-step" data-fragment-index="14" data-step="deactivate" data-board="done" data-title="Kanban moves the card to Done"><use href="#workflow-action-deactivate" /></g></svg>
 </div>
 <aside class="notes">
 <p><strong>1:55–3:20</strong></p>
-<p>Cron starts the Architect for project planning. The Architect checks the board and the project, uses what it already knows, and saves the updated plan. A Wiki report is one possible output. The next scheduled pass turns the plan into issues and actionable cards. A card starts the Developer, who uses the project sources and returns changes, a PR, and test evidence. A card in Review starts the Reviewer, who reads the PR and records the outcome on the card. On its own schedule, the Coordinator checks for blockers and updates the board so work can move forward.</p>
+<p>Start with an empty board. Cron starts the Architect to plan the project, then starts a second pass that creates three unassigned cards. Kanban marks them blocked. On its own scheduled pass, the Coordinator assigns them to the Developer profile and clears the blocks. Kanban takes the first card into In Progress. The Developer works from the card and the project sources, then returns a PR and test evidence. Kanban moves that same card into Review and assigns it to the Reviewer. The Reviewer checks the work and records the outcome. Kanban then moves the card to Done. The board settles with the finished card visible.</p>
 <style type="text/css">
 span.MJX_Assistive_MathML {
 position:absolute!important;
@@ -4128,6 +4451,25 @@ window.QuartoSupport = function () {
         }
       });
       </script>
+    <script>
+    document.addEventListener('DOMContentLoaded', () => {
+      const slide = document.getElementById('workflow-animation');
+      const title = slide.querySelector('h2');
+      const openingTitle = title.textContent;
+      title.setAttribute('aria-live', 'polite');
+
+      function updateTitle() {
+        const activeStep = slide.querySelector('.workflow-step.current-fragment');
+        const nextTitle = activeStep?.dataset.title || openingTitle;
+        if (title.textContent !== nextTitle) title.textContent = nextTitle;
+      }
+
+      for (const event of ['ready', 'slidechanged', 'fragmentshown', 'fragmenthidden']) {
+        Reveal.on(event, updateTitle);
+      }
+      updateTitle();
+    });
+    </script>
     
 
 </body></html>

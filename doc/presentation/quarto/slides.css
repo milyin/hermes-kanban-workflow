@@ -10,7 +10,7 @@
 .reveal .slides { text-align: left; }
 .reveal .slides > section { box-sizing: border-box; padding: 18px 22px 0; }
 .reveal .slides h2 {
-  font-size: 51px;
+  font-size: 48px;
   font-weight: 720;
   letter-spacing: -.042em;
   line-height: 1.08;
@@ -70,8 +70,42 @@
 .reveal .slides section .workflow-step { visibility: hidden; opacity: 0; transition: none; }
 .reveal .slides section .workflow-step.current-fragment { visibility: visible; opacity: 1; }
 
+/* Only the animated view replaces the static example cards with a live board. */
+.workflow-animated .static-kanban-card { display: none; }
+.workflow-animated .animated-kanban-cards { display: inline !important; }
+.animated-kanban-card { --kanban-stagger: 0s; opacity: 0; visibility: hidden; transition: transform .6s ease, opacity .22s ease; }
+.animated-kanban-card:nth-child(2) { --kanban-stagger: .34s; }
+.animated-kanban-card:nth-child(3) { --kanban-stagger: .68s; }
+.kanban-blocked, .kanban-assignee { opacity: 0; transition: opacity .22s ease; }
+.workflow-animated svg:has(.workflow-step.current-fragment[data-board]:not([data-board="empty"])) .animated-kanban-card {
+  opacity: 1;
+  visibility: visible;
+}
+.workflow-animated svg:has(.current-fragment[data-step="backlog-flow"]) .animated-kanban-card {
+  transition-delay: 0s, var(--kanban-stagger);
+}
+.workflow-animated svg:has(.workflow-step.current-fragment[data-board="blocked"]) .kanban-blocked,
+.workflow-animated svg:has(.workflow-step.current-fragment[data-board]:not([data-board="empty"], [data-board="created"], [data-board="blocked"])) .kanban-assignee {
+  opacity: 1;
+}
+.workflow-animated svg:has(.current-fragment[data-step="block"]) .kanban-blocked,
+.workflow-animated svg:has(.current-fragment[data-step="coordinate-flow"]) :is(.kanban-blocked, .kanban-assignee) {
+  transition-delay: var(--kanban-stagger);
+}
+.workflow-animated svg:has(.workflow-step.current-fragment[data-board="in-progress"]) .moving-kanban-card { transform: translateX(131px); }
+.workflow-animated svg:has(.workflow-step.current-fragment[data-board="review"]) .moving-kanban-card { transform: translateX(262px); }
+.workflow-animated svg:has(.workflow-step.current-fragment[data-board="done"]) .moving-kanban-card { transform: translateX(393px); }
+.kanban-reviewer-assignee { visibility: hidden; }
+.workflow-animated svg:has(.workflow-step.current-fragment:is([data-board="review"], [data-board="done"])) .moving-kanban-card .kanban-assignee {
+  visibility: hidden;
+}
+.workflow-animated svg:has(.workflow-step.current-fragment:is([data-board="review"], [data-board="done"])) .kanban-reviewer-assignee {
+  visibility: visible;
+}
+
 @keyframes move-data { to { stroke-dashoffset: -19; } }
 .data-stream { animation: move-data .85s linear infinite; }
 @media (prefers-reduced-motion: reduce) {
   .data-stream { animation: none; }
+  .animated-kanban-card, .kanban-blocked, .kanban-assignee { transition-duration: 0s; }
 }
