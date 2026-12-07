@@ -3,7 +3,8 @@
 from PIL import Image
 from pptx import Presentation
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
-from pptx.oxml.ns import qn
+from pptx.oxml import parse_xml
+from pptx.oxml.ns import nsdecls, qn
 from pptx.oxml.xmlchemy import OxmlElement
 from pptx.shapes.shapetree import SlideShapes
 
@@ -44,37 +45,77 @@ def opening(shapes, columns):
             artwork.name = column['alt']
 
 
-def export_powerpoint(model, output):
+def add_workflow_transition(slide, duration):
+    # Older viewers use a fade when they do not recognize PowerPoint's Morph extension.
+    transition = parse_xml(f'''
+        <mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+          <mc:Choice xmlns:p159="http://schemas.microsoft.com/office/powerpoint/2015/09/main" Requires="p159">
+            <p:transition {nsdecls('p')} xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main"
+                          p14:dur="{duration}">
+              <p159:morph option="byObject"/>
+            </p:transition>
+          </mc:Choice>
+          <mc:Fallback>
+            <p:transition {nsdecls('p')} spd="fast">
+              <p:fade/>
+            </p:transition>
+          </mc:Fallback>
+        </mc:AlternateContent>''')
+    slide._element.append(transition)
+
+
+def add_slide(deck, spec, step=None):
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    step_id = step['id'] if step is not None else None
+    slide.name = f"{spec['id']}-{step_id}" if step_id else spec['id']
+    layout = spec.get('layout', '')
+    animation = spec.get('animation')
+    titles = [spec['title']]
+    if step is not None:
+        titles = [step['title']]
+    elif animation:
+        titles.extend(entry['title'] for entry in animation['steps'])
+    title_shapes = {}
+    for title in dict.fromkeys(titles):
+        if layout == 'closing':
+            shape = text_box(slide.shapes, 30, 103, 250, 230, 48, title, bold=True, wrap=True, tracking=-145)
+        else:
+            shape = text_box(slide.shapes, 22, 23, 1080, 62, 48, title, bold=True, tracking=-155)
+        shape.name = 'Title' if step is not None or title == spec['title'] else title
+        title_shapes[title] = shape
+    if spec.get('columns'):
+        opening(slide.shapes, spec['columns'])
+    else:
+        drawing = Drawing(spec['diagram'], 'animation' if animation else layout, spec.get('view_width'))
+        drawing.draw(slide.shapes, animation, step=step)
+        if step is not None:
+            duration = max((effect['duration_ms'] for effect in step['effects'] if effect['kind'] == 'move'), default=0)
+            if duration:
+                add_workflow_transition(slide, duration)
+        elif animation:
+            add_animation(slide, drawing, animation, title_shapes, spec['title'])
+    notes = spec['notes'].replace('**', '')
+    if spec.get('diagram'):
+        notes += '\n\nEmoji artwork: Twemoji by Twitter, Inc. and contributors (CC BY 4.0). https://github.com/jdecked/twemoji'
+    slide.notes_slide.notes_text_frame.text = notes
+
+
+def export_powerpoint(model, output, *, web=False):
     deck = Presentation()
     deck.slide_width = pixel(CANVAS_WIDTH)
     deck.slide_height = pixel(CANVAS_HEIGHT)
     deck.core_properties.title = 'Hermes Kanban'
-    apply_template(deck.slide_masters[0], model['template'])
+    apply_template(deck.slide_masters[0], {} if web else model['template'])
     for spec in model['slides']:
-        slide = deck.slides.add_slide(deck.slide_layouts[6])
-        slide.name = spec['id']
-        layout = spec.get('layout', '')
         animation = spec.get('animation')
-        titles = [spec['title'], *(step['title'] for step in animation['steps'])] if animation else [spec['title']]
-        title_shapes = {}
-        for title in dict.fromkeys(titles):
-            if layout == 'closing':
-                shape = text_box(slide.shapes, 30, 103, 250, 230, 48, title, bold=True, wrap=True, tracking=-145)
-            else:
-                shape = text_box(slide.shapes, 22, 23, 1080, 62, 48, title, bold=True, tracking=-155)
-            shape.name = 'Title' if title == spec['title'] else title
-            title_shapes[title] = shape
-        if spec.get('columns'):
-            opening(slide.shapes, spec['columns'])
+        if web and animation:
+            initial = dict(id=None, title=spec['title'], overlays=[], streams=[],
+                           visible=dict.fromkeys(animation['initial_hidden'], False), positions={}, effects=[])
+            add_slide(deck, spec, initial)
+            for step in animation['steps']:
+                add_slide(deck, spec, step)
         else:
-            drawing = Drawing(spec['diagram'], 'animation' if animation else layout, spec.get('view_width'))
-            drawing.draw(slide.shapes, animation)
-            if animation:
-                add_animation(slide, drawing, animation, title_shapes, spec['title'])
-        notes = spec['notes'].replace('**', '')
-        if spec.get('diagram'):
-            notes += '\n\nEmoji artwork: Twemoji by Twitter, Inc. and contributors (CC BY 4.0). https://github.com/jdecked/twemoji'
-        slide.notes_slide.notes_text_frame.text = notes
+            add_slide(deck, spec)
 
     # python-pptx creates the notes master relationship without listing it in
     # presentation.xml. Keynote requires the list to import a deck with notes.

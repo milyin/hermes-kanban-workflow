@@ -17,6 +17,7 @@ def main():
     parser.add_argument('--format', choices=('all', 'html', 'pptx'), default='all')
     parser.add_argument('--no-background', action='store_true', help='omit the template background and keep the logo')
     parser.add_argument('--no-template', action='store_true', help='omit both the template background and the logo')
+    parser.add_argument('--pptx-web', action='store_true', help='build a logo-free PowerPoint with one slide per workflow step')
     parser.add_argument('--output-dir', type=Path, help='place both generated files in this directory')
     parser.add_argument('--quarto', default='quarto', help='Quarto executable used for HTML')
     args = parser.parse_args()
@@ -56,8 +57,8 @@ def main():
     if args.format in ('all', 'pptx'):
         from powerpoint import export_powerpoint
 
-        output = output_dir / (name + '.pptx')
-        export_powerpoint(model, output)
+        output = output_dir / ('hermes-kanban-web.pptx' if args.pptx_web else name + '.pptx')
+        export_powerpoint(model, output, web=args.pptx_web)
         print(output)
 
 

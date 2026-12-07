@@ -141,19 +141,38 @@ class Drawing:
         self.scale = content_width / width
         self.placement = Matrix(f'scale({self.scale}) translate({left / self.scale} {top / self.scale})')
 
-    def draw(self, shapes, animation=None):
+    def draw(self, shapes, animation=None, *, step=None):
         self.animation_targets = set(animation['initial_hidden']) if animation else set()
         for node in self.root:
             if node.get('id') == 'workflow-overlays':
                 continue
             self.render(node, shapes, self.placement)
         if animation:
-            overlay_ids = dict.fromkeys(overlay for step in animation['steps'] for overlay in step['overlays'])
-            stream_ids = {stream for step in animation['steps'] for stream in step['streams']}
+            steps = animation['steps'] if step is None else [step]
+            overlay_ids = dict.fromkeys(overlay for entry in steps for overlay in entry['overlays'])
+            stream_ids = {stream for entry in steps for stream in entry['streams']}
             for id in overlay_ids:
                 self.render(self.objects[id], shapes, self.placement)
                 if id in stream_ids:
                     self.streams_by_id[id] = self.stream_particles(shapes, self.objects[id])
+        if step is not None:
+            self.apply_step(step)
+
+    def apply_step(self, step):
+        for target, visible in step['visible'].items():
+            shape = self.shapes_by_id[target]
+            if visible:
+                # PowerPoint pairs objects with the same !! name for Morph.
+                shape.name = '!!' + target
+            else:
+                element = shape._element
+                element.getparent().remove(element)
+        for card, (x, y) in step['positions'].items():
+            for target in (card, *self.card_markers.get(card, {})):
+                if step['visible'][target]:
+                    shape = self.shapes_by_id[target]
+                    shape.left += pixel(x * self.scale)
+                    shape.top += pixel(y * self.scale)
 
     def render(self, node, shapes, matrix, hyperlink=None):
         tag = node.tag.removeprefix(SVG)

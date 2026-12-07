@@ -10,6 +10,7 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import yaml
+from pptx import Presentation
 
 from model import ROOT, compile_animation, load_presentation, load_yaml
 from powerpoint import export_powerpoint
@@ -126,6 +127,39 @@ class PresentationTest(unittest.TestCase):
                             motion = by_target[name][-1].find('.//p:animMotion/p:cBhvr/p:cTn', NS)
                             self.assertEqual(motion.get('repeatCount'), 'indefinite')
                             self.assertEqual(motion.find('p:endCondLst/p:cond', NS).get('evt'), 'onNext')
+
+    def test_web_powerpoint_renders_each_workflow_state(self):
+        model = load_presentation()
+        workflow = model['slides'][3]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'hermes-kanban-web.pptx'
+            export_powerpoint(model, path, web=True)
+            deck = Presentation(path)
+        steps = workflow['animation']['steps']
+        self.assertEqual(len(deck.slides), len(model['slides']) + len(steps))
+        self.assertIsNone(deck.slide_masters[0]._element.find('p:cSld/p:bg', NS))
+        self.assertIsNone(deck.slide_masters[0]._element.find('.//p:pic', NS))
+        states = list(deck.slides)[3:4 + len(steps)]
+        card = '!!animated-card-add-csv-export'
+        self.assertNotIn(card, {shape.name for shape in states[0].shapes})
+        overlays = {overlay for step in steps for overlay in step['overlays']}
+        locations = {}
+        for slide, step in zip(states[1:], steps):
+            with self.subTest(step=step['id']):
+                shapes = {shape.name: shape for shape in slide.shapes}
+                self.assertEqual(shapes['Title'].text, step['title'])
+                self.assertIsNone(slide._element.find('p:timing', NS))
+                self.assertEqual(overlays & shapes.keys(), set(step['overlays']))
+                for target, visible in step['visible'].items():
+                    self.assertEqual('!!' + target in shapes, visible)
+                morph = slide._element.xpath('.//*[local-name()="morph"]')
+                self.assertEqual(bool(morph), any(effect['kind'] == 'move' for effect in step['effects']))
+                if card in shapes:
+                    locations[step['id']] = shapes[card].left
+        self.assertLess(locations['backlog-flow'], locations['claim'])
+        self.assertLess(locations['claim'], locations['handoff'])
+        self.assertLess(locations['handoff'], locations['complete'])
+        self.assertEqual(locations['complete'], locations['deactivate'])
 
 
 if __name__ == '__main__':
