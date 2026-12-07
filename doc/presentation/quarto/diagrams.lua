@@ -53,9 +53,13 @@ local function diagram(div)
     if target:sub(1, 1) == "#" then
       return attribute .. "#" .. assert(ids[target:sub(2)], "Unknown SVG reference: " .. target) .. '"'
     end
-    if target:sub(1, 5) ~= "data:" then
-      return attribute .. embed_image(directory, target) .. '"'
-    end
+  end)
+  source = source:gsub("<image%s[^>]*>", function(image)
+    return (image:gsub('(%s+[%w:]*href%s*=%s*")([^"]+)"', function(attribute, target)
+      if target:sub(1, 1) ~= "#" and target:sub(1, 5) ~= "data:" then
+        return attribute .. embed_image(directory, target) .. '"'
+      end
+    end))
   end)
   source = source:gsub("url%(%s*#([%w_.:-]+)%s*%)", function(id)
     return "url(#" .. assert(ids[id], "Unknown SVG definition: " .. id) .. ")"
@@ -77,7 +81,8 @@ local function diagram(div)
   end
   local ending = assert(source:find("</svg>%s*$"), "Missing closing SVG tag in " .. path)
   source = source:sub(1, ending - 1) .. table.concat(fragments, "\n") .. source:sub(ending)
-  return pandoc.RawBlock("html", '<div class="slide-diagram">\n' .. source .. '\n</div>')
+  local classes = div.classes:includes("workflow-overview") and "slide-diagram workflow-overview" or "slide-diagram"
+  return pandoc.RawBlock("html", '<div class="' .. classes .. '">\n' .. source .. '\n</div>')
 end
 
 local function notes(pane)

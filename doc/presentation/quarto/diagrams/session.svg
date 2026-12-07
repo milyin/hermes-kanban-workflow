@@ -31,21 +31,14 @@
     </g>
     <g id="timeline-developer" inkscape:label="Developer profile">
       <rect x="71" y="135" width="267" height="129" rx="10" fill="#ffffff" stroke="#a9beb9"/>
-      <g id="timeline-developer-icon" transform="translate(83 146)" inkscape:label="Developer icon">
-        <rect x="0" y="0" width="36" height="36" rx="8" fill="#e0eee8" stroke="none"/>
-        <path d="M13 11 6 18 13 25 M23 11 30 18 23 25 M20 10 16 26" fill="none" stroke="#215e50" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-      </g>
+      <text x="101" y="170" font-size="22" font-weight="400" fill="#215e50" id="timeline-developer-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">🧑‍💻</text>
       <text x="129" y="169" font-size="22" font-weight="690" fill="#172936">Developer</text>
       <text x="85" y="197" font-size="16" font-weight="400" fill="#496273">Reads the task</text>
       <text x="85" y="217" font-size="16" font-weight="400" fill="#496273">Starts Codex</text>
     </g>
     <g id="timeline-reviewer" inkscape:label="Reviewer profile">
       <rect x="71" y="338" width="267" height="55" rx="10" fill="#ffffff" stroke="#a9beb9"/>
-      <g id="timeline-reviewer-icon" transform="translate(83 349)" inkscape:label="Reviewer icon">
-        <rect x="0" y="0" width="36" height="36" rx="8" fill="#e0eee8" stroke="none"/>
-        <circle cx="15" cy="15" r="7.5" fill="none" stroke="#215e50" stroke-width="1.8"/>
-        <path d="M20.5 20.5 28 28 M12 15 14 17 18 13" fill="none" stroke="#215e50" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-      </g>
+      <text x="101" y="373" font-size="22" font-weight="400" fill="#215e50" id="timeline-reviewer-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">🧑‍⚖️</text>
       <text x="129" y="372" font-size="22" font-weight="690" fill="#172936">Reviewer</text>
     </g>
     <path d="M39 59 V164 H77 V232 H39 V364 H77 V383 H39 V561" fill="none" stroke="#215e50" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#rail-end)"/>

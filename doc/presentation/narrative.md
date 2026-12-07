@@ -18,59 +18,58 @@ A GitHub project box shows the GitHub icon beside the project name.
 
 ### On-screen text
 
-**Header** Herding ~~cats~~ agents
+**Title** Herding ~~cats~~ agents
 
-**Title** One task fits in a chat. A project needs a board
-
-| One task | A whole project |
-| --- | --- |
-| Give an agent a clear task. Review the result in the same chat. | Across chats and branches, what’s ready to start? What’s blocked? What needs review? |
-
-**Takeaway** Use a shared board to track dependencies and agent handoffs.
+| One task | Whole project | The board |
+| --- | --- | --- |
+| Give an agent a clear task. Review the result in the same chat. | Across chats and branches, what’s ready to start? What’s blocked? What needs review? | Use a shared board to track dependencies and agent handoffs. |
 
 ### Layout and illustrations
 
-Place the header and title above two side-by-side columns. Show all elements when the pane opens.
+Put the title above three open columns on one shared background. In each column, put the heading first, the text second, and the illustration below it. Align the tops of the three illustrations. Show all elements when the pane opens.
 
 - **One task, left.** Put the upper panel of the [gymnastics meme](assets/mental-gymnastics.webp) below the text. It shows a gymnast moving through three poses on a mat. Use the full image width and crop from y=232 up to y=510, measured from the top of the original.
-- **A whole project, right.** Put the lower panel of the same meme below the text. It shows several figures performing stunts at once. Use the full image width and crop from y=568 to the bottom. Keep both illustrations at their original proportions.
-- **Takeaway, below both columns.** Place the [Charlie conspiracy-board image](assets/charlie-conspiracy-board.webp) to the left of the takeaway text. Keep Charlie and the red strings visible.
+- **Whole project, center.** Put the lower panel of the same meme below the text. It shows several figures performing stunts at once. Use the full image width and crop from y=568 to the bottom. Keep both illustrations at their original proportions.
+- **The board, right.** Put the [Charlie conspiracy-board image](assets/charlie-conspiracy-board.webp) below the text. Keep Charlie and the red strings visible.
 
 ### Speaker notes
 
 > When I have one well-defined task, I can open a chat with Codex or Claude, describe the change, and review the result right there. Once I’m running a project across several branches or repositories, I start reopening chats just to work out what can start, what’s blocked, and what’s ready for review. A shared board gives me one place to see those dependencies and gives agents a place to hand work off. Let’s look at what Hermes already provides for that workflow.
 
-## Pane 2 · Hermes Kanban Board
+## Pane 2 · Hermes Agent
 
 **Timing** 0:40–1:15
 
 ### Narrative logic
 
-Show where the shared board lives in Hermes. Highlight Kanban among the built-in services, then introduce profiles as the configurable setups that agents use to take on distinct project roles.
+Show where the shared board lives in Hermes, then introduce profiles as the configurable setups that agents use to take on distinct project roles.
 
 ### On-screen text and layout
 
 ```text
-Hermes Kanban Board
+Hermes Agent
 
-Hermes [logo]
+Hermes [logo]                             [official Hermes Agent website link]
 ├── Services (left)
-│   ├── Kanban [highlighted]
-│   ├── Cron
-│   ├── Messaging
-│   ├── Terminal UI
-│   └── Web dashboard
+│   ├── First column
+│   │   ├── Messaging [WhatsApp, Telegram, Discord, email, Signal, Slack, Google Chat, Matrix, LINE icons]
+│   │   ├── Terminal UI [Hermes screenshot]
+│   │   └── Web dashboard [Hermes screenshot]
+│   └── Second column
+│       ├── Kanban [color-coded lanes with placeholder task cards]
+│       └── Cron [schedule table with placeholder profiles and commands]
 └── Profiles (right)
-    ├── Profile [faceless person icon] [Prompt, Skills, Memory]
-    ├── Profile [faceless person icon] [Prompt, Skills, Memory]
-    └── Profile [faceless person icon] [Prompt, Skills, Memory]
+    ├── 👤 Profile A [Profile role prompt]
+    ├── 👤 Profile B [Profile role prompt]
+    ├── 👤 Profile C [Profile role prompt]
+    └── 👤 Profile D [Profile role prompt]
 ```
 
-Draw one large Hermes box with the [Hermes logo](assets/hermes-brand.png) beside its label. Draw the Services and Profiles boxes inside it, side by side. Give each service a separate block. Use three matching profile cards, each with the same generic faceless person icon and its own Prompt, Skills, and Memory fields. Reuse the card design with role-specific icons when later panes introduce named roles. Show the full diagram when the pane opens.
+Draw one large Hermes box with the [Hermes logo](assets/hermes-brand.png) beside its label and the [official Hermes Agent website](https://hermes-agent.nousresearch.com/) linked in its upper-right corner. Draw the Services and Profiles boxes inside it, side by side. Under Services, use the two columns shown, with the [terminal UI](quarto/screenshots/hermes-tui.png) and [web dashboard](quarto/screenshots/hermes-dashboard.png) screenshots below their labels. Share the drawings of the Kanban board, Cron table, and profile cards with panes 3 and 4. Use placeholder text on this pane, an unframed Unicode person emoji, and the same **Profile role prompt** label on each card. Color the Kanban lanes gray for To Do, blue for In Progress, amber for Review, and green for Done. Show the full diagram when the pane opens.
 
 ### Speaker notes
 
-> The shared board lives inside Hermes. Kanban is one of its built-in services, alongside Cron and the interfaces people use to interact with Hermes. Hermes also lets us configure separate profiles. Each profile has its own prompt, skills, and memory. Next, we’ll give those profiles distinct roles in the project workflow.
+> Hermes gives people several ways to interact with the agent, through messaging, the terminal, or the web dashboard. Cron schedules work, and the Kanban board tracks it. Each profile can have its own role prompt. Next, we’ll give those profiles distinct roles in the project workflow.
 
 ## Pane 3 · The project gives profiles distinct roles
 
@@ -99,13 +98,13 @@ Hermes [Hermes logo]
 │       */10 * * * *   | Coordinator | "check cards"
 │
 └── Profiles (right)
-    ├── Architect [compass icon]
+    ├── 👷 Architect
     │   "Set priorities and plan the work."
-    ├── Developer [code brackets icon]
+    ├── 🧑‍💻 Developer
     │   "Implement and test the assigned task."
-    ├── Reviewer [magnifying glass icon]
+    ├── 🧑‍⚖️ Reviewer
     │   "Check the work against the task requirements."
-    └── Coordinator [routing arrows icon]
+    └── 🧑‍💼 Coordinator
         "Route cards and resolve blockers."
 
 kanban-presentation [GitHub icon] (one box to the right of Hermes)
@@ -115,7 +114,7 @@ kanban-presentation [GitHub icon] (one box to the right of Hermes)
 └── Wiki
 ```
 
-Reuse pane 2’s Hermes boundary, Services and Profiles boxes, and profile card styling. Draw Kanban as a board with four visible columns and individual task cards. Put the Cron table underneath. Use the role icon and short prompt shown for each profile. Place one GitHub project box for `kanban-presentation` outside Hermes with exactly the four nested boxes shown. Display the full diagram when the pane opens.
+Reuse pane 2’s diagram. For this view, hide the website link and the column containing Messaging, Terminal UI, and Web dashboard. Place the shared Kanban board and Cron table in the Services box, and use the concrete task names, roles, unframed Unicode emojis, and prompts shown above. Place one GitHub project box for `kanban-presentation` outside Hermes with exactly the four nested boxes shown. Display the full diagram when the pane opens.
 
 The task titles illustrate the board. The Cron table uses the [repository’s default schedules](../../workflow/code/cron.yaml#L10-L47) and short summaries of the scheduled actions.
 

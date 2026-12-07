@@ -26,48 +26,45 @@
 .reveal .slides .closing h2 { position: absolute; top: 105px; left: 30px; width: 245px; padding: 0; }
 .closing .slide-diagram { width: calc(100% - 285px); margin: 43px 0 0 auto; }
 
-.reveal .slides .opening h2 { margin-top: 54px; margin-bottom: 21px; padding-right: 0; }
-.opening-kicker {
-  position: absolute;
-  top: 20px;
-  left: 22px;
-  font-size: 26px;
-  font-weight: 700;
-  color: #1b6256;
-}
-.opening-kicker del { text-decoration-thickness: 2px; color: #596964; }
-.opening-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
-.opening-panel {
+.reveal .slides .opening h2 { margin-bottom: 54px; }
+.opening h2 del { color: #596964; text-decoration-thickness: .075em; }
+.opening-columns {
   display: grid;
-  grid-template-rows: auto 55px 176px;
-  gap: 8px;
-  padding: 17px 20px 13px;
-  border: 1px solid #c0cbc6;
-  border-radius: 12px;
-  background: #fff;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 42px;
 }
-.reveal .opening-panel h3 { font-size: 30px; letter-spacing: -.026em; margin: 0; text-transform: none; }
-.reveal .opening-panel p { font-size: 22px; line-height: 1.26; }
-.meme-frame { display: grid; place-items: center; }
-.meme-crop { width: 365px; position: relative; overflow: hidden; }
-.reveal .meme-crop img { position: absolute; inset: 0 auto auto 0; display: block; width: 100%; max-width: none; max-height: none; }
+.opening-column {
+  display: grid;
+  grid-template-rows: auto 88px auto;
+  align-content: start;
+  align-items: start;
+  gap: 14px;
+}
+.reveal .opening-column h3 { font-size: 32px; letter-spacing: -.026em; margin: 0; text-transform: none; }
+.reveal .opening-column p { font-size: 22px; line-height: 1.3; }
+.meme-crop { position: relative; overflow: hidden; isolation: isolate; background: var(--r-background-color); }
+.reveal .meme-crop img {
+  position: absolute;
+  inset: 0 auto auto 0;
+  display: block;
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  mix-blend-mode: multiply;
+}
 .meme-upper { aspect-ratio: 1080/278; }
 .meme-upper img { transform: translateY(-21.481481%); }
 .meme-lower { aspect-ratio: 1080/512; }
 .meme-lower img { transform: translateY(-52.592593%); }
-.takeaway {
-  display: grid;
-  grid-template-columns: 152px auto;
-  align-items: center;
-  gap: 22px;
-  margin-top: 16px;
-  padding: 8px 18px 8px 8px;
-  border-radius: 10px;
-  background: #e1efea;
-  color: #17473d;
-}
-.takeaway img { display: block; width: 152px; aspect-ratio: 4/3; border-radius: 6px; }
-.reveal .takeaway p { font-size: 27px; font-weight: 650; }
+.reveal .board-illustration { display: block; width: 100%; max-width: none; max-height: none; }
+
+/* Make room for the interface cards while retaining the same board and profiles. */
+.workflow-overview .overview-only { display: inline !important; }
+.workflow-overview .project-only { display: none; }
+.workflow-overview .workflow-hermes-frame { width: 1233px; }
+.workflow-overview .workflow-services-frame { width: 905px; }
+.workflow-overview .workflow-operations-placement { transform: translateX(330px); }
+.workflow-overview .workflow-profiles-placement { transform: translateX(300px); }
 
 /* Reveal leaves past fragments visible by default. Each step here replaces the previous overlay. */
 .reveal .slides section .workflow-step { visibility: hidden; opacity: 0; transition: none; }

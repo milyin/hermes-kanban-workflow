@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="1236" height="548" viewBox="0 0 1236 548" role="img" aria-label="Project Kanban board, Cron schedules, Hermes profiles and GitHub project">
-  <title>Project Kanban board, Cron schedules, Hermes profiles and GitHub project</title>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="1236" height="548" viewBox="0 0 1236 548" role="img" aria-label="Hermes services, Kanban board, Cron schedules, and profiles">
+  <title>Hermes services, Kanban board, Cron schedules, and profiles</title>
   <style>text { font-family: Helvetica Neue, Arial, sans-serif; } .mono { font-family: SFMono-Regular, Menlo, monospace; }</style>
   <defs>
     <marker id="input-end" viewBox="0 0 9 10" refX="8" refY="5" markerWidth="10" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 9 5 0 10Z" fill="#176d91"/></marker>
@@ -8,140 +8,227 @@
     <marker id="trigger-end" viewBox="0 0 9 10" refX="8" refY="5" markerWidth="10" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 9 5 0 10Z" fill="#ac521c"/></marker>
     <marker id="rail-end" viewBox="0 0 9 10" refX="8" refY="5" markerWidth="10" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 9 5 0 10Z" fill="#215e50"/></marker>
   </defs>
-  <g id="workflow-base" inkscape:label="Shared diagram for panes 3 and 4" inkscape:groupmode="layer">
-    <rect x="1" y="2" width="924" height="542" rx="14" fill="#fffefa" stroke="#70938b" stroke-width="1.5"/>
+  <g id="workflow-base" inkscape:label="Shared diagram for panes 2, 3 and 4" inkscape:groupmode="layer">
+    <rect x="1" y="2" width="924" height="542" rx="14" fill="#fffefa" stroke="#70938b" stroke-width="1.5" class="workflow-hermes-frame"/>
     <image x="16" y="12" width="34" height="34" href="../../assets/hermes-brand.png" xlink:href="../../assets/hermes-brand.png"/>
     <text x="59" y="38" font-size="25" font-weight="690" fill="#172936">Hermes</text>
-    <rect x="16" y="60" width="565" height="466" rx="10" fill="#edf4f0" stroke="#a9beb9"/>
-    <rect x="637" y="60" width="272" height="466" rx="10" fill="#edf4f0" stroke="#a9beb9"/>
+    <a id="official-site" class="overview-only" display="none" href="https://hermes-agent.nousresearch.com/" xlink:href="https://hermes-agent.nousresearch.com/" target="_blank" rel="noopener noreferrer" aria-label="Official Hermes Agent website">
+      <text x="1212" y="36" font-size="17" font-weight="570" fill="#215e50" text-anchor="end" text-decoration="underline">hermes-agent.nousresearch.com ↗</text>
+    </a>
+    <rect x="16" y="60" width="565" height="466" rx="10" fill="#edf4f0" stroke="#a9beb9" class="workflow-services-frame"/>
     <text x="31" y="87" font-size="21" font-weight="690" fill="#172936">Services</text>
-    <text x="650" y="87" font-size="21" font-weight="690" fill="#172936">Profiles</text>
-    <g id="kanban-board" inkscape:label="Kanban board">
-      <rect x="26" y="100" width="545" height="229" rx="10" fill="#ffffff" stroke="#a9beb9"/>
-      <text x="40" y="128" font-size="22" font-weight="690" fill="#215e50">Kanban</text>
-      <g id="lane-todo" inkscape:label="To Do">
-        <rect x="38" y="143" width="125" height="172" rx="6" fill="#e9f1ed" stroke="none"/>
-        <text x="47" y="165" font-size="15" font-weight="680" fill="#215e50">To Do</text>
-        <g id="card-add-csv-export" inkscape:label="Add CSV export">
-          <rect x="43" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4"/>
-          <text x="49" y="201" font-size="12.5" font-weight="550" fill="#172936">Add CSV export</text>
+    <g id="overview-services" display="none" class="overview-only" inkscape:label="Interfaces · slide 2 only" inkscape:groupmode="layer">
+      <g id="service-messaging" inkscape:label="Messaging">
+        <rect x="26" y="100" width="308" height="74" rx="10" fill="#ffffff" stroke="#a9beb9"/>
+        <text x="40" y="125" font-size="21" font-weight="690" fill="#172936">Messaging</text>
+        <g id="messaging-whatsapp" transform="translate(39.0 136)" inkscape:label="WhatsApp">
+          <title>WhatsApp</title>
+          <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413Z" fill="#128455"/>
         </g>
-        <g id="card-update-docs" inkscape:label="Update docs">
-          <rect x="43" y="224" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4"/>
-          <text x="49" y="248" font-size="12.5" font-weight="550" fill="#172936">Update docs</text>
+        <g id="messaging-telegram" transform="translate(71.5 136)" inkscape:label="Telegram">
+          <title>Telegram</title>
+          <path d="M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z" fill="#1685bc"/>
+        </g>
+        <g id="messaging-discord" transform="translate(104.0 136)" inkscape:label="Discord">
+          <title>Discord</title>
+          <path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z" fill="#5865f2"/>
+        </g>
+        <g id="messaging-email" transform="translate(136.5 136)" inkscape:label="Email">
+          <title>Email</title>
+          <rect x="1" y="3" width="22" height="16" rx="3" fill="none" stroke="#45616f" stroke-width="1.8"/>
+          <path d="M2 5 12 12 22 5" fill="none" stroke="#45616f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </g>
+        <g id="messaging-signal" transform="translate(169.0 136)" inkscape:label="Signal">
+          <title>Signal</title>
+          <path d="M12 0q-.934 0-1.83.139l.17 1.111a11 11 0 0 1 3.32 0l.172-1.111A12 12 0 0 0 12 0M9.152.34A12 12 0 0 0 5.77 1.742l.584.961a10.8 10.8 0 0 1 3.066-1.27zm5.696 0-.268 1.094a10.8 10.8 0 0 1 3.066 1.27l.584-.962A12 12 0 0 0 14.848.34M12 2.25a9.75 9.75 0 0 0-8.539 14.459c.074.134.1.292.064.441l-1.013 4.338 4.338-1.013a.62.62 0 0 1 .441.064A9.7 9.7 0 0 0 12 21.75c5.385 0 9.75-4.365 9.75-9.75S17.385 2.25 12 2.25m-7.092.068a12 12 0 0 0-2.59 2.59l.909.664a11 11 0 0 1 2.345-2.345zm14.184 0-.664.909a11 11 0 0 1 2.345 2.345l.909-.664a12 12 0 0 0-2.59-2.59M1.742 5.77A12 12 0 0 0 .34 9.152l1.094.268a10.8 10.8 0 0 1 1.269-3.066zm20.516 0-.961.584a10.8 10.8 0 0 1 1.27 3.066l1.093-.268a12 12 0 0 0-1.402-3.383M.138 10.168A12 12 0 0 0 0 12q0 .934.139 1.83l1.111-.17A11 11 0 0 1 1.125 12q0-.848.125-1.66zm23.723.002-1.111.17q.125.812.125 1.66c0 .848-.042 1.12-.125 1.66l1.111.172a12.1 12.1 0 0 0 0-3.662M1.434 14.58l-1.094.268a12 12 0 0 0 .96 2.591l-.265 1.14 1.096.255.36-1.539-.188-.365a10.8 10.8 0 0 1-.87-2.35m21.133 0a10.8 10.8 0 0 1-1.27 3.067l.962.584a12 12 0 0 0 1.402-3.383zm-1.793 3.848a11 11 0 0 1-2.345 2.345l.664.909a12 12 0 0 0 2.59-2.59zm-19.959 1.1L.357 21.48a1.8 1.8 0 0 0 2.162 2.161l1.954-.455-.256-1.095-1.953.455a.675.675 0 0 1-.81-.81l.454-1.954zm16.832 1.769a10.8 10.8 0 0 1-3.066 1.27l.268 1.093a12 12 0 0 0 3.382-1.402zm-10.94.213-1.54.36.256 1.095 1.139-.266c.814.415 1.683.74 2.591.961l.268-1.094a10.8 10.8 0 0 1-2.35-.869zm3.634 1.24-.172 1.111a12.1 12.1 0 0 0 3.662 0l-.17-1.111q-.812.125-1.66.125a11 11 0 0 1-1.66-.125" fill="#3a76f0"/>
+        </g>
+        <g id="messaging-slack" transform="translate(201.5 136)" inkscape:label="Slack">
+          <title>Slack</title>
+          <path d="M5.042 15.165a2.528 2.528 0 0 1-2.52 2.523A2.528 2.528 0 0 1 0 15.165a2.527 2.527 0 0 1 2.522-2.52h2.52v2.52zM6.313 15.165a2.527 2.527 0 0 1 2.521-2.52 2.527 2.527 0 0 1 2.521 2.52v6.313A2.528 2.528 0 0 1 8.834 24a2.528 2.528 0 0 1-2.521-2.522v-6.313zM8.834 5.042a2.528 2.528 0 0 1-2.521-2.52A2.528 2.528 0 0 1 8.834 0a2.528 2.528 0 0 1 2.521 2.522v2.52H8.834zM8.834 6.313a2.528 2.528 0 0 1 2.521 2.521 2.528 2.528 0 0 1-2.521 2.521H2.522A2.528 2.528 0 0 1 0 8.834a2.528 2.528 0 0 1 2.522-2.521h6.312zM18.956 8.834a2.528 2.528 0 0 1 2.522-2.521A2.528 2.528 0 0 1 24 8.834a2.528 2.528 0 0 1-2.522 2.521h-2.522V8.834zM17.688 8.834a2.528 2.528 0 0 1-2.523 2.521 2.527 2.527 0 0 1-2.52-2.521V2.522A2.527 2.527 0 0 1 15.165 0a2.528 2.528 0 0 1 2.523 2.522v6.312zM15.165 18.956a2.528 2.528 0 0 1 2.523 2.522A2.528 2.528 0 0 1 15.165 24a2.527 2.527 0 0 1-2.52-2.522v-2.522h2.52zM15.165 17.688a2.527 2.527 0 0 1-2.52-2.523 2.526 2.526 0 0 1 2.52-2.52h6.313A2.527 2.527 0 0 1 24 15.165a2.528 2.528 0 0 1-2.522 2.523h-6.313z" fill="#611f69"/>
+        </g>
+        <g id="messaging-googlechat" transform="translate(234.0 136)" inkscape:label="Google Chat">
+          <title>Google Chat</title>
+          <path d="M1.637 0C.733 0 0 .733 0 1.637v16.5c0 .904.733 1.636 1.637 1.636h3.955v3.323c0 .804.97 1.207 1.539.638l3.963-3.96h11.27c.903 0 1.636-.733 1.636-1.637V5.592L18.408 0Zm3.955 5.592h12.816v8.59H8.455l-2.863 2.863Z" fill="#137333"/>
+        </g>
+        <g id="messaging-matrix" transform="translate(266.5 136)" inkscape:label="Matrix">
+          <title>Matrix</title>
+          <path d="M.632.55v22.9H2.28V24H0V0h2.28v.55zm7.043 7.26v1.157h.033c.309-.443.683-.784 1.117-1.024.433-.245.936-.365 1.5-.365.54 0 1.033.107 1.481.314.448.208.785.582 1.02 1.108.254-.374.6-.706 1.034-.992.434-.287.95-.43 1.546-.43.453 0 .872.056 1.26.167.388.11.716.286.993.53.276.245.489.559.646.951.152.392.23.863.23 1.417v5.728h-2.349V11.52c0-.286-.01-.559-.032-.812a1.755 1.755 0 0 0-.18-.66 1.106 1.106 0 0 0-.438-.448c-.194-.11-.457-.166-.785-.166-.332 0-.6.064-.803.189a1.38 1.38 0 0 0-.48.499 1.946 1.946 0 0 0-.231.696 5.56 5.56 0 0 0-.06.785v4.768h-2.35v-4.8c0-.254-.004-.503-.018-.752a2.074 2.074 0 0 0-.143-.688 1.052 1.052 0 0 0-.415-.503c-.194-.125-.476-.19-.854-.19-.111 0-.259.024-.439.074-.18.051-.36.143-.53.282-.171.138-.319.337-.439.595-.12.259-.18.6-.18 1.02v4.966H5.46V7.81zm15.693 15.64V.55H21.72V0H24v24h-2.28v-.55z" fill="#212121"/>
+        </g>
+        <g id="messaging-line" transform="translate(299.0 136)" inkscape:label="LINE">
+          <title>LINE</title>
+          <path d="M19.365 9.863c.349 0 .63.285.63.631 0 .345-.281.63-.63.63H17.61v1.125h1.755c.349 0 .63.283.63.63 0 .344-.281.629-.63.629h-2.386c-.345 0-.627-.285-.627-.629V8.108c0-.345.282-.63.63-.63h2.386c.346 0 .627.285.627.63 0 .349-.281.63-.63.63H17.61v1.125h1.755zm-3.855 3.016c0 .27-.174.51-.432.596-.064.021-.133.031-.199.031-.211 0-.391-.09-.51-.25l-2.443-3.317v2.94c0 .344-.279.629-.631.629-.346 0-.626-.285-.626-.629V8.108c0-.27.173-.51.43-.595.06-.023.136-.033.194-.033.195 0 .375.104.495.254l2.462 3.33V8.108c0-.345.282-.63.63-.63.345 0 .63.285.63.63v4.771zm-5.741 0c0 .344-.282.629-.631.629-.345 0-.627-.285-.627-.629V8.108c0-.345.282-.63.63-.63.346 0 .628.285.628.63v4.771zm-2.466.629H4.917c-.345 0-.63-.285-.63-.629V8.108c0-.345.285-.63.63-.63.348 0 .63.285.63.63v4.141h1.756c.348 0 .629.283.629.63 0 .344-.282.629-.629.629M24 10.314C24 4.943 18.615.572 12 .572S0 4.943 0 10.314c0 4.811 4.27 8.842 10.035 9.608.391.082.923.258 1.058.59.12.301.079.766.038 1.08l-.164 1.02c-.045.301-.24 1.186 1.049.645 1.291-.539 6.916-4.078 9.436-6.975C23.176 14.393 24 12.458 24 10.314" fill="#008b40"/>
         </g>
       </g>
-      <g id="lane-progress" inkscape:label="In Progress">
-        <rect x="169" y="143" width="125" height="172" rx="6" fill="#e9f1ed" stroke="none"/>
-        <text x="178" y="165" font-size="15" font-weight="680" fill="#215e50">In Progress</text>
-        <g id="card-fix-login-retry" inkscape:label="Fix login retry">
-          <rect x="174" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4"/>
-          <text x="180" y="201" font-size="12.5" font-weight="550" fill="#172936">Fix login retry</text>
+      <g id="service-terminal-ui" inkscape:label="Terminal UI">
+        <rect x="26" y="187" width="308" height="88" rx="10" fill="#ffffff" stroke="#a9beb9"/>
+        <text x="40" y="212" font-size="21" font-weight="690" fill="#172936">Terminal UI</text>
+        <image x="40" y="218" width="280" height="50" href="../screenshots/hermes-tui.png" xlink:href="../screenshots/hermes-tui.png"/>
+      </g>
+      <g id="service-web-dashboard" inkscape:label="Web dashboard">
+        <rect x="26" y="288" width="308" height="222" rx="10" fill="#ffffff" stroke="#a9beb9"/>
+        <text x="40" y="317" font-size="21" font-weight="690" fill="#172936">Web dashboard</text>
+        <image x="40" y="328" width="280" height="173" href="../screenshots/hermes-dashboard.png" xlink:href="../screenshots/hermes-dashboard.png"/>
+      </g>
+    </g>
+    <g id="workflow-operations" class="workflow-operations-placement" inkscape:label="Kanban and Cron">
+      <g id="kanban-board" inkscape:label="Kanban board">
+        <rect x="26" y="100" width="545" height="229" rx="10" fill="#ffffff" stroke="#a9beb9"/>
+        <text x="40" y="128" font-size="22" font-weight="690" fill="#172936">Kanban</text>
+        <g id="lane-todo" inkscape:label="To Do">
+          <rect x="38" y="143" width="125" height="172" rx="6" fill="#e9edf0" stroke="none"/>
+          <text x="47" y="165" font-size="15" font-weight="680" fill="#485968">To Do</text>
+          <g id="card-add-csv-export" inkscape:label="Add CSV export">
+            <rect x="43" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4"/>
+            <text x="49" y="201" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task A</text>
+            <text x="49" y="201" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Add CSV export</text>
+          </g>
+          <g id="card-update-docs" inkscape:label="Update docs">
+            <rect x="43" y="224" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4"/>
+            <text x="49" y="248" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task B</text>
+            <text x="49" y="248" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Update docs</text>
+          </g>
+        </g>
+        <g id="lane-progress" inkscape:label="In Progress">
+          <rect x="169" y="143" width="125" height="172" rx="6" fill="#deeefa" stroke="none"/>
+          <text x="178" y="165" font-size="15" font-weight="680" fill="#1d547e">In Progress</text>
+          <g id="card-fix-login-retry" inkscape:label="Fix login retry">
+            <rect x="174" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4"/>
+            <text x="180" y="201" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task C</text>
+            <text x="180" y="201" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Fix login retry</text>
+          </g>
+        </g>
+        <g id="lane-review" inkscape:label="Review">
+          <rect x="300" y="143" width="125" height="172" rx="6" fill="#fcf0d7" stroke="none"/>
+          <text x="309" y="165" font-size="15" font-weight="680" fill="#795019">Review</text>
+          <g id="card-review-api-change" inkscape:label="Review API change">
+            <rect x="305" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4"/>
+            <text x="311" y="201" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task D</text>
+            <text x="311" y="193" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Review API</text>
+            <text x="311" y="208" font-size="12.5" font-weight="550" fill="#172936" class="project-only">change</text>
+          </g>
+        </g>
+        <g id="lane-done" inkscape:label="Done">
+          <rect x="431" y="143" width="125" height="172" rx="6" fill="#e1efe2" stroke="none"/>
+          <text x="440" y="165" font-size="15" font-weight="680" fill="#2a653b">Done</text>
+          <g id="card-set-up-ci" inkscape:label="Set up CI">
+            <rect x="436" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4"/>
+            <text x="442" y="201" font-size="12.5" font-weight="550" fill="#172936" display="none" class="overview-only">Task E</text>
+            <text x="442" y="201" font-size="12.5" font-weight="550" fill="#172936" class="project-only">Set up CI</text>
+          </g>
         </g>
       </g>
-      <g id="lane-review" inkscape:label="Review">
-        <rect x="300" y="143" width="125" height="172" rx="6" fill="#e9f1ed" stroke="none"/>
-        <text x="309" y="165" font-size="15" font-weight="680" fill="#215e50">Review</text>
-        <g id="card-review-api-change" inkscape:label="Review API change">
-          <rect x="305" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4"/>
-          <text x="311" y="193" font-size="12.5" font-weight="550" fill="#172936">Review API</text>
-          <text x="311" y="208" font-size="12.5" font-weight="550" fill="#172936">change</text>
+      <g id="cron" inkscape:label="Cron">
+        <rect x="26" y="342" width="545" height="168" rx="10" fill="#ffffff" stroke="#a9beb9"/>
+        <text x="40" y="371" font-size="22" font-weight="690" fill="#172936">Cron</text>
+        <text x="45" y="392" font-size="14" font-weight="680" fill="#496273">Time</text>
+        <text x="257" y="392" font-size="14" font-weight="680" fill="#496273">Profile</text>
+        <text x="382" y="392" font-size="14" font-weight="680" fill="#496273">Command</text>
+        <g id="cron-plan" inkscape:label="“plan project”">
+          <rect x="35" y="400" width="526" height="31" rx="4" fill="#edf4f0" stroke="none"/>
+          <text x="45" y="421" font-size="14.5" font-weight="450" fill="#172936" class="mono">5 3 * * *</text>
+          <text x="257" y="421" font-size="15" font-weight="570" fill="#172936" class="project-only">Architect</text>
+          <text x="382" y="421" font-size="15" font-weight="450" fill="#496273" class="project-only">“plan project”</text>
+          <text x="257" y="421" font-size="15" font-weight="570" fill="#172936" display="none" class="overview-only">Profile A</text>
+          <text x="382" y="421" font-size="15" font-weight="450" fill="#496273" display="none" class="overview-only">“Task A”</text>
+        </g>
+        <g id="cron-backlog" inkscape:label="“create cards”">
+          <rect x="35" y="434" width="526" height="31" rx="4" fill="#edf4f0" stroke="none"/>
+          <text x="45" y="455" font-size="14.5" font-weight="450" fill="#172936" class="mono">5 */6 * * *</text>
+          <text x="257" y="455" font-size="15" font-weight="570" fill="#172936" class="project-only">Architect</text>
+          <text x="382" y="455" font-size="15" font-weight="450" fill="#496273" class="project-only">“create cards”</text>
+          <text x="257" y="455" font-size="15" font-weight="570" fill="#172936" display="none" class="overview-only">Profile A</text>
+          <text x="382" y="455" font-size="15" font-weight="450" fill="#496273" display="none" class="overview-only">“Task B”</text>
+        </g>
+        <g id="cron-coordinate" inkscape:label="“check cards”">
+          <rect x="35" y="468" width="526" height="31" rx="4" fill="#edf4f0" stroke="none"/>
+          <text x="45" y="489" font-size="14.5" font-weight="450" fill="#172936" class="mono">*/10 * * * *</text>
+          <text x="257" y="489" font-size="15" font-weight="570" fill="#172936" class="project-only">Coordinator</text>
+          <text x="382" y="489" font-size="15" font-weight="450" fill="#496273" class="project-only">“check cards”</text>
+          <text x="257" y="489" font-size="15" font-weight="570" fill="#172936" display="none" class="overview-only">Profile D</text>
+          <text x="382" y="489" font-size="15" font-weight="450" fill="#496273" display="none" class="overview-only">“Task C”</text>
         </g>
       </g>
-      <g id="lane-done" inkscape:label="Done">
-        <rect x="431" y="143" width="125" height="172" rx="6" fill="#e9f1ed" stroke="none"/>
-        <text x="440" y="165" font-size="15" font-weight="680" fill="#215e50">Done</text>
-        <g id="card-set-up-ci" inkscape:label="Set up CI">
-          <rect x="436" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4"/>
-          <text x="442" y="201" font-size="12.5" font-weight="550" fill="#172936">Set up CI</text>
+    </g>
+    <g id="workflow-profiles" class="workflow-profiles-placement" inkscape:label="Profiles">
+      <rect x="637" y="60" width="272" height="466" rx="10" fill="#edf4f0" stroke="#a9beb9"/>
+      <text x="650" y="87" font-size="21" font-weight="690" fill="#172936">Profiles</text>
+      <g id="profile-architect" inkscape:label="Architect profile">
+        <rect x="649" y="102" width="248" height="91" rx="10" fill="#ffffff" stroke="#a9beb9"/>
+        <g id="profile-architect-project" class="project-only" inkscape:label="Named role">
+          <text x="679" y="137" font-size="22" font-weight="400" fill="#215e50" id="profile-architect-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">👷</text>
+          <text x="707" y="136" font-size="22" font-weight="690" fill="#172936">Architect</text>
+          <text x="663" y="164" font-size="16" font-weight="400" fill="#496273">Set priorities and plan the work.</text>
+        </g>
+        <g id="profile-architect-overview" display="none" class="overview-only" inkscape:label="Placeholder role">
+          <text x="679" y="137" font-size="20" font-weight="400" fill="#215e50" id="profile-architect-overview-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">👤</text>
+          <text x="707" y="136" font-size="22" font-weight="690" fill="#172936">Profile A</text>
+          <text x="663" y="164" font-size="16" font-weight="450" fill="#496273">Profile role prompt</text>
+        </g>
+      </g>
+      <g id="profile-developer" inkscape:label="Developer profile">
+        <rect x="649" y="203" width="248" height="91" rx="10" fill="#ffffff" stroke="#a9beb9"/>
+        <g id="profile-developer-project" class="project-only" inkscape:label="Named role">
+          <text x="679" y="238" font-size="22" font-weight="400" fill="#215e50" id="profile-developer-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">🧑‍💻</text>
+          <text x="707" y="237" font-size="22" font-weight="690" fill="#172936">Developer</text>
+          <text x="663" y="265" font-size="16" font-weight="400" fill="#496273">Implement and test</text>
+          <text x="663" y="285" font-size="16" font-weight="400" fill="#496273">the assigned task.</text>
+        </g>
+        <g id="profile-developer-overview" display="none" class="overview-only" inkscape:label="Placeholder role">
+          <text x="679" y="238" font-size="20" font-weight="400" fill="#215e50" id="profile-developer-overview-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">👤</text>
+          <text x="707" y="237" font-size="22" font-weight="690" fill="#172936">Profile B</text>
+          <text x="663" y="265" font-size="16" font-weight="450" fill="#496273">Profile role prompt</text>
+        </g>
+      </g>
+      <g id="profile-reviewer" inkscape:label="Reviewer profile">
+        <rect x="649" y="304" width="248" height="91" rx="10" fill="#ffffff" stroke="#a9beb9"/>
+        <g id="profile-reviewer-project" class="project-only" inkscape:label="Named role">
+          <text x="679" y="339" font-size="22" font-weight="400" fill="#215e50" id="profile-reviewer-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">🧑‍⚖️</text>
+          <text x="707" y="338" font-size="22" font-weight="690" fill="#172936">Reviewer</text>
+          <text x="663" y="366" font-size="16" font-weight="400" fill="#496273">Check the work against</text>
+          <text x="663" y="386" font-size="16" font-weight="400" fill="#496273">the task requirements.</text>
+        </g>
+        <g id="profile-reviewer-overview" display="none" class="overview-only" inkscape:label="Placeholder role">
+          <text x="679" y="339" font-size="20" font-weight="400" fill="#215e50" id="profile-reviewer-overview-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">👤</text>
+          <text x="707" y="338" font-size="22" font-weight="690" fill="#172936">Profile C</text>
+          <text x="663" y="366" font-size="16" font-weight="450" fill="#496273">Profile role prompt</text>
+        </g>
+      </g>
+      <g id="profile-coordinator" inkscape:label="Coordinator profile">
+        <rect x="649" y="405" width="248" height="91" rx="10" fill="#ffffff" stroke="#a9beb9"/>
+        <g id="profile-coordinator-project" class="project-only" inkscape:label="Named role">
+          <text x="679" y="440" font-size="22" font-weight="400" fill="#215e50" id="profile-coordinator-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">🧑‍💼</text>
+          <text x="707" y="439" font-size="22" font-weight="690" fill="#172936">Coordinator</text>
+          <text x="663" y="467" font-size="16" font-weight="400" fill="#496273">Route cards and resolve</text>
+          <text x="663" y="487" font-size="16" font-weight="400" fill="#496273">blockers.</text>
+        </g>
+        <g id="profile-coordinator-overview" display="none" class="overview-only" inkscape:label="Placeholder role">
+          <text x="679" y="440" font-size="20" font-weight="400" fill="#215e50" id="profile-coordinator-overview-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">👤</text>
+          <text x="707" y="439" font-size="22" font-weight="690" fill="#172936">Profile D</text>
+          <text x="663" y="467" font-size="16" font-weight="450" fill="#496273">Profile role prompt</text>
         </g>
       </g>
     </g>
-    <g id="cron" inkscape:label="Cron">
-      <rect x="26" y="342" width="545" height="168" rx="10" fill="#ffffff" stroke="#a9beb9"/>
-      <text x="40" y="371" font-size="22" font-weight="690" fill="#172936">Cron</text>
-      <text x="45" y="392" font-size="14" font-weight="680" fill="#496273">Time</text>
-      <text x="257" y="392" font-size="14" font-weight="680" fill="#496273">Profile</text>
-      <text x="382" y="392" font-size="14" font-weight="680" fill="#496273">Command</text>
-      <g id="cron-plan" inkscape:label="“plan project”">
-        <rect x="35" y="400" width="526" height="31" rx="4" fill="#edf4f0" stroke="none"/>
-        <text x="45" y="421" font-size="14.5" font-weight="450" fill="#172936" class="mono">5 3 * * *</text>
-        <text x="257" y="421" font-size="15" font-weight="570" fill="#172936">Architect</text>
-        <text x="382" y="421" font-size="15" font-weight="450" fill="#496273">“plan project”</text>
-      </g>
-      <g id="cron-backlog" inkscape:label="“create cards”">
-        <rect x="35" y="434" width="526" height="31" rx="4" fill="#edf4f0" stroke="none"/>
-        <text x="45" y="455" font-size="14.5" font-weight="450" fill="#172936" class="mono">5 */6 * * *</text>
-        <text x="257" y="455" font-size="15" font-weight="570" fill="#172936">Architect</text>
-        <text x="382" y="455" font-size="15" font-weight="450" fill="#496273">“create cards”</text>
-      </g>
-      <g id="cron-coordinate" inkscape:label="“check cards”">
-        <rect x="35" y="468" width="526" height="31" rx="4" fill="#edf4f0" stroke="none"/>
-        <text x="45" y="489" font-size="14.5" font-weight="450" fill="#172936" class="mono">*/10 * * * *</text>
-        <text x="257" y="489" font-size="15" font-weight="570" fill="#172936">Coordinator</text>
-        <text x="382" y="489" font-size="15" font-weight="450" fill="#496273">“check cards”</text>
-      </g>
-    </g>
-    <g id="profile-architect" inkscape:label="Architect profile">
-      <rect x="649" y="102" width="248" height="91" rx="10" fill="#ffffff" stroke="#a9beb9"/>
-      <g id="profile-architect-icon" transform="translate(661 113)" inkscape:label="Architect icon">
-        <rect x="0" y="0" width="36" height="36" rx="8" fill="#e0eee8" stroke="none"/>
-        <circle cx="18" cy="18" r="11" fill="none" stroke="#215e50" stroke-width="1.6"/>
-        <path d="M23 13 20 20 13 23 16 16Z" fill="#a3c6b8" stroke="#215e50" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-      </g>
-      <text x="707" y="136" font-size="22" font-weight="690" fill="#172936">Architect</text>
-      <text x="663" y="164" font-size="16" font-weight="400" fill="#496273">Set priorities and plan the work.</text>
-    </g>
-    <g id="profile-developer" inkscape:label="Developer profile">
-      <rect x="649" y="203" width="248" height="91" rx="10" fill="#ffffff" stroke="#a9beb9"/>
-      <g id="profile-developer-icon" transform="translate(661 214)" inkscape:label="Developer icon">
-        <rect x="0" y="0" width="36" height="36" rx="8" fill="#e0eee8" stroke="none"/>
-        <path d="M13 11 6 18 13 25 M23 11 30 18 23 25 M20 10 16 26" fill="none" stroke="#215e50" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-      </g>
-      <text x="707" y="237" font-size="22" font-weight="690" fill="#172936">Developer</text>
-      <text x="663" y="265" font-size="16" font-weight="400" fill="#496273">Implement and test</text>
-      <text x="663" y="285" font-size="16" font-weight="400" fill="#496273">the assigned task.</text>
-    </g>
-    <g id="profile-reviewer" inkscape:label="Reviewer profile">
-      <rect x="649" y="304" width="248" height="91" rx="10" fill="#ffffff" stroke="#a9beb9"/>
-      <g id="profile-reviewer-icon" transform="translate(661 315)" inkscape:label="Reviewer icon">
-        <rect x="0" y="0" width="36" height="36" rx="8" fill="#e0eee8" stroke="none"/>
-        <circle cx="15" cy="15" r="7.5" fill="none" stroke="#215e50" stroke-width="1.8"/>
-        <path d="M20.5 20.5 28 28 M12 15 14 17 18 13" fill="none" stroke="#215e50" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-      </g>
-      <text x="707" y="338" font-size="22" font-weight="690" fill="#172936">Reviewer</text>
-      <text x="663" y="366" font-size="16" font-weight="400" fill="#496273">Check the work against</text>
-      <text x="663" y="386" font-size="16" font-weight="400" fill="#496273">the task requirements.</text>
-    </g>
-    <g id="profile-coordinator" inkscape:label="Coordinator profile">
-      <rect x="649" y="405" width="248" height="91" rx="10" fill="#ffffff" stroke="#a9beb9"/>
-      <g id="profile-coordinator-icon" transform="translate(661 416)" inkscape:label="Coordinator icon">
-        <rect x="0" y="0" width="36" height="36" rx="8" fill="#e0eee8" stroke="none"/>
-        <path d="M8 18 H16 C20 18 20 11 24 11 H29 M16 18 C20 18 20 25 24 25 H29 M26 8 29 11 26 14 M26 22 29 25 26 28" fill="none" stroke="#215e50" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-      </g>
-      <text x="707" y="439" font-size="22" font-weight="690" fill="#172936">Coordinator</text>
-      <text x="663" y="467" font-size="16" font-weight="400" fill="#496273">Route cards and resolve</text>
-      <text x="663" y="487" font-size="16" font-weight="400" fill="#496273">blockers.</text>
-    </g>
-    <g id="github-project" inkscape:label="GitHub · kanban-presentation">
-      <rect x="1002" y="101" width="230" height="368" rx="11" fill="#fffefa" stroke="#819c95" stroke-width="1.5"/>
-      <image x="1015" y="114" width="23" height="23" href="../marks/github.svg" xlink:href="../marks/github.svg"/>
-      <text x="1046" y="132" font-size="16.8" font-weight="690" fill="#172936">kanban-presentation</text>
-      <g id="resource-sources" inkscape:label="Sources">
-        <rect x="1015" y="157" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6"/>
-        <text x="1027" y="187" font-size="18" font-weight="600" fill="#172936">Sources</text>
-      </g>
-      <g id="resource-issues" inkscape:label="Issues">
-        <rect x="1015" y="231" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6"/>
-        <text x="1027" y="261" font-size="18" font-weight="600" fill="#172936">Issues</text>
-      </g>
-      <g id="resource-prs" inkscape:label="PRs">
-        <rect x="1015" y="305" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6"/>
-        <text x="1027" y="335" font-size="18" font-weight="600" fill="#172936">PRs</text>
-      </g>
-      <g id="resource-wiki" inkscape:label="Wiki">
-        <rect x="1015" y="379" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6"/>
-        <text x="1027" y="409" font-size="18" font-weight="600" fill="#172936">Wiki</text>
+    <g id="project-area" class="project-only" inkscape:label="Project · slides 3 and 4">
+      <g id="github-project" inkscape:label="GitHub · kanban-presentation">
+        <rect x="1002" y="101" width="230" height="368" rx="11" fill="#fffefa" stroke="#819c95" stroke-width="1.5"/>
+        <image x="1015" y="114" width="23" height="23" href="../marks/github.svg" xlink:href="../marks/github.svg"/>
+        <text x="1046" y="132" font-size="16.8" font-weight="690" fill="#172936">kanban-presentation</text>
+        <g id="resource-sources" inkscape:label="Sources">
+          <rect x="1015" y="157" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6"/>
+          <text x="1027" y="187" font-size="18" font-weight="600" fill="#172936">Sources</text>
+        </g>
+        <g id="resource-issues" inkscape:label="Issues">
+          <rect x="1015" y="231" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6"/>
+          <text x="1027" y="261" font-size="18" font-weight="600" fill="#172936">Issues</text>
+        </g>
+        <g id="resource-prs" inkscape:label="PRs">
+          <rect x="1015" y="305" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6"/>
+          <text x="1027" y="335" font-size="18" font-weight="600" fill="#172936">PRs</text>
+        </g>
+        <g id="resource-wiki" inkscape:label="Wiki">
+          <rect x="1015" y="379" width="204" height="48" rx="7" fill="#edf4f0" stroke="#becec6"/>
+          <text x="1027" y="409" font-size="18" font-weight="600" fill="#172936">Wiki</text>
+        </g>
       </g>
     </g>
   </g>
