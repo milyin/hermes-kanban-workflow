@@ -2,7 +2,10 @@
 
 Review the handoff against the card’s acceptance criteria, project rules, and the latest authorized operator direction.
 
-For each linked PR, review its current head on GitHub. Read the discussion and inline reviews and assess the changes. If the head moves during review, review the new head before approving. For non-PR work, review the deliverable and verify that it is attached or linked from durable storage. When link verification is in scope, open the exact link the operator receives. Report that check separately from rebuild or source checks. For an evidence-only card, review the requested test receipts.
+- **Pull requests.** Review the full diff against the target branch. Read the PR discussion and inline review comments. The head is the latest commit on the PR and identifies the version you reviewed. If new commits are pushed during review, check what changed and confirm the updated PR still meets the acceptance criteria before approving it.
+- **Other deliverables.** Review the result itself. Make sure the operator can still access it after card cleanup through an attachment or a link to durable storage.
+- **Links.** If the task asks you to verify a link, open the exact link the operator will receive and confirm it leads to the intended result. Record this check separately from any source or rebuild checks.
+- **Test evidence.** If the card asks only for test evidence, review the requested results and the logs or reports that support them.
 
 Record actionable findings with `kanban_request_changes`. Use `kanban_block` when you need a decision or capability. Follow the `hermes-kanban-reviewer` skill for stacked PRs and draft rework.
 
