@@ -66,6 +66,12 @@
 /* Reveal leaves past fragments visible by default. Each step here replaces the previous overlay. */
 .reveal .slides section .workflow-step { visibility: hidden; opacity: 0; transition: none; }
 .reveal .slides section .workflow-step.current-fragment { visibility: visible; opacity: 1; }
+.reveal .slides .workflow-message {
+  margin-top: 13px;
+  font-size: 28px;
+  font-weight: 650;
+  line-height: 1.2;
+}
 
 /* Only the animated view replaces the static example cards with a live board. */
 .workflow-animated .static-kanban-card { display: none; }

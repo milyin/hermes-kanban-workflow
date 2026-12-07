@@ -55,6 +55,7 @@ class PresentationTest(unittest.TestCase):
         self.assertEqual(len(steps), 15)
         self.assertEqual(steps['plan-trigger']['overlays'], ['highlight-plan', 'trigger-plan'])
         self.assertEqual(steps['plan-flow']['overlays'], ['highlight-plan', 'flow-plan'])
+        self.assertEqual(steps['plan-flow']['message'], steps['plan-trigger']['message'])
         self.assertEqual([effect['delay_ms'] for effect in steps['backlog-flow']['effects']], [0, 340, 680])
         self.assertTrue(steps['block']['visible']['blocked-add-csv-export'])
         self.assertFalse(steps['coordinate-flow']['visible']['blocked-add-csv-export'])
@@ -64,7 +65,7 @@ class PresentationTest(unittest.TestCase):
         self.assertFalse(steps['handoff']['visible']['developer-add-csv-export'])
         self.assertTrue(steps['handoff']['visible']['reviewer-add-csv-export'])
         self.assertEqual(steps['deactivate']['overlays'], [])
-        self.assertEqual(steps['deactivate']['title'], steps['complete']['title'])
+        self.assertEqual(steps['deactivate']['message'], steps['complete']['message'])
         self.assertEqual(steps['deactivate']['positions'], steps['complete']['positions'])
 
     def test_rejects_unknown_shapes(self):
@@ -75,7 +76,7 @@ class PresentationTest(unittest.TestCase):
             path = Path(directory) / 'invalid.yml'
             path.write_text(yaml.safe_dump(data), encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'missing-shape'):
-                compile_animation(path, drawing, 'Opening title')
+                compile_animation(path, drawing)
 
     def test_powerpoint_template_modes_and_click_effects(self):
         for no_background, no_template in ((False, False), (True, False), (False, True)):
@@ -102,10 +103,15 @@ class PresentationTest(unittest.TestCase):
                     slide = ET.fromstring(deck.read('ppt/slides/slide4.xml'))
                 shape_ids = {node.attrib['id']: node.attrib['name'] for node in slide.findall('.//p:cNvPr', NS)}
                 targets = slide.findall('.//p:spTgt', NS)
-                self.assertTrue(all(node.attrib['spid'] in shape_ids for node in targets))
+                self.assertTrue(all(shape_ids.get(node.attrib['spid']) not in (None, 'Title') for node in targets))
+                title = slide.find('p:cSld/p:spTree/p:sp/p:txBody/a:p/a:r/a:t', NS)
+                self.assertEqual(title.text, model['slides'][3]['title'])
                 clicks = slide.findall('.//p:cTn[@nodeType="mainSeq"]/p:childTnLst/p:par', NS)
                 self.assertEqual(len(clicks), 15)
-                for click, step in zip(clicks, model['slides'][3]['animation']['steps']):
+                steps = model['slides'][3]['animation']['steps']
+                messages = {step['message'] for step in steps if step['message']}
+                visible_messages = set()
+                for click, step in zip(clicks, steps):
                     start = click.find('p:cTn/p:stCondLst/p:cond', NS)
                     self.assertEqual(start.get('delay'), 'indefinite', step['id'])
                     self.assertEqual(len(click.findall('.//p:cTn[@nodeType="clickEffect"]', NS)), 1, step['id'])
@@ -115,6 +121,13 @@ class PresentationTest(unittest.TestCase):
                     for timing in click.findall('.//p:cTn[@presetClass]', NS):
                         target = timing.find('.//p:spTgt', NS)
                         by_target.setdefault(shape_ids[target.attrib['spid']], []).append(timing)
+                    for message in messages.intersection(by_target):
+                        value = by_target[message][0].find('.//p:set/p:to/p:strVal', NS).get('val')
+                        if value == 'visible':
+                            visible_messages.add(message)
+                        else:
+                            visible_messages.discard(message)
+                    self.assertEqual(visible_messages, {step['message']} if step['message'] else set())
                     for effect in step['effects']:
                         if effect['kind'] == 'move':
                             motion = by_target[effect['target']][0].find('.//p:animMotion', NS)
@@ -149,13 +162,17 @@ class PresentationTest(unittest.TestCase):
         self.assertIsNone(deck.slide_masters[0]._element.find('.//p:pic', NS))
         states = list(deck.slides)[3:4 + len(steps)]
         card = '!!animated-card-add-csv-export'
-        self.assertNotIn(card, {shape.name for shape in states[0].shapes})
+        initial = {shape.name: shape for shape in states[0].shapes}
+        self.assertNotIn(card, initial)
+        self.assertNotIn('Workflow message', initial)
+        self.assertEqual(initial['Title'].text, workflow['title'])
         overlays = {overlay for step in steps for overlay in step['overlays']}
         locations = {}
         for slide, step in zip(states[1:], steps):
             with self.subTest(step=step['id']):
                 shapes = {shape.name: shape for shape in slide.shapes}
-                self.assertEqual(shapes['Title'].text, step['title'])
+                self.assertEqual(shapes['Title'].text, workflow['title'])
+                self.assertEqual(shapes['Workflow message'].text, step['message'])
                 self.assertIsNone(slide._element.find('p:timing', NS))
                 self.assertEqual(overlays & shapes.keys(), set(step['overlays']))
                 self.assertFalse(slide._element.xpath('.//p:transition[@advTm]'))

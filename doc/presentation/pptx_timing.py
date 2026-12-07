@@ -81,9 +81,9 @@ class Timing:
         self.behavior(motion, shape, duration, fields=('ppt_x', 'ppt_y'), repeat=repeat, additive='base')
 
 
-def add_animation(slide, drawing, animation, title_shapes, opening_title):
+def add_animation(slide, drawing, animation, message_shapes):
     timeline = Timing(slide)
-    current_title = opening_title
+    current_message = ''
     overlays = []
     streams = []
     for step in animation['steps']:
@@ -95,10 +95,12 @@ def add_animation(slide, drawing, animation, title_shapes, opening_title):
             if previous not in step['streams']:
                 for shape, _ in drawing.streams_by_id[previous]:
                     timeline.visibility(shape, False)
-        if step['title'] != current_title:
-            timeline.visibility(title_shapes[current_title], False)
-            current_title = step['title']
-            timeline.visibility(title_shapes[current_title], True)
+        if step['message'] != current_message:
+            if current_message:
+                timeline.visibility(message_shapes[current_message], False)
+            current_message = step['message']
+            if current_message:
+                timeline.visibility(message_shapes[current_message], True)
         for overlay in step['overlays']:
             if overlay not in overlays:
                 timeline.visibility(drawing.shapes_by_id[overlay], True)

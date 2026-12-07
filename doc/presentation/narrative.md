@@ -132,18 +132,18 @@ Follow three cards from planning and assignment, then follow one card through de
 
 ### On-screen text and layout
 
-**Opening title** Hermes Kanban Workflow plugin
+**Title** Hermes Kanban Workflow plugin
 
-Reuse pane 3’s diagram, including its repository link and the `user/project` GitHub project box. Show the empty Kanban lanes when the pane opens. Keep the layout and title size fixed while the title changes and the cards appear, gain status and assignment marks, and move between lanes.
+Reuse pane 3’s diagram, including its repository link and the `user/project` GitHub project box. Show the empty Kanban lanes when the pane opens. Keep the title fixed at the top and show the current step’s narrative message below the panels as the cards appear, gain status and assignment marks, and move between lanes.
 
 ### Animation sequence
 
-Each profile run takes two clicks and keeps the same title for both. An independent Kanban action takes one click. The board is highlighted during those actions and returns to its normal appearance on the final click.
+Each profile run takes two clicks and keeps the same message for both. An independent Kanban action takes one click. The board is highlighted during those actions and returns to its normal appearance on the final click.
 
 1. **Activation.** Clear the entire previous overlay. Highlight the triggering Cron row or Kanban card and draw a static arrow from it to the profile.
 2. **Data flow.** Keep the highlight and hide the static trigger arrow. Draw all the animation’s data-flow arrows at once. Show data streaming in the direction it travels.
 
-| On-screen title | Activation | Data flow or board change |
+| Message below the panels | Activation | Data flow or board change |
 | --- | --- | --- |
 | Architect plan daily work | Cron’s **plan project** row starts Architect. | The board starts empty. Project Sources, Issues, and PRs flow to Architect. Architect reads and updates project memory. A report flows from Architect to Wiki. |
 | Architect plan nearest steps | Cron’s **create cards** row starts Architect. | Issues and PRs flow to Architect. Backlog updates flow to Kanban. **Add CSV export**, **Update docs**, and **Fix login retry** appear one by one in **To Do**, each unassigned. |
@@ -154,7 +154,7 @@ Each profile run takes two clicks and keeps the same title for both. An independ
 | Kanban moves the card to Review | Kanban activates. | **Add CSV export** moves from **In Progress** to **Review** and its assignee changes from `@developer` to `@reviewer`. |
 | Reviewer checks the implementation | **Add CSV export** starts Reviewer. | Task details and evidence flow from the card to Reviewer. The PR and relevant Sources flow from GitHub to Reviewer. Findings and the review outcome flow back to the card. The card stays in **Review**. |
 | Kanban moves the card to Done | Kanban activates. | **Add CSV export** moves from **Review** to **Done**. |
-| Kanban moves the card to Done | Kanban deactivates. | The board highlight clears and the previous title stays visible. **Add CSV export** stays in **Done**, assigned to `@reviewer`. |
+| Kanban moves the card to Done | Kanban deactivates. | The board highlight clears and the previous message stays visible. **Add CSV export** stays in **Done**, assigned to `@reviewer`. |
 
 ### Speaker notes
 
