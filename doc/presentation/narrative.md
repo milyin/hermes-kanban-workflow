@@ -34,7 +34,7 @@ Put the title above three open columns on one shared background. In each column,
 
 ### Speaker notes
 
-> When I have one well-defined task, I can open a chat with Codex or Claude, describe the change, and review the result right there. Once I’m running a project across several branches or repositories, I start reopening chats just to work out what can start, what’s blocked, and what’s ready for review. A shared board gives me one place to see those dependencies and gives agents a place to hand work off. Let’s look at what Hermes already provides for that workflow.
+> Hi, everyone. I’ve been working with coding agents for the past few years, and I’d like to show you the setup I use today. In my experience, the models have improved faster than my day-to-day productivity. The bottleneck has shifted from writing code to defining tasks, running them, and checking the results. One task fits in a chat. Across a whole project, it takes time just to figure out what’s ready, what’s blocked, and what needs review. A shared board gives the agents a place to hand off work and lets me automate some of that coordination.
 
 ## Pane 2 · Hermes Agent
 
@@ -69,7 +69,7 @@ Draw one large Hermes box with the [Hermes logo](assets/hermes-brand.png) beside
 
 ### Speaker notes
 
-> Hermes gives people several ways to interact with the agent, through messaging, the terminal, or the web dashboard. Cron schedules work, and the Kanban board tracks it. Each profile can have its own role prompt. Next, we’ll give those profiles distinct roles in the project workflow.
+> I tried building this tooling from scratch twice, and both attempts failed. This time I started with Hermes, an open-source AI agent. It already gives me the pieces I need to coordinate multiple agents. Cron schedules work, a Kanban board tracks it, and profiles let me give each agent its own role and prompt. The plugin builds on those pieces.
 
 ## Pane 3 · Hermes Kanban Workflow plugin
 
@@ -120,7 +120,7 @@ The task titles illustrate the board. The Cron table uses the [repository’s de
 
 ### Speaker notes
 
-> Here’s what that looks like for one project. The board holds the work, and Cron starts the Architect and Coordinator on their schedules. The Architect plans the work. The Developer implements and tests an assigned task, and the Reviewer checks the result independently. The Coordinator keeps the board moving and deals with blockers. On the right are the project’s sources, issues, pull requests, and Wiki. Now let’s follow how those pieces interact.
+> I use four profiles. The Developer implements and tests tasks, and the Reviewer checks the results. The Architect gets the project goal and acceptance criteria in its prompt. It looks at the current state of the project and creates tasks that move it toward that goal. That lets work continue without me writing every card. The Coordinator routes cards and handles blockers. For example, once I approve a pull request, the Coordinator can merge it if the workflow rules allow it. Let’s see how this plays out on the board.
 
 ## Pane 4 · Hermes Kanban Workflow plugin
 
@@ -158,7 +158,9 @@ Each profile run takes two clicks and keeps the same message for both. An indepe
 
 ### Speaker notes
 
-> Start with an empty board. Cron starts the Architect to plan the project, then starts a second pass that creates three unassigned cards. Kanban marks them blocked. On its own scheduled pass, the Coordinator assigns them to the Developer profile and clears the blocks. Kanban takes the first card into In Progress. The Developer works from the card and the project sources, then returns a PR and test evidence. Kanban moves that same card into Review and assigns it to the Reviewer. The Reviewer checks the work and records the outcome. Kanban then moves the card to Done. The board settles with the finished card visible.
+> The board starts empty. Cron starts the Architect, which checks the issues and the rest of the project to plan the day’s work. On its next scheduled run, the Architect creates three cards. Kanban blocks them because they have no assignee.
+>
+> Cron then starts the Coordinator, which assigns the cards to the Developer and clears the blockers. Kanban moves the first card into In Progress. The Developer implements it, opens a pull request, and records the test results on the card. Kanban moves the card to Review and assigns it to the Reviewer. The Reviewer checks the implementation and records the outcome. Once the review passes, Kanban moves the card to Done.
 
 ## Pane 5 · Project-specific configuration
 
@@ -189,7 +191,7 @@ Draw a dashed horizontal line from the left edge of the slide to the right edge,
 
 ### Speaker notes
 
-> Above the line is the shared workflow. It gives each role its system prompt and skills. Below the line is the project workflow. It can supply a project prompt, project skills, and memory for each role. For this presentation, when the operator switched the deliverable to HTML only, the team committed that requirement to the Developer’s project prompt. The next run could load it from Git, and the Reviewer could check the resulting HTML handoff.
+> I keep the shared workflow and the project configuration in separate repositories. Above the line are the system prompts, skills, and scripts that come with the plugin. Below it are the project’s goals, rules, and procedures, along with any project-specific skills and memory. That separation lets me update the plugin without overwriting my project prompts or settings.
 
 ## Pane 6 · One card, one saved Codex thread
 
@@ -234,4 +236,6 @@ To the right of the Codex box, show two expressions from the [face grid](assets/
 
 ### Speaker notes
 
-> Follow this card into In Progress. The Developer reads the task and starts Codex with the card context. While Codex is working, I can open the same thread from my terminal and steer it. Then the card goes to independent review and reaches Done. I can reopen the saved conversation to investigate the result. After workspace cleanup, the saved conversation opens read-only. Picture me opening the thread while it is still writable. I ask, “WTF?” Codex says, “You are absolutely right!”
+> One of my favorite features is that I can open the Codex session for a card. While Codex is working, I can see what it’s doing and steer it from my terminal. Later, during code review, I can reopen the saved thread and ask why it made a particular decision. I have the context of the task and the conversation alongside the final pull request. After workspace cleanup, I can still read the thread.
+>
+> The project is still under active development. I’m encouraged by how much of the coordination I can automate already. Building on Hermes means I have documentation to turn to and a community to learn from when I get stuck.
