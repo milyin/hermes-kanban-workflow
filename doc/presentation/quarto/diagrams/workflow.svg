@@ -230,10 +230,10 @@
       </g>
     </g>
     <g id="project-area" class="project-only" inkscape:label="Project · slides 3 and 4">
-      <g id="github-project" inkscape:label="GitHub · ZettaScaleLabs/zetta-zenoh">
+      <g id="github-project" inkscape:label="GitHub · user/project">
         <rect x="981" y="2" width="290" height="542" rx="11" fill="#fffefa" stroke="#819c95" stroke-width="1.5"/>
         <image x="994" y="15" width="23" height="23" href="../marks/github.svg" xlink:href="../marks/github.svg"/>
-        <text x="1025" y="33" font-size="16.8" font-weight="690" fill="#172936">ZettaScaleLabs/zetta-zenoh</text>
+        <text x="1025" y="33" font-size="16.8" font-weight="690" fill="#172936">user/project</text>
         <g id="resource-sources" inkscape:label="Sources">
           <rect x="994" y="60" width="264" height="110" rx="7" fill="#edf4f0" stroke="#becec6"/>
           <text x="1006" y="92" font-size="20" font-weight="650" fill="#172936">Sources</text>

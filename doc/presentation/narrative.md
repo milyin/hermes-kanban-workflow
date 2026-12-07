@@ -107,14 +107,14 @@ Hermes [Hermes logo]
     └── 🧑‍💼 Coordinator
         "Control cards route and resolve blockers"
 
-ZettaScaleLabs/zetta-zenoh [GitHub icon] (one box to the right of Hermes)
+user/project [GitHub icon] (one box to the right of Hermes)
 ├── Sources [folder and file tree]
 ├── Issues [issue list]
 ├── PRs [branch and merge diagram]
 └── Wiki [open pages]
 ```
 
-Reuse pane 2’s diagram. For this view, hide the website link and the column containing Messaging, Terminal UI, and Web dashboard. Place the shared Kanban board and Cron table in the Services box, and use the concrete task names, roles, unframed Unicode emojis, and prompts shown above. Place one wide GitHub project box for `ZettaScaleLabs/zetta-zenoh` outside Hermes. Align its top and bottom with the Hermes box, match the gap between Services and Profiles, and give each nested box its own illustration. Display the full diagram when the pane opens.
+Reuse pane 2’s diagram. For this view, hide the website link and the column containing Messaging, Terminal UI, and Web dashboard. Place the shared Kanban board and Cron table in the Services box, and use the concrete task names, roles, unframed Unicode emojis, and prompts shown above. Place one wide GitHub project box for `user/project` outside Hermes. Align its top and bottom with the Hermes box, match the gap between Services and Profiles, and give each nested box its own illustration. Display the full diagram when the pane opens.
 
 The task titles illustrate the board. The Cron table uses the [repository’s default schedules](../../workflow/code/cron.yaml#L10-L47) and short summaries of the scheduled actions.
 
@@ -134,7 +134,7 @@ Follow three cards from planning and assignment, then follow one card through de
 
 **Opening title** Hermes Kanban Workflow plugin
 
-Reuse pane 3’s diagram, including the `ZettaScaleLabs/zetta-zenoh` GitHub project box. Show the empty Kanban lanes when the pane opens. Keep the layout and title size fixed while the title changes and the cards appear, gain status and assignment marks, and move between lanes.
+Reuse pane 3’s diagram, including the `user/project` GitHub project box. Show the empty Kanban lanes when the pane opens. Keep the layout and title size fixed while the title changes and the cards appear, gain status and assignment marks, and move between lanes.
 
 ### Animation sequence
 
@@ -160,7 +160,7 @@ Each profile run takes two clicks and keeps the same title for both. An independ
 
 > Start with an empty board. Cron starts the Architect to plan the project, then starts a second pass that creates three unassigned cards. Kanban marks them blocked. On its own scheduled pass, the Coordinator assigns them to the Developer profile and clears the blocks. Kanban takes the first card into In Progress. The Developer works from the card and the project sources, then returns a PR and test evidence. Kanban moves that same card into Review and assigns it to the Reviewer. The Reviewer checks the work and records the outcome. Kanban then moves the card to Done. The board settles with the finished card visible.
 
-## Pane 5 · Shared roles, project-specific guidance
+## Pane 5 · Project-specific configuration
 
 **Timing** 3:20–4:05
 
@@ -170,7 +170,7 @@ Show where each role’s guidance comes from. The shared workflow defines the sy
 
 ### On-screen text and layout
 
-**Title** Shared roles, project-specific guidance
+**Title** Project-specific configuration
 
 Place the four profile cards side by side inside the Hermes box. Reuse the card styling, role names, and role icons from pane 3. Within each profile card, show these fields in this order:
 
@@ -180,7 +180,12 @@ Place the four profile cards side by side inside the Hermes box. Reuse the card 
 | System skills | Project Skills |
 | | Memory |
 
-Draw one horizontal line through the middle of all four cards to divide the two parts. Extend the same line through the right edge of Hermes. Outside Hermes, place two matching GitHub project boxes to the right of the cards. Put **hermes-kanban-workflow** above the line and **project-workflow** below it, each with a GitHub icon beside its name. Show the full diagram when the pane opens.
+Draw a dashed horizontal line from the left edge of the slide to the right edge, separating the two parts of all four profile cards. Outside Hermes, place two matching GitHub project boxes to the right of the cards, each with a GitHub icon beside its name.
+
+| Position | GitHub repository | Text |
+| --- | --- | --- |
+| Above the line | `hermes-kanban-workflow` | Universal, project-agnostic skills and tools |
+| Below the line | `user/project-workflow` | Project-specific goals, rules and procedures |
 
 ### Speaker notes
 
@@ -198,7 +203,7 @@ Follow one card from assignment through review and archive. Use the same Codex t
 
 **Title** One card, one saved Codex thread
 
-On the right, stack five large Kanban stage panels vertically. Draw one continuous line following the illustrative card `t_a1b2c3d4` down through all five stages.
+On the right, stack five large Kanban stage panels vertically. Match the colors of the active lanes to the board on pane 3. Draw one continuous line following the illustrative card `t_a1b2c3d4` down through all five stages.
 
 | Stage | What the card path passes through |
 | --- | --- |
@@ -208,17 +213,24 @@ On the right, stack five large Kanban stage panels vertically. Draw one continuo
 | Done | The card completes the active workflow. |
 | Archive | The last destination. Draw this panel with a transparent fill. |
 
-Reuse the Developer and Reviewer profile styles and icons from pane 3. Beside the stages, draw one tall **Codex** box with the Codex logo. Start it at the exact point where the Developer starts Codex and end it at the bottom of **Done**, just before **Archive**. Use different fills for the two zones. Label the segment inside the Developer’s work area **Working**. Label the rest of the box through Review and Done **Idle**.
+Reuse the Developer and Reviewer profile styles and icons from pane 3. Beside the stages, draw one tall session box, with **Codex** and its logo in a separate heading above it. Point the arrow from the Developer profile to the top edge of the **Working** zone, where the session starts. Use a different fill for the **Idle** zone, ending at the bottom of **Done**.
 
-To the right of the Codex box, show the same human developer at a terminal in two poses. Label the terminal connection `./session.sh <task_id>`.
+To the right of the Codex box, show the same human developer at a terminal in two poses. Set both terminals in monospace at the same font size.
 
-- **During Working**, dress the operator as a doctor. Connect their terminal to the Working zone to show that they can watch and steer Codex.
-- **During Done**, dress the operator as a detective. Connect their terminal to the Idle zone to show that they can reopen the same thread to investigate the result. Put this illustrative exchange on the detective’s terminal:
+- **During Working**, dress the operator as a doctor. Connect their terminal to the Working zone to show that they can watch and steer Codex. The terminal reads
 
-```text
-Operator: WTF?
-Codex:    You are absolutely right!
-```
+  ```text
+  # ./session.sh t_a1b2c3d4
+  Working...
+  ```
+
+- **During Done**, dress the operator as a detective. Connect their terminal to the Idle zone to show that they can reopen the same thread to investigate the result. The terminal reads
+
+  ```text
+  # ./session.sh t_a1b2c3d4
+  > WTF?
+  You are absolutely right!
+  ```
 
 ### Speaker notes
 

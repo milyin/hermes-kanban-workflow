@@ -110,7 +110,7 @@ filters:
 ::: {.narrative-notes pane="4"}
 :::
 
-## Shared roles, project-specific guidance
+## Project-specific configuration {.configuration}
 
 <div class="deck-brand"><img src="../assets/zetta-scale-logo.svg" alt="ZettaScale"></div>
 

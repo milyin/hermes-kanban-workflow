@@ -23,6 +23,7 @@
 .deck-brand { position: absolute; right: 24px; top: 24px; width: 137px; }
 .deck-brand img { display: block; width: 100%; }
 .slide-diagram svg { display: block; width: 100%; height: auto; overflow: visible; }
+.configuration .slide-diagram { margin-inline: -22px; }
 .reveal .slides .closing h2 { position: absolute; top: 105px; left: 30px; width: 245px; padding: 0; }
 .closing .slide-diagram { width: calc(100% - 285px); margin: 43px 0 0 auto; }
 

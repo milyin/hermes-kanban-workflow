@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="1236" height="535" viewBox="0 0 1236 535" role="img" aria-label="Shared system guidance above the divider and project guidance below it for all four profiles">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="1280" height="535" viewBox="0 0 1280 535" role="img" aria-label="Shared system guidance above the divider and project guidance below it for all four profiles">
   <title>Shared system guidance above the divider and project guidance below it for all four profiles</title>
   <style>text { font-family: Helvetica Neue, Arial, sans-serif; } .mono { font-family: SFMono-Regular, Menlo, monospace; }</style>
-  <g id="profile-layers" inkscape:label="System and project guidance" inkscape:groupmode="layer">
+  <g id="profile-layers" transform="translate(22 0)" inkscape:label="System and project guidance" inkscape:groupmode="layer">
     <rect x="1" y="5" width="937" height="515" rx="14" fill="#fffefa" stroke="#70938b" stroke-width="1.5"/>
     <image x="16" y="15" width="34" height="34" href="../../assets/hermes-brand.png" xlink:href="../../assets/hermes-brand.png"/>
     <text x="59" y="41" font-size="25" font-weight="690" fill="#172936">Hermes</text>
@@ -66,16 +66,18 @@
       <rect x="717" y="358" width="186" height="30" rx="5" fill="#e4f0e9" stroke="none"/>
       <text x="728" y="379" font-size="17" font-weight="550" fill="#215e50">Memory</text>
     </g>
-    <path d="M20 242 H1225" fill="none" stroke="#407b70" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
     <g id="shared-workflow-repo" inkscape:label="GitHub · hermes-kanban-workflow">
-      <rect x="955" y="151" width="275" height="60" rx="11" fill="#fffefa" stroke="#819c95" stroke-width="1.5"/>
-      <image x="968" y="164" width="23" height="23" href="../marks/github.svg" xlink:href="../marks/github.svg"/>
-      <text x="999" y="182" font-size="16.8" font-weight="690" fill="#172936">hermes-kanban-workflow</text>
+      <rect x="955" y="126" width="275" height="90" rx="11" fill="#fffefa" stroke="#819c95" stroke-width="1.5"/>
+      <image x="968" y="139" width="23" height="23" href="../marks/github.svg" xlink:href="../marks/github.svg"/>
+      <text x="999" y="157" font-size="16.8" font-weight="690" fill="#172936">hermes-kanban-workflow</text>
+      <text x="999" y="180" font-size="15" fill="#496273"><tspan x="999" dy="0">Universal, project-agnostic</tspan> <tspan x="999" dy="19">skills and tools</tspan></text>
     </g>
-    <g id="project-workflow-repo" inkscape:label="GitHub · project-workflow">
-      <rect x="955" y="278" width="275" height="60" rx="11" fill="#fffefa" stroke="#819c95" stroke-width="1.5"/>
-      <image x="968" y="291" width="23" height="23" href="../marks/github.svg" xlink:href="../marks/github.svg"/>
-      <text x="999" y="309" font-size="16.8" font-weight="690" fill="#172936">project-workflow</text>
+    <g id="project-workflow-repo" inkscape:label="GitHub · user/project-workflow">
+      <rect x="955" y="268" width="275" height="90" rx="11" fill="#fffefa" stroke="#819c95" stroke-width="1.5"/>
+      <image x="968" y="281" width="23" height="23" href="../marks/github.svg" xlink:href="../marks/github.svg"/>
+      <text x="999" y="299" font-size="16.8" font-weight="690" fill="#172936">user/project-workflow</text>
+      <text x="999" y="322" font-size="15" fill="#496273"><tspan x="999" dy="0">Project-specific goals,</tspan> <tspan x="999" dy="19">rules and procedures</tspan></text>
     </g>
   </g>
+  <path d="M0 242 H1280" fill="none" stroke="#407b70" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" id="configuration-divider" stroke-dasharray="12 8" stroke-dashoffset="4"/>
 </svg>

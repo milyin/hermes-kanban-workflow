@@ -10,20 +10,20 @@
   </defs>
   <g id="card-timeline" inkscape:label="Card timeline" inkscape:groupmode="layer">
     <g id="stage-todo" inkscape:label="To Do">
-      <rect x="1" y="2" width="353" height="84" rx="9" fill="#edf4f0" stroke="#a8bdb7"/>
-      <text x="54" y="27" font-size="20" font-weight="690" fill="#172936">To Do</text>
+      <rect x="1" y="2" width="353" height="84" rx="9" fill="#e9edf0" stroke="#a8bdb7"/>
+      <text x="54" y="27" font-size="20" font-weight="690" fill="#485968">To Do</text>
     </g>
     <g id="stage-progress" inkscape:label="In Progress">
-      <rect x="1" y="96" width="353" height="201" rx="9" fill="#edf4f0" stroke="#a8bdb7"/>
-      <text x="54" y="121" font-size="20" font-weight="690" fill="#172936">In Progress</text>
+      <rect x="1" y="96" width="353" height="201" rx="9" fill="#deeefa" stroke="#a8bdb7"/>
+      <text x="54" y="121" font-size="20" font-weight="690" fill="#1d547e">In Progress</text>
     </g>
     <g id="stage-review" inkscape:label="Review">
-      <rect x="1" y="307" width="353" height="100" rx="9" fill="#edf4f0" stroke="#a8bdb7"/>
-      <text x="54" y="332" font-size="20" font-weight="690" fill="#172936">Review</text>
+      <rect x="1" y="307" width="353" height="100" rx="9" fill="#fcf0d7" stroke="#a8bdb7"/>
+      <text x="54" y="332" font-size="20" font-weight="690" fill="#795019">Review</text>
     </g>
     <g id="stage-done" inkscape:label="Done">
-      <rect x="1" y="417" width="353" height="89" rx="9" fill="#edf4f0" stroke="#a8bdb7"/>
-      <text x="54" y="442" font-size="20" font-weight="690" fill="#172936">Done</text>
+      <rect x="1" y="417" width="353" height="89" rx="9" fill="#e1efe2" stroke="#a8bdb7"/>
+      <text x="54" y="442" font-size="20" font-weight="690" fill="#2a653b">Done</text>
     </g>
     <g id="stage-archive" inkscape:label="Archive">
       <rect x="1" y="522" width="353" height="62" rx="9" fill="none" stroke="#a8bdb7" stroke-dasharray="6 5"/>
@@ -49,17 +49,19 @@
     <circle cx="39" cy="468" r="4" fill="#e8f4ec" stroke="#215e50" stroke-width="2"/>
     <rect x="70" y="40" width="157" height="36" rx="6" fill="#fffefa" stroke="#b7c8c0"/>
     <text x="80" y="63" font-size="16" font-weight="610" fill="#172936" class="mono">t_a1b2c3d4</text>
-    <path d="M338 229 H391" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
-    <path d="M338 229 H391" fill="none" stroke="#215e50" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#rail-end)"/>
   </g>
   <g id="codex-thread" inkscape:label="Codex thread" inkscape:groupmode="layer">
-    <rect x="394" y="222" width="155" height="284" rx="10" fill="#eeeefa" stroke="#8788af" stroke-width="1.5"/>
-    <path d="M404 222H539Q549 222 549 232V297H394V232Q394 222 404 222Z" fill="#d4d7fb"/>
-    <image x="407" y="232" width="29" height="29" href="../marks/codex.png" xlink:href="../marks/codex.png"/>
-    <text x="444" y="253" font-size="21" font-weight="690" fill="#172936">Codex</text>
-    <text x="411" y="283" font-size="19" font-weight="650" fill="#33377c">Working</text>
+    <image x="407" y="187" width="29" height="29" href="../marks/codex.png" xlink:href="../marks/codex.png"/>
+    <text x="444" y="209" font-size="21" font-weight="690" fill="#172936">Codex</text>
+    <rect x="394" y="229" width="155" height="277" rx="10" fill="#eeeefa" stroke="#8788af" stroke-width="1.5"/>
+    <rect x="394" y="229" width="155" height="68" rx="0" fill="#d4d7fb" stroke="#8788af" id="codex-working" stroke-width="1.5"/>
+    <text x="411" y="271" font-size="19" font-weight="650" fill="#33377c">Working</text>
     <path d="M394 297 H549" fill="none" stroke="#8788af" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="411" y="325" font-size="19" font-weight="570" fill="#454674">Idle</text>
+    <g id="codex-start-arrow" inkscape:label="Developer starts Codex">
+      <path d="M338 229 H393" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+      <path d="M338 229 H393" fill="none" stroke="#215e50" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#rail-end)"/>
+    </g>
   </g>
   <g id="operator-sessions" inkscape:label="Operator sessions" inkscape:groupmode="layer">
     <g id="doctor-illustration" transform="translate(574 136)" inkscape:label="Doctor at a terminal">
@@ -74,10 +76,13 @@
       <path d="M16 62 H22 M19 59 V65" fill="none" stroke="#a84039" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
     </g>
     <text x="662" y="168" font-size="22" font-weight="680" fill="#172936">Watch and steer</text>
-    <rect x="574" y="223" width="374" height="54" rx="8" fill="#23343e" stroke="none"/>
-    <text x="588" y="256" font-size="20" font-weight="500" fill="#ffffff" class="mono">./session.sh &lt;task_id&gt;</text>
-    <path d="M573 249 H551" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
-    <path d="M573 249 H551" fill="none" stroke="#215e50" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#rail-end)"/>
+    <g id="doctor-terminal" inkscape:label="Doctor terminal">
+      <rect x="574" y="223" width="374" height="67" rx="8" fill="#23343e" stroke="none"/>
+      <text x="588" y="249" font-size="18" font-weight="450" fill="#ffffff" class="mono"># ./session.sh t_a1b2c3d4</text>
+      <text x="588" y="271" font-size="18" font-weight="450" fill="#d0f2df" class="mono">Working...</text>
+    </g>
+    <path d="M573 257 H551" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+    <path d="M573 257 H551" fill="none" stroke="#215e50" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#rail-end)"/>
     <g id="detective-illustration" transform="translate(574 338)" inkscape:label="Detective at a terminal">
       <circle cx="39" cy="39" r="35" fill="#f7eadd"/>
       <path d="M11 70 C12 58 22 54 29 54 H48 C58 55 65 61 67 70Z" fill="#ba8452" stroke="#172936" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
@@ -91,9 +96,12 @@
       <path d="M63 62 68 67" fill="none" stroke="#172936" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
     </g>
     <text x="662" y="371" font-size="22" font-weight="680" fill="#172936">Investigate the result</text>
-    <rect x="574" y="418" width="374" height="86" rx="8" fill="#23343e" stroke="none"/>
-    <text x="587" y="452" font-size="16" font-weight="450" fill="#ffffff" class="mono">Operator: WTF?</text>
-    <text x="587" y="479" font-size="15.3" font-weight="450" fill="#d0f2df" class="mono" xml:space="preserve">Codex:    You are absolutely right!</text>
+    <g id="detective-terminal" inkscape:label="Detective terminal">
+      <rect x="574" y="418" width="374" height="89" rx="8" fill="#23343e" stroke="none"/>
+      <text x="588" y="444" font-size="18" font-weight="450" fill="#ffffff" class="mono"># ./session.sh t_a1b2c3d4</text>
+      <text x="588" y="466" font-size="18" font-weight="450" fill="#d0f2df" class="mono">&gt; WTF?</text>
+      <text x="588" y="488" font-size="18" font-weight="450" fill="#d0f2df" class="mono">You are absolutely right!</text>
+    </g>
     <path d="M573 460 H551" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
     <path d="M573 460 H551" fill="none" stroke="#215e50" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#rail-end)"/>
   </g>
