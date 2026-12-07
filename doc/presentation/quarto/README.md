@@ -1,18 +1,31 @@
-# Hermes Kanban in Quarto and Inkscape
+# Hermes Kanban in Quarto, PowerPoint, and Inkscape
 
-Open [hermes-kanban.html](hermes-kanban.html) in a browser to present. The six slides and animations work offline. On slide 4, each profile run advances from activation to data flow. Separate steps highlight Kanban as it blocks or moves cards. Press `S` for speaker view.
+Open [hermes-kanban.html](hermes-kanban.html) in a browser or [hermes-kanban.pptx](hermes-kanban.pptx) in PowerPoint. Both versions have six slides. On slide 4, advance through 15 clicks to activate the profiles, follow their data flows, and watch Kanban route the cards. Press `S` in the browser for speaker view.
 
-Rebuild with [Quarto](https://quarto.org/docs/download/) from the repository root:
+## Build
+
+Install Python 3.11 or newer, [Quarto](https://quarto.org/docs/download/), and the Cairo library for PowerPoint image assets. On macOS, install Cairo with `brew install cairo`. On Debian and Ubuntu, install `libcairo2`.
+
+From the repository root, activate a Python environment and run:
 
 ```sh
-quarto render doc/presentation/quarto/presentation.qmd
+python -m pip install -r doc/presentation/requirements.txt
+python doc/presentation/build.py
 ```
 
-[presentation.qmd](presentation.qmd) controls the slide order, titles, and animation order. The speaker notes and timings come from the approved [narrative](../narrative.md). Open the SVGs in [Inkscape](https://inkscape.org/) to edit text, geometry, and artwork.
+The build writes HTML and PPTX to `doc/presentation/quarto/`. Use `--format html` or `--format pptx` to build one target. To omit the template background and keep the logo, run:
 
-- [workflow.svg](diagrams/workflow.svg) provides the board, Cron table, and profiles for slides 2–4. Slide 2 shows the **Interfaces** layer and placeholder labels. Slides 3 and 4 show the named roles and GitHub project. Open the **Interfaces** layer in Inkscape to edit the slide 2 illustrations, including the official [terminal UI screenshot](https://hermes-agent.nousresearch.com/docs/user-guide/tui/#live-session-switcher), [Sessions dashboard screenshot](https://hermes-agent.nousresearch.com/docs/user-guide/features/web-dashboard/), and messaging marks from [Simple Icons](https://github.com/simple-icons/simple-icons/tree/c2026b83a303ae69fbc3b685ef4edaa82968c53b/icons) and its [archived Slack mark](https://cdn.jsdelivr.net/npm/simple-icons@13.21.0/icons/slack.svg).
-- In the same drawing, show **Animation overlays** in Inkscape’s Layers and Objects panel to edit slide 4. `highlight-*`, `trigger-*`, and `flow-*` identify the three groups for a profile run. `action-*` identifies an independent Kanban step. A group’s `data-board` attribute sets the board state for that step. Keep group IDs stable so Quarto can match them to the sequence in `presentation.qmd`.
-- [guidance.svg](diagrams/guidance.svg) contains the split profile cards and GitHub project boxes.
-- [session.svg](diagrams/session.svg) contains the card path, the Codex thread, and the doctor and detective terminals.
+```sh
+python doc/presentation/build.py --no-background
+```
 
-The diagrams use the [GitHub mark from Octicons](https://github.com/primer/octicons/blob/41c78057/icons/mark-github-24.svg) and the Codex light icon from the OpenAI macOS app. The original slide assets are in [assets](../assets/).
+That produces `hermes-kanban-no-background.html` and `hermes-kanban-no-background.pptx`. Use `--output-dir` to write the files elsewhere. The PowerPoint version omits the master background fill in this mode, so PowerPoint displays its default canvas color.
+
+## Edit
+
+- [slides.yml](../slides.yml) defines slide order, titles, opening copy, and artwork references. [narrative.md](../narrative.md) supplies the speaker notes and timing.
+- [template.yml](../template.yml) contains the deck background and logo. The PowerPoint deck puts them on the slide master.
+- [workflow.yml](../workflow.yml) defines the reusable actions and the order in which the presenter clicks through them. Reference drawing objects by SVG ID. Use `overlay` to select the highlights and arrows for a step, `stream` for the moving data marks, `show` and `hide` for persistent objects, and `move` to move a card between lane IDs. Fades, delays, and the stream period use milliseconds. A step without a title inherits the previous title.
+- Open the [diagrams](diagrams/) in Inkscape to edit layout, text, paths, and card artwork. Keep IDs referenced by the timeline stable. PowerPoint exports editable text, shapes, cards, and native animation effects. Use the Selection Pane to find the exported objects by name and the Animation Pane to adjust their timing. Raster artwork and the PowerPoint emoji illustrations remain picture objects. The PowerPoint emoji illustrations use [Twemoji](https://github.com/jdecked/twemoji) by Twitter, Inc. and contributors under [CC BY 4.0](../assets/emoji/LICENSE.txt).
+
+Run the timeline and PowerPoint regression checks with `cd doc/presentation && python -m unittest test_presentation`.

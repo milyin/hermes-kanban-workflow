@@ -1,4 +1,4 @@
--- Inline editable drawings and turn each named overlay into two Reveal fragments.
+-- Render the common slide source as Quarto blocks with inline SVG artwork.
 local function read_file(path, mode)
   local file = assert(io.open(path, mode or "r"))
   local content = file:read("*a")
@@ -23,7 +23,7 @@ local function base64(data)
   return table.concat(chunks)
 end
 
-local image_types = {png = "image/png", svg = "image/svg+xml"}
+local image_types = {png = "image/png", svg = "image/svg+xml", webp = "image/webp"}
 local inline_images = {}
 
 local function embed_image(directory, path)
@@ -36,13 +36,13 @@ local function embed_image(directory, path)
   return inline_images[filename]
 end
 
-local function diagram(div, titles)
-  local path = assert(div.attributes.file, "An editable diagram needs a file")
-  local namespace = assert(div.attributes.namespace, "An editable diagram needs an ID namespace")
+local function diagram(slide)
+  local path = "../" .. slide.diagram
+  local namespace = assert(slide.namespace, "An editable diagram needs an ID namespace")
   assert(namespace:match("^[%w-]+$"), "Invalid diagram ID namespace: " .. namespace)
   local directory = path:match("^(.*[/])") or ""
   local source = assert(read_file(path):match("(<svg[%s>].*</svg>)"), "Invalid SVG: " .. path)
-  local view_width = div.attributes["view-width"]
+  local view_width = slide.view_width and string.format("%d", slide.view_width)
   if view_width then
     assert(view_width:match("^[1-9]%d*$"), "Invalid diagram view-width: " .. view_width)
     source = source:gsub("^<svg%s[^>]*>", function(root)
@@ -54,20 +54,16 @@ local function diagram(div, titles)
       return adjusted
     end, 1)
   end
-  local ids, board_states = {}, {}
-
-  for group in source:gmatch("<g%s[^>]*>") do
-    local state = group:match('%sdata%-board="([%w-]+)"')
-    if state then
-      local id = assert(group:match('%sid="([^"]+)"'), "A board state needs an SVG group ID in " .. path)
-      board_states[id] = state
-    end
+  local ids, controlled = {}, {}
+  for _, id in ipairs(slide.animation and slide.animation.initial_hidden or {}) do
+    controlled[id] = true
   end
 
   source = source:gsub('(%s+id%s*=%s*")([^"]+)"', function(attribute, id)
     assert(ids[id] == nil, "Duplicate SVG ID in " .. path .. ": " .. id)
     ids[id] = namespace .. "-" .. id
-    return attribute .. ids[id] .. '"'
+    local target = controlled[id] and ' data-animation-target="' .. id .. '"' or ''
+    return attribute .. ids[id] .. '"' .. target
   end)
   source = source:gsub('(%s+[%w:]*href%s*=%s*")([^"]+)"', function(attribute, target)
     if target:sub(1, 1) == "#" then
@@ -85,65 +81,80 @@ local function diagram(div, titles)
     return "url(#" .. assert(ids[id], "Unknown SVG definition: " .. id) .. ")"
   end)
 
-  local fragments, seen = {}, {}
-  local board = "empty"
-  local function use(id)
-    return '<use href="#' .. assert(ids[id], "Missing SVG group in " .. path .. ": " .. id) .. '"/>'
-  end
-  local function add_fragment(step, group, contents, title)
-    board = board_states[group] or board
-    fragments[#fragments + 1] = string.format(
-      '<g class="fragment custom workflow-step" data-fragment-index="%d" data-step="%s" data-board="%s" data-title="%s">%s</g>',
-      #fragments, step, board, title, contents)
-  end
-
-  for name in (div.attributes.sequence or ""):gmatch("[^,%s]+") do
-    assert(name:match("^[%w-]+$") and not seen[name], "Invalid or repeated overlay: " .. name)
-    seen[name] = true
-    local title = pandoc.utils.stringify(assert(titles[name], "Missing workflow title for " .. name))
-    title = title:gsub("&", "&amp;"):gsub('"', "&quot;"):gsub("<", "&lt;"):gsub(">", "&gt;")
-    local action = "action-" .. name
-    if ids[action] then
-      add_fragment(name, action, use(action), title)
-    else
-      local highlight = use("highlight-" .. name)
-      for _, part in ipairs({"trigger", "flow"}) do
-        local group = part .. "-" .. name
-        add_fragment(name .. "-" .. part, group, highlight .. use(group), title)
-      end
-    end
-  end
-  local ending = assert(source:find("</svg>%s*$"), "Missing closing SVG tag in " .. path)
-  source = source:sub(1, ending - 1) .. table.concat(fragments, "\n") .. source:sub(ending)
-  local classes = "slide-diagram"
-  if div.classes:includes("workflow-overview") then
+  local classes, timeline = "slide-diagram", ""
+  if slide.layout == "overview" then
     classes = classes .. " workflow-overview"
   end
-  if #fragments > 0 then
+  if slide.animation then
     classes = classes .. " workflow-animated"
-  end
-  return pandoc.RawBlock("html", '<div class="' .. classes .. '">\n' .. source .. '\n</div>')
-end
-
-local function notes(pane)
-  local narrative = read_file("../narrative.md")
-  local start = assert(narrative:find("\n## Pane " .. pane .. " ", 1, true), "Unknown pane: " .. pane)
-  local next_pane = narrative:find("\n## Pane ", start + 1, true) or (#narrative + 1)
-  local content = narrative:sub(start, next_pane - 1)
-  local timing = assert(content:match("%*%*Timing%*%* ([^\n]+)"), "Missing timing for pane " .. pane)
-  local speech = assert(content:match("\n### Speaker notes\n%s*> (.-)%s*$"), "Missing notes for pane " .. pane)
-  speech = speech:gsub("\n> ?", "\n")
-  local blocks = pandoc.read("**" .. timing .. "**\n\n" .. speech, "markdown").blocks
-  return pandoc.Div(blocks, pandoc.Attr("", {"notes"}))
-end
-
-function Pandoc(document)
-  local titles = document.meta["workflow-titles"] or {}
-  return document:walk({Div = function(div)
-    if div.classes:includes("editable-diagram") then
-      return diagram(div, titles)
-    elseif div.classes:includes("narrative-notes") then
-      return notes(assert(div.attributes.pane, "Speaker notes need a pane number"))
+    local fragments = {}
+    for index, step in ipairs(slide.animation.steps) do
+      local overlays = {}
+      for _, id in ipairs(step.overlays) do
+        overlays[#overlays + 1] = '<use href="#' .. assert(ids[id], "Missing overlay " .. id) .. '"/>'
+      end
+      fragments[#fragments + 1] = string.format(
+        '<g class="fragment custom workflow-step" data-fragment-index="%d" data-step="%s">%s</g>',
+        index - 1, step.id, table.concat(overlays))
     end
-  end})
+    local ending = assert(source:find("</svg>%s*$"), "Missing closing SVG tag in " .. path)
+    source = source:sub(1, ending - 1) .. table.concat(fragments, "\n") .. source:sub(ending)
+    local json = pandoc.json.encode(slide.animation):gsub("<", "\\u003c")
+    timeline = '<script type="application/json" class="workflow-timeline">' .. json .. '</script>'
+  end
+  return pandoc.RawBlock("html", '<div class="' .. classes .. '" data-namespace="' .. namespace .. '">\n' .. source .. timeline .. '\n</div>')
+end
+
+local function escape(value)
+  return (value:gsub("&", "&amp;"):gsub('"', "&quot;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
+
+local function opening(slide)
+  local columns = {'<div class="opening-columns">'}
+  for _, column in ipairs(slide.columns) do
+    local image = '<img src="' .. embed_image("../", column.image) .. '" alt="' .. escape(column.alt) .. '">'
+    if column.crop then
+      local width, height = table.unpack(column.image_size)
+      local top, bottom = table.unpack(column.crop)
+      image = string.format('<div class="meme-crop" style="aspect-ratio:%d/%d;--crop-offset:%f%%">%s</div>',
+                            width, bottom - top, -100 * top / height, image)
+    else
+      image = image:gsub("<img ", '<img class="board-illustration" ', 1)
+    end
+    columns[#columns + 1] = '<div class="opening-column"><h3>' .. escape(column.title) ..
+      '</h3><p>' .. escape(column.text) .. '</p>' .. image .. '</div>'
+  end
+  columns[#columns + 1] = "</div>"
+  return pandoc.RawBlock("html", table.concat(columns, "\n"))
+end
+
+local function presentation()
+  local source = os.getenv("PRESENTATION_MODEL")
+  local json = source and read_file(source) or pandoc.pipe("python3", {"../model.py"}, "")
+  local model = pandoc.json.decode(json)
+  local template = model.template
+  local logo = template.logo
+  local logo_src = embed_image("../", logo.image)
+  local brand = string.format('<div class="deck-brand" style="top:%dpx;right:%dpx;width:%dpx"><img src="%s" alt="%s"></div>',
+                              logo.top, logo.right, logo.width, logo_src, escape(logo.alt))
+  local blocks = {}
+  for index, slide in ipairs(model.slides) do
+    local classes = slide.layout and {slide.layout} or {}
+    blocks[#blocks + 1] = pandoc.Header(2, pandoc.read(slide.title, "markdown").blocks[1].content,
+                                       pandoc.Attr(slide.id, classes))
+    if index == 1 then
+      local color = type(template.background) == "string" and template.background or "transparent"
+      blocks[#blocks + 1] = pandoc.RawBlock("html", '<style>:root{--r-background-color:' .. color .. '}</style>')
+    end
+    blocks[#blocks + 1] = pandoc.RawBlock("html", brand)
+    blocks[#blocks + 1] = slide.columns and opening(slide) or diagram(slide)
+    blocks[#blocks + 1] = pandoc.Div(pandoc.read(slide.notes, "markdown").blocks, pandoc.Attr("", {"notes"}))
+  end
+  return blocks
+end
+
+function Div(div)
+  if div.classes:includes("presentation-slides") then
+    return presentation()
+  end
 end

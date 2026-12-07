@@ -123,21 +123,21 @@
           <g id="animated-card-add-csv-export" class="animated-kanban-card moving-kanban-card" inkscape:label="Add CSV export">
             <rect x="43" y="177" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4"/>
             <text x="50" y="193" font-size="12" font-weight="590" fill="#172936">Add CSV export</text>
-            <text x="50" y="208" font-size="10.5" font-weight="570" fill="#1d547e" aria-hidden="true" class="kanban-assignee">@developer</text>
-            <text x="50" y="208" font-size="10.5" font-weight="570" fill="#795019" aria-hidden="true" class="kanban-reviewer-assignee">@reviewer</text>
-            <text x="141" y="192" font-size="12.5" font-weight="400" fill="#ac521c" aria-hidden="true" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif" class="kanban-blocked">🚫</text>
+            <text x="50" y="208" font-size="10.5" font-weight="570" fill="#1d547e" aria-hidden="true" id="developer-add-csv-export">@developer</text>
+            <text x="50" y="208" font-size="10.5" font-weight="570" fill="#795019" aria-hidden="true" id="reviewer-add-csv-export">@reviewer</text>
+            <text x="141" y="192" font-size="12.5" font-weight="400" fill="#ac521c" aria-hidden="true" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif" id="blocked-add-csv-export">🚫</text>
           </g>
           <g id="animated-card-update-docs" class="animated-kanban-card" inkscape:label="Update docs">
             <rect x="43" y="224" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4"/>
             <text x="50" y="240" font-size="12" font-weight="590" fill="#172936">Update docs</text>
-            <text x="50" y="255" font-size="10.5" font-weight="570" fill="#1d547e" aria-hidden="true" class="kanban-assignee">@developer</text>
-            <text x="141" y="239" font-size="12.5" font-weight="400" fill="#ac521c" aria-hidden="true" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif" class="kanban-blocked">🚫</text>
+            <text x="50" y="255" font-size="10.5" font-weight="570" fill="#1d547e" aria-hidden="true" id="developer-update-docs">@developer</text>
+            <text x="141" y="239" font-size="12.5" font-weight="400" fill="#ac521c" aria-hidden="true" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif" id="blocked-update-docs">🚫</text>
           </g>
           <g id="animated-card-fix-login-retry" class="animated-kanban-card" inkscape:label="Fix login retry">
             <rect x="43" y="271" width="115" height="39" rx="5" fill="#fffefa" stroke="#b8c9c4"/>
             <text x="50" y="287" font-size="12" font-weight="590" fill="#172936">Fix login retry</text>
-            <text x="50" y="302" font-size="10.5" font-weight="570" fill="#1d547e" aria-hidden="true" class="kanban-assignee">@developer</text>
-            <text x="141" y="286" font-size="12.5" font-weight="400" fill="#ac521c" aria-hidden="true" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif" class="kanban-blocked">🚫</text>
+            <text x="50" y="302" font-size="10.5" font-weight="570" fill="#1d547e" aria-hidden="true" id="developer-fix-login-retry">@developer</text>
+            <text x="141" y="286" font-size="12.5" font-weight="400" fill="#ac521c" aria-hidden="true" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif" id="blocked-fix-login-retry">🚫</text>
           </g>
         </g>
       </g>
@@ -292,25 +292,6 @@
     <g id="highlight-kanban" inkscape:label="Kanban activates">
       <rect x="25" y="99" width="547" height="231" rx="10" fill="none" stroke="#ac521c" stroke-width="2.8"/>
     </g>
-    <g id="action-block" data-board="blocked" inkscape:label="Kanban blocks unassigned cards" inkscape:groupmode="layer">
-      <title>Kanban blocks unassigned cards</title>
-      <use href="#highlight-kanban" xlink:href="#highlight-kanban"/>
-    </g>
-    <g id="action-claim" data-board="in-progress" inkscape:label="Kanban starts the first card" inkscape:groupmode="layer">
-      <title>Kanban starts the first card</title>
-      <use href="#highlight-kanban" xlink:href="#highlight-kanban"/>
-    </g>
-    <g id="action-handoff" data-board="review" inkscape:label="Kanban moves the first card to Review" inkscape:groupmode="layer">
-      <title>Kanban moves the first card to Review</title>
-      <use href="#highlight-kanban" xlink:href="#highlight-kanban"/>
-    </g>
-    <g id="action-complete" data-board="done" inkscape:label="Kanban moves the first card to Done" inkscape:groupmode="layer">
-      <title>Kanban moves the first card to Done</title>
-      <use href="#highlight-kanban" xlink:href="#highlight-kanban"/>
-    </g>
-    <g id="action-deactivate" inkscape:label="Kanban deactivates" inkscape:groupmode="layer">
-      <title>Kanban deactivates</title>
-    </g>
     <g id="overlays-plan" inkscape:label="Plan overlays" inkscape:groupmode="layer">
       <g id="highlight-plan" inkscape:label="Highlight">
         <rect x="35" y="400" width="526" height="31" rx="5" fill="#f9e3ca" stroke="#ac521c" fill-opacity=".34" stroke-width="2.2"/>
@@ -359,7 +340,7 @@
         <path d="M561 449 H611 V154 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
         <path d="M561 449 H611 V154 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#trigger-end)"/>
       </g>
-      <g id="flow-backlog" data-board="created" inkscape:label="Data flow">
+      <g id="flow-backlog" inkscape:label="Data flow">
         <g id="backlog-kanban-exchange" inkscape:label="Read and update Kanban">
           <path d="M571 225 H600 V135 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
           <path d="M571 225 H600 V135 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#input-end)"/>
@@ -447,7 +428,7 @@
         <path d="M561 484 H606 V448 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
         <path d="M561 484 H606 V448 H647" fill="none" stroke="#ac521c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#trigger-end)"/>
       </g>
-      <g id="flow-coordinate" data-board="assigned" inkscape:label="Data flow">
+      <g id="flow-coordinate" inkscape:label="Data flow">
         <g id="coordinate-kanban-exchange" inkscape:label="Read and update Kanban">
           <path d="M571 278 H612 V435 H647" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
           <path d="M571 278 H612 V435 H647" fill="none" stroke="#176d91" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#input-end)"/>

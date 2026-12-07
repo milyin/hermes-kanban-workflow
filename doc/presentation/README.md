@@ -2,7 +2,13 @@
 
 Six slides for a five-minute talk, following the [operator’s plan on PR #13](https://github.com/milyin/kanban-presentation/pull/13#issuecomment-7464812933).
 
-## Review entry points
+## Animated presentation
+
+- [Browser deck](quarto/hermes-kanban.html)
+- [PowerPoint deck](quarto/hermes-kanban.pptx)
+- [Build and editing guide](quarto/README.md)
+
+## Original HTML version
 
 - [Standalone HTML presentation](renders/reuse-first.html)
 - [Timed speaker notes and evidence](speaker-notes.md)
