@@ -215,16 +215,16 @@ On the right, stack five large Kanban stage panels vertically. Match the colors 
 
 Reuse the Developer and Reviewer profile styles and icons from pane 3. Beside the stages, draw one tall session box, with **Codex** and its logo in a separate heading above it. Point the arrow from the Developer profile to the top edge of the **Working** zone, where the session starts. Use a different fill for the **Idle** zone, ending at the bottom of **Done**.
 
-To the right of the Codex box, show the same human developer at a terminal in two poses. Set both terminals in monospace at the same font size.
+To the right of the Codex box, show two expressions from the [face grid](assets/operator-face-grid.png) beside the terminals. Set both terminals in monospace at the same font size.
 
-- **During Working**, dress the operator as a doctor. Connect their terminal to the Working zone to show that they can watch and steer Codex. The terminal reads
+- **During Working**, use the thinking face from column 4, row 3. Connect the terminal to the Working zone to show that the operator can watch and steer Codex. The terminal reads
 
   ```text
   # ./session.sh t_a1b2c3d4
   Working...
   ```
 
-- **During Done**, dress the operator as a detective. Connect their terminal to the Idle zone to show that they can reopen the same thread to investigate the result. The terminal reads
+- **During Done**, use the lamenting face from column 4, row 1. Connect the terminal to the Idle zone to show that the operator can reopen the same thread to investigate the result. The terminal reads
 
   ```text
   # ./session.sh t_a1b2c3d4
@@ -234,4 +234,4 @@ To the right of the Codex box, show the same human developer at a terminal in tw
 
 ### Speaker notes
 
-> Follow this card into In Progress. The Developer reads the task and starts Codex with the card context. While Codex is working, I can open the same thread from my terminal and steer it. Then the card goes to independent review and reaches Done. I can reopen the saved conversation to investigate the result. After workspace cleanup, the saved conversation opens read-only. Picture the detective opening the thread while it is still writable. I ask, “WTF?” Codex says, “You are absolutely right!”
+> Follow this card into In Progress. The Developer reads the task and starts Codex with the card context. While Codex is working, I can open the same thread from my terminal and steer it. Then the card goes to independent review and reaches Done. I can reopen the saved conversation to investigate the result. After workspace cleanup, the saved conversation opens read-only. Picture me opening the thread while it is still writable. I ask, “WTF?” Codex says, “You are absolutely right!”
