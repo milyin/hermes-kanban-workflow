@@ -49,7 +49,7 @@ Show where the shared board lives in Hermes, then introduce profiles as the conf
 ```text
 Hermes Agent
 
-Hermes [logo]                             [Hermes Kanban Workflow presentation link]
+Hermes [logo]                             [official Hermes Agent website link]
 ├── Services (left)
 │   ├── First column
 │   │   ├── Messaging [WhatsApp, Telegram, Discord, email, Signal, Slack, Google Chat, Matrix, LINE icons]
@@ -65,7 +65,7 @@ Hermes [logo]                             [Hermes Kanban Workflow presentation l
     └── 👤 Profile D [Profile role prompt]
 ```
 
-Draw one large Hermes box with the [Hermes logo](assets/hermes-brand.png) beside its label and a link to the [Hermes Kanban Workflow presentation](https://milyin.github.io/hermes-kanban-workflow) in its upper-right corner. Draw the Services and Profiles boxes inside it, side by side. Under Services, use the two columns shown, with the [terminal UI](quarto/screenshots/hermes-tui.png) and [web dashboard](quarto/screenshots/hermes-dashboard.png) screenshots below their labels. Share the drawings of the Kanban board, Cron table, and profile cards with panes 3 and 4. Use placeholder text on this pane, an unframed Unicode person emoji, and the same **Profile role prompt** label on each card. Color the Kanban lanes gray for To Do, blue for In Progress, amber for Review, and green for Done. Show the full diagram when the pane opens.
+Draw one large Hermes box with the [Hermes logo](assets/hermes-brand.png) beside its label and the [official Hermes Agent website](https://hermes-agent.nousresearch.com/) linked in its upper-right corner. Draw the Services and Profiles boxes inside it, side by side. Under Services, use the two columns shown, with the [terminal UI](quarto/screenshots/hermes-tui.png) and [web dashboard](quarto/screenshots/hermes-dashboard.png) screenshots below their labels. Share the drawings of the Kanban board, Cron table, and profile cards with panes 3 and 4. Use placeholder text on this pane, an unframed Unicode person emoji, and the same **Profile role prompt** label on each card. Color the Kanban lanes gray for To Do, blue for In Progress, amber for Review, and green for Done. Show the full diagram when the pane opens.
 
 ### Speaker notes
 

@@ -12,8 +12,8 @@
     <rect x="1" y="2" width="924" height="542" rx="14" fill="#fffefa" stroke="#70938b" stroke-width="1.5" class="workflow-hermes-frame"/>
     <image x="16" y="12" width="34" height="34" href="../../assets/hermes-brand.png" xlink:href="../../assets/hermes-brand.png"/>
     <text x="59" y="38" font-size="25" font-weight="690" fill="#172936">Hermes</text>
-    <a id="presentation-site" class="overview-only" display="none" href="https://milyin.github.io/hermes-kanban-workflow" xlink:href="https://milyin.github.io/hermes-kanban-workflow" target="_blank" rel="noopener noreferrer" aria-label="Hermes Kanban Workflow presentation">
-      <text x="1212" y="36" font-size="17" font-weight="570" fill="#215e50" text-anchor="end" text-decoration="underline">milyin.github.io/hermes-kanban-workflow ↗</text>
+    <a id="official-site" class="overview-only" display="none" href="https://hermes-agent.nousresearch.com/" xlink:href="https://hermes-agent.nousresearch.com/" target="_blank" rel="noopener noreferrer" aria-label="Official Hermes Agent website">
+      <text x="1212" y="36" font-size="17" font-weight="570" fill="#215e50" text-anchor="end" text-decoration="underline">hermes-agent.nousresearch.com ↗</text>
     </a>
     <a id="repository-site" class="project-only" href="https://github.com/milyin/hermes-kanban-workflow/" xlink:href="https://github.com/milyin/hermes-kanban-workflow/" target="_blank" rel="noopener noreferrer" aria-label="Hermes Kanban Workflow on GitHub">
       <text x="908" y="36" font-size="17" font-weight="570" fill="#215e50" text-anchor="end" text-decoration="underline">https://github.com/milyin/hermes-kanban-workflow/</text>
