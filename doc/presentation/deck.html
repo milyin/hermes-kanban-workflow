@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reuse first · Hermes Kanban</title>
+<link rel="stylesheet" href="theme.css">
+</head>
+<body>
+<nav aria-label="Presentation controls" hidden>
+  <button type="button" id="previous">Previous</button>
+  <output id="position" aria-live="polite"></output>
+  <button type="button" id="next">Next</button>
+</nav>
+<main>
+<section class="slide" id="chat" aria-labelledby="title-chat">
+  <header class="slide-header"><p>Hermes Kanban · Reuse first</p><img src="assets/zetta-scale-logo.svg" alt="ZettaScale"></header>
+  <h1 id="title-chat">One task fits in a chat. A project needs a board.</h1>
+  <div class="columns opening">
+    <article class="card">
+      <h2>Working on a task</h2>
+      <p>One goal. One agent chat.</p>
+      <p>Describe the change to Codex or Claude, do the work and check the result.</p>
+    </article>
+    <article class="card highlight">
+      <h2>Working on a project</h2>
+      <p>Many tasks, repositories and branches.</p>
+      <p>Context gets scattered across chats and windows. Switching between them makes it harder to focus.</p>
+    </article>
+  </div>
+  <p class="takeaway">Borrow project management. Give agents a shared board, roles and handoffs.</p>
+</section>
+<section class="slide" id="hermes" aria-labelledby="title-hermes">
+  <header class="slide-header"><p>Hermes Kanban · Reuse first</p><img src="assets/zetta-scale-logo.svg" alt="ZettaScale"></header>
+  <h1 id="title-hermes">Hermes has services and profiles</h1>
+  <div class="hermes-panel">
+    <div class="hermes-label"><img src="assets/hermes-brand.png" alt=""> <b>Hermes</b></div>
+    <div class="columns overview">
+      <article class="card">
+        <h2>Services</h2>
+        <ul class="service-list">
+          <li>Kanban board</li><li>Cron</li><li>Messaging</li><li>TUI</li><li>Web dashboard</li>
+        </ul>
+      </article>
+      <article class="card highlight">
+        <h2>Custom profiles</h2>
+        <div class="abstract-profiles">
+          <p><b>Profile A</b><span>Prompt · memory · skills</span></p>
+          <p><b>Profile B</b><span>Prompt · memory · skills</span></p>
+        </div>
+      </article>
+    </div>
+  </div>
+</section>
+<section class="slide map-slide" id="components" aria-labelledby="title-components">
+  <header class="slide-header"><p>Architecture</p><img src="assets/zetta-scale-logo.svg" alt="ZettaScale"></header>
+  <h1 id="title-components">The project gives profiles distinct roles</h1>
+  <div class="runtime-map">
+    <div class="runtime-boundary"><div class="hermes-label"><img src="assets/hermes-brand.png" alt=""> <b>Hermes</b></div>
+      <div class="runtime-group services" role="group" aria-label="Services">
+        <p class="map-label">Services</p>
+        <div class="map-node board">
+          <h2>Kanban board</h2>
+          <p>Card context · dependencies · assigned profile</p>
+          <ol class="board-lanes" aria-label="Card path">
+            <li>To Do</li><li>In Progress</li><li>Review</li><li>Done</li>
+          </ol>
+          <p>Ready checks · claims · runs</p>
+        </div>
+        <div class="map-node cron"><h2>Cron</h2><p>Schedule proxy</p></div>
+      </div>
+      <div class="runtime-group profiles" role="group" aria-label="Profiles">
+        <p class="map-label">Profiles</p>
+        <div class="map-node role architect"><b>Architect</b><span>Plan and scope</span></div>
+        <div class="map-node role developer"><b>Developer</b><span>Implement and hand off</span></div>
+        <div class="map-node role reviewer"><b>Reviewer</b><span>Check independently</span></div>
+        <div class="map-node role coordinator"><b>Coordinator</b><span>Route and unblock</span></div>
+      </div>
+    </div>
+    <p class="map-label git-label">Outside Hermes</p>
+    <div class="map-node external github"><h2>GitHub project</h2><p>Repositories · issues · PRs</p></div>
+    <div class="map-node external wiki"><h2>GitHub Wiki</h2><p>Example report destination*</p></div>
+    <div class="map-node external project"><h2>Project workflow Git</h2><p>Prompt, settings and memory</p></div>
+  </div>
+  <p class="map-footnote">* Example project choices. The pinned tactical default is every six hours.</p>
+</section>
+<section class="slide map-slide" id="connections" aria-labelledby="title-connections">
+  <header class="slide-header"><p>Workflow</p><img src="assets/zetta-scale-logo.svg" alt="ZettaScale"></header>
+  <h1 id="title-connections">How the board, cron and profiles connect</h1>
+  <div class="runtime-map">
+    <div class="runtime-boundary"><div class="hermes-label"><img src="assets/hermes-brand.png" alt=""> <b>Hermes</b></div>
+      <div class="runtime-group services" role="group" aria-label="Services">
+        <p class="map-label">Services</p>
+        <div class="map-node board">
+          <h2>Kanban board</h2>
+          <p>Card context · dependencies · assigned profile</p>
+          <ol class="board-lanes" aria-label="Card path">
+            <li>To Do</li><li>In Progress</li><li>Review</li><li>Done</li>
+          </ol>
+          <p>Ready checks · claims · runs</p>
+        </div>
+        <div class="map-node cron"><h2>Cron</h2><p>Schedule proxy</p></div>
+      </div>
+      <div class="runtime-group profiles" role="group" aria-label="Profiles">
+        <p class="map-label">Profiles</p>
+        <div class="map-node role architect"><b>Architect</b><span>Plan and scope</span></div>
+        <div class="map-node role developer"><b>Developer</b><span>Implement and hand off</span></div>
+        <div class="map-node role reviewer"><b>Reviewer</b><span>Check independently</span></div>
+        <div class="map-node role coordinator"><b>Coordinator</b><span>Route and unblock</span></div>
+      </div>
+    </div>
+    <p class="map-label git-label">Outside Hermes</p>
+    <div class="map-node external github"><h2>GitHub project</h2><p>Repositories · issues · PRs</p></div>
+    <div class="map-node external wiki"><h2>GitHub Wiki</h2><p>Example report destination*</p></div>
+    <div class="map-node external project"><h2>Project workflow Git</h2><p>Prompt, settings and memory</p></div>
+    <svg class="connections" viewBox="0 0 1156 468" role="group" aria-label="Workflow connections">
+      <defs><marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto" markerUnits="strokeWidth"><path d="M0 0 L7 3.5 L0 7 Z"/></marker></defs>
+      <g class="connection" data-action="Cron starts the Architect’s daily planning pass." role="img" aria-label="Cron starts the Architect’s daily planning pass."><path d="M326 393 H353 V113 H447"/><text x="361" y="103">daily</text></g>
+      <g class="connection" data-action="The Architect reads Kanban cards." role="img" aria-label="The Architect reads Kanban cards."><path d="M447 131 H326"/><text x="330" y="125">read cards</text></g>
+      <g class="connection" data-action="The Architect reads project context and PRs." role="img" aria-label="The Architect reads project context and PRs."><path d="M704 106 H913"/><text x="741" y="99">read project / PRs</text></g>
+      <g class="connection" data-action="The Architect reads committed project memory." role="img" aria-label="The Architect reads committed project memory."><path d="M704 124 H775 V353 H913"/><text x="789" y="345">read memory</text></g>
+      <g class="connection" data-action="The Architect saves the plan in project memory." role="img" aria-label="The Architect saves the plan in project memory."><path d="M704 142 H755 V393 H913"/><text x="785" y="387">save plans</text></g>
+      <g class="connection" data-action="An example deployment reports to GitHub Wiki." role="img" aria-label="An example deployment reports to GitHub Wiki."><path d="M704 160 H849 V244 H913"/><text x="854" y="225">report*</text></g>
+      <g class="connection" data-action="Cron starts a tactical Architect pass. Four hours is an example override. The pinned default is six hours." role="img" aria-label="Cron starts a tactical Architect pass. Four hours is an example override. The pinned default is six hours."><path d="M326 420 H404 V162 H447"/><text x="330" y="410">4h example*</text></g>
+      <g class="connection" data-action="The tactical Architect reads GitHub issues and PRs." role="img" aria-label="The tactical Architect reads GitHub issues and PRs."><path d="M704 119 H913"/><text x="787" y="115">read issues / PRs</text></g>
+      <g class="connection" data-action="The tactical Architect reads existing Kanban cards." role="img" aria-label="The tactical Architect reads existing Kanban cards."><path d="M447 149 H425 V171 H326"/><text x="330" y="165">read cards</text></g>
+      <g class="connection" data-action="The tactical Architect creates needed issues. Direct tactical PR updates are illustrative." role="img" aria-label="The tactical Architect creates needed issues. Direct tactical PR updates are illustrative."><path d="M704 174 H821 V170 H913"/><text x="757" y="165">create issues / PR edits*</text></g>
+      <g class="connection" data-action="The tactical Architect creates needed cards and reprioritizes or updates the backlog." role="img" aria-label="The tactical Architect creates needed cards and reprioritizes or updates the backlog."><path d="M447 173 H430 V192 H326"/><text x="330" y="186">update backlog</text></g>
+      <g class="connection" data-action="Hermes checks readiness, claims To Do into In Progress and starts the Developer." role="img" aria-label="Hermes checks readiness, claims To Do into In Progress and starts the Developer."><path d="M326 217 H447"/><text x="340" y="210">claim / start</text></g>
+      <g class="connection" data-action="The Developer returns the card with evidence and requests review." role="img" aria-label="The Developer returns the card with evidence and requests review."><path d="M447 243 H326"/><text x="340" y="237">send to Review</text></g>
+      <g class="connection" data-action="Hermes starts the independent Reviewer." role="img" aria-label="Hermes starts the independent Reviewer."><path d="M326 277 H447"/><text x="338" y="270">start review</text></g>
+      <g class="connection" data-action="The Reviewer checks the exact head before accepting the card into Done." role="img" aria-label="The Reviewer checks the exact head before accepting the card into Done."><path d="M447 312 H326"/><text x="340" y="306">accept → Done</text></g>
+      <g class="connection" data-action="Cron starts the Coordinator every ten minutes in the pinned default." role="img" aria-label="Cron starts the Coordinator every ten minutes in the pinned default."><path d="M326 442 H447"/><text x="339" y="435">every 10 min</text></g>
+      <g class="connection" data-action="The Coordinator reads Kanban cards and examines blocked runs." role="img" aria-label="The Coordinator reads Kanban cards and examines blocked runs."><path d="M447 399 H360 V326 H326"/><text x="365" y="392">read cards</text></g>
+      <g class="connection" data-action="The Coordinator updates Kanban cards to route work or record blockers and escalations." role="img" aria-label="The Coordinator updates Kanban cards to route work or record blockers and escalations."><path d="M447 421 H380 V334 H326"/><text x="385" y="415">update cards</text></g>
+    </svg>
+  </div>
+  <p class="map-footnote">* Example project choices. The pinned tactical default is every six hours.</p>
+</section>
+<section class="slide" id="profiles" aria-labelledby="title-profiles">
+  <header class="slide-header"><p>Shared workflow and project settings</p><img src="assets/zetta-scale-logo.svg" alt="ZettaScale"></header>
+  <h1 id="title-profiles">Shared roles, project-specific guidance</h1>
+  <div class="hermes-panel">
+    <div class="hermes-label"><img src="assets/hermes-brand.png" alt=""> <b>Hermes</b></div>
+    <div class="profile-matrix" role="table" aria-label="Two sources of guidance for the four Hermes profiles">
+      <div class="matrix-row matrix-heading" role="row">
+        <span role="columnheader">Profiles</span>
+        <span role="columnheader">Architect</span><span role="columnheader">Developer</span>
+        <span role="columnheader">Reviewer</span><span role="columnheader">Coordinator</span>
+      </div>
+      <div class="matrix-row" role="row">
+        <div role="rowheader"><b>Shared workflow</b><code>hermes-kanban-workflow</code></div>
+        <div role="cell">Base prompt<br>Shared scripts</div><div role="cell">Base prompt<br>Shared scripts</div>
+        <div role="cell">Base prompt<br>Shared scripts</div><div role="cell">Base prompt<br>Shared scripts</div>
+      </div>
+      <div class="matrix-row project-layer" role="row">
+        <div role="rowheader"><b>Project workflow Git</b><code>project_workflow</code></div>
+        <div role="cell">Project prompt<br>Scripts* · memory</div><div role="cell">Project prompt<br>Scripts* · memory</div>
+        <div role="cell">Project prompt<br>Scripts* · memory</div><div role="cell">Project prompt<br>Scripts* · memory</div>
+      </div>
+    </div>
+  </div>
+  <p class="map-footnote">* Project scripts, when configured. Fresh roles load committed prompts, named facts and open escalations.</p>
+</section>
+<section class="slide" id="developer" aria-labelledby="title-developer">
+  <header class="slide-header"><p>Developer profile</p><img src="assets/zetta-scale-logo.svg" alt="ZettaScale"></header>
+  <h1 id="title-developer">One card, one saved Codex thread</h1>
+  <div class="developer-view">
+    <div class="dev-flow card">
+      <p class="incoming">Assigned card <span aria-hidden="true">↓</span></p>
+      <h2>Developer profile</h2>
+      <p>Passes card context into Codex.</p>
+      <div class="codex-box"><b>Codex</b><p>Implements and tests in card scratch. Opens or updates the PR and returns results.</p></div>
+      <p>Developer reads the output, updates the card and hands it to independent review. <span aria-hidden="true">↓</span></p>
+    </div>
+    <aside class="card operator">
+      <h2>Operator</h2>
+      <code class="terminal">./session.sh &lt;task_id&gt;</code>
+      <p>During work, see the same Codex output and steer the live thread.</p>
+      <p>After Done, reopen the saved thread. After scratch cleanup it opens read-only.</p>
+      <div class="dialogue"><b>Illustrative dialogue · Done, while writable</b><p>Operator · “WTF?”<br>Codex · “You are absolutely right!”</p></div>
+    </aside>
+  </div>
+  <p class="map-footnote">Independent review checks the exact head. Release requires separate human approval and authorization.</p>
+</section>
+</main>
+<script src="deck.js"></script>
+</body>
+</html>

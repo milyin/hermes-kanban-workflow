@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="960" height="597" viewBox="0 0 960 597" role="img" aria-label="Kanban card path from To Do to Archive alongside one Codex thread, with thinking and lamenting faces by the terminals">
+  <title>Kanban card path from To Do to Archive alongside one Codex thread, with thinking and lamenting faces by the terminals</title>
+  <style>text { font-family: Helvetica Neue, Arial, sans-serif; } .mono { font-family: SFMono-Regular, Menlo, monospace; }</style>
+  <defs>
+    <marker id="input-end" viewBox="0 0 9 10" refX="8" refY="5" markerWidth="10" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 9 5 0 10Z" fill="#176d91"/></marker>
+    <marker id="output-end" viewBox="0 0 9 10" refX="8" refY="5" markerWidth="10" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 9 5 0 10Z" fill="#24765e"/></marker>
+    <marker id="trigger-end" viewBox="0 0 9 10" refX="8" refY="5" markerWidth="10" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 9 5 0 10Z" fill="#ac521c"/></marker>
+    <marker id="rail-end" viewBox="0 0 9 10" refX="8" refY="5" markerWidth="10" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 9 5 0 10Z" fill="#215e50"/></marker>
+  </defs>
+  <defs>
+    <image id="operator-face-grid" width="1588" height="1069" xlink:href="../../assets/operator-face-grid.png"/>
+    <clipPath id="operator-face-clip"><rect width="78" height="78"/></clipPath>
+  </defs>
+  <g id="card-timeline" inkscape:label="Card timeline" inkscape:groupmode="layer">
+    <g id="stage-todo" inkscape:label="To Do">
+      <rect x="1" y="2" width="353" height="84" rx="9" fill="#e9edf0" stroke="#a8bdb7"/>
+      <text x="54" y="27" font-size="20" font-weight="690" fill="#485968">To Do</text>
+    </g>
+    <g id="stage-progress" inkscape:label="In Progress">
+      <rect x="1" y="96" width="353" height="201" rx="9" fill="#deeefa" stroke="#a8bdb7"/>
+      <text x="54" y="121" font-size="20" font-weight="690" fill="#1d547e">In Progress</text>
+    </g>
+    <g id="stage-review" inkscape:label="Review">
+      <rect x="1" y="307" width="353" height="100" rx="9" fill="#fcf0d7" stroke="#a8bdb7"/>
+      <text x="54" y="332" font-size="20" font-weight="690" fill="#795019">Review</text>
+    </g>
+    <g id="stage-done" inkscape:label="Done">
+      <rect x="1" y="417" width="353" height="89" rx="9" fill="#e1efe2" stroke="#a8bdb7"/>
+      <text x="54" y="442" font-size="20" font-weight="690" fill="#2a653b">Done</text>
+    </g>
+    <g id="stage-archive" inkscape:label="Archive">
+      <rect x="1" y="522" width="353" height="62" rx="9" fill="none" stroke="#a8bdb7" stroke-dasharray="6 5"/>
+      <text x="54" y="547" font-size="20" font-weight="690" fill="#496273">Archive</text>
+    </g>
+    <g id="timeline-developer" inkscape:label="Developer profile">
+      <rect x="71" y="135" width="267" height="129" rx="10" fill="#ffffff" stroke="#a9beb9"/>
+      <text x="101" y="170" font-size="22" font-weight="400" fill="#215e50" id="timeline-developer-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">🧑‍💻</text>
+      <text x="129" y="169" font-size="22" font-weight="690" fill="#172936">Developer</text>
+      <text x="85" y="197" font-size="16" font-weight="400" fill="#496273">Reads the task</text>
+      <text x="85" y="217" font-size="16" font-weight="400" fill="#496273">Starts Codex</text>
+    </g>
+    <g id="timeline-reviewer" inkscape:label="Reviewer profile">
+      <rect x="71" y="338" width="267" height="55" rx="10" fill="#ffffff" stroke="#a9beb9"/>
+      <text x="101" y="373" font-size="22" font-weight="400" fill="#215e50" id="timeline-reviewer-icon" aria-hidden="true" text-anchor="middle" style="font-family: Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif">🧑‍⚖️</text>
+      <text x="129" y="372" font-size="22" font-weight="690" fill="#172936">Reviewer</text>
+    </g>
+    <path d="M39 59 V164 H77 V232 H39 V364 H77 V383 H39 V561" fill="none" stroke="#215e50" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#rail-end)"/>
+    <path d="M39 59 H68" fill="none" stroke="#215e50" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="39" cy="59" r="4" fill="#e8f4ec" stroke="#215e50" stroke-width="2"/>
+    <circle cx="77" cy="165" r="4" fill="#e8f4ec" stroke="#215e50" stroke-width="2"/>
+    <circle cx="77" cy="364" r="4" fill="#e8f4ec" stroke="#215e50" stroke-width="2"/>
+    <circle cx="39" cy="468" r="4" fill="#e8f4ec" stroke="#215e50" stroke-width="2"/>
+    <rect x="70" y="40" width="157" height="36" rx="6" fill="#fffefa" stroke="#b7c8c0"/>
+    <text x="80" y="63" font-size="16" font-weight="610" fill="#172936" class="mono">t_a1b2c3d4</text>
+  </g>
+  <g id="codex-thread" inkscape:label="Codex thread" inkscape:groupmode="layer">
+    <image x="407" y="187" width="29" height="29" href="../marks/codex.png" xlink:href="../marks/codex.png"/>
+    <text x="444" y="209" font-size="21" font-weight="690" fill="#172936">Codex</text>
+    <rect x="394" y="229" width="155" height="277" rx="10" fill="#eeeefa" stroke="#8788af" stroke-width="1.5"/>
+    <rect x="394" y="229" width="155" height="68" rx="0" fill="#d4d7fb" stroke="#8788af" id="codex-working" stroke-width="1.5"/>
+    <text x="411" y="271" font-size="19" font-weight="650" fill="#33377c">Working</text>
+    <path d="M394 297 H549" fill="none" stroke="#8788af" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="411" y="325" font-size="19" font-weight="570" fill="#454674">Idle</text>
+    <g id="codex-start-arrow" inkscape:label="Developer starts Codex">
+      <path d="M338 229 H393" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+      <path d="M338 229 H393" fill="none" stroke="#215e50" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#rail-end)"/>
+    </g>
+  </g>
+  <g id="operator-sessions" inkscape:label="Operator sessions" inkscape:groupmode="layer">
+    <g id="thinking-face" transform="translate(574 131)" clip-path="url(#operator-face-clip)" style="mix-blend-mode:multiply" role="img" aria-label="Thinking face" inkscape:label="Thinking face">
+      <use href="#operator-face-grid" xlink:href="#operator-face-grid" transform="scale(0.39593909) translate(-875 -526)"/>
+    </g>
+    <text x="662" y="168" font-size="22" font-weight="680" fill="#172936">Watch and steer</text>
+    <g id="working-terminal" inkscape:label="Working terminal">
+      <rect x="574" y="223" width="374" height="67" rx="8" fill="#23343e" stroke="none"/>
+      <text x="588" y="249" font-size="18" font-weight="450" fill="#ffffff" class="mono"># ./session.sh t_a1b2c3d4</text>
+      <text x="588" y="271" font-size="18" font-weight="450" fill="#d0f2df" class="mono">Working...</text>
+    </g>
+    <path d="M573 257 H551" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+    <path d="M573 257 H551" fill="none" stroke="#215e50" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#rail-end)"/>
+    <g id="lamenting-face" transform="translate(574 333)" clip-path="url(#operator-face-clip)" style="mix-blend-mode:multiply" role="img" aria-label="Lamenting face" inkscape:label="Lamenting face">
+      <use href="#operator-face-grid" xlink:href="#operator-face-grid" transform="scale(0.33913043) translate(-866 -99)"/>
+    </g>
+    <text x="662" y="371" font-size="22" font-weight="680" fill="#172936">Investigate the result</text>
+    <g id="done-terminal" inkscape:label="Done terminal">
+      <rect x="574" y="418" width="374" height="89" rx="8" fill="#23343e" stroke="none"/>
+      <text x="588" y="444" font-size="18" font-weight="450" fill="#ffffff" class="mono"># ./session.sh t_a1b2c3d4</text>
+      <text x="588" y="466" font-size="18" font-weight="450" fill="#d0f2df" class="mono">&gt; WTF?</text>
+      <text x="588" y="488" font-size="18" font-weight="450" fill="#d0f2df" class="mono">You are absolutely right!</text>
+    </g>
+    <path d="M573 460 H551" fill="none" stroke="#fffefa" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".86"/>
+    <path d="M573 460 H551" fill="none" stroke="#215e50" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#rail-end)"/>
+  </g>
+</svg>

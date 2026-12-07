@@ -1,0 +1,112 @@
+:root {
+  --r-background-color: #faf9f5;
+  --r-main-color: #172936;
+  --r-heading-color: #172936;
+  --r-link-color: #166555;
+  --r-main-font: "Helvetica Neue", Arial, sans-serif;
+  --r-heading-font: "Helvetica Neue", Arial, sans-serif;
+}
+
+.reveal .slides { text-align: left; }
+.reveal .slides > section { box-sizing: border-box; padding: 18px 22px 0; }
+.reveal .slides h2 {
+  font-size: 48px;
+  font-weight: 720;
+  letter-spacing: -.042em;
+  line-height: 1.08;
+  margin: 6px 0 30px;
+  padding-right: 155px;
+  text-transform: none;
+}
+
+.reveal .slides p, .reveal .slides img { margin: 0; }
+.deck-brand { position: absolute; right: 24px; top: 24px; width: 137px; }
+.deck-brand img { display: block; width: 100%; }
+.slide-diagram svg { display: block; width: 100%; height: auto; overflow: visible; }
+.configuration .slide-diagram { margin-inline: -22px; }
+.reveal .slides .closing h2 { position: absolute; top: 105px; left: 30px; width: 245px; padding: 0; }
+.closing .slide-diagram { width: calc(100% - 285px); margin: 43px 0 0 auto; }
+
+.reveal .slides .opening h2 { margin-bottom: 54px; }
+.opening h2 del { color: #596964; text-decoration-thickness: .075em; }
+.opening-columns {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 42px;
+}
+.opening-column {
+  display: grid;
+  grid-template-rows: auto 88px auto;
+  align-content: start;
+  align-items: start;
+  gap: 14px;
+}
+.reveal .opening-column h3 { font-size: 32px; letter-spacing: -.026em; margin: 0; text-transform: none; }
+.reveal .opening-column p { font-size: 22px; line-height: 1.3; }
+.meme-crop { position: relative; overflow: hidden; isolation: isolate; background: var(--r-background-color); }
+.reveal .meme-crop img {
+  position: absolute;
+  inset: 0 auto auto 0;
+  display: block;
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  mix-blend-mode: multiply;
+}
+.meme-upper { aspect-ratio: 1080/278; }
+.meme-upper img { transform: translateY(-21.481481%); }
+.meme-lower { aspect-ratio: 1080/512; }
+.meme-lower img { transform: translateY(-52.592593%); }
+.reveal .board-illustration { display: block; width: 100%; max-width: none; max-height: none; }
+
+/* Make room for the interface cards while retaining the same board and profiles. */
+.workflow-overview .overview-only { display: inline !important; }
+.workflow-overview .project-only { display: none; }
+.workflow-overview .workflow-hermes-frame { width: 1233px; }
+.workflow-overview .workflow-services-frame { width: 905px; }
+.workflow-overview .workflow-operations-placement { transform: translateX(330px); }
+.workflow-overview .workflow-profiles-placement { transform: translateX(300px); }
+
+/* Reveal leaves past fragments visible by default. Each step here replaces the previous overlay. */
+.reveal .slides section .workflow-step { visibility: hidden; opacity: 0; transition: none; }
+.reveal .slides section .workflow-step.current-fragment { visibility: visible; opacity: 1; }
+
+/* Only the animated view replaces the static example cards with a live board. */
+.workflow-animated .static-kanban-card { display: none; }
+.workflow-animated .animated-kanban-cards { display: inline !important; }
+.animated-kanban-card { --kanban-stagger: 0s; opacity: 0; visibility: hidden; transition: transform .6s ease, opacity .22s ease; }
+.animated-kanban-card:nth-child(2) { --kanban-stagger: .34s; }
+.animated-kanban-card:nth-child(3) { --kanban-stagger: .68s; }
+.kanban-blocked, .kanban-assignee { opacity: 0; transition: opacity .22s ease; }
+.workflow-animated svg:has(.workflow-step.current-fragment[data-board]:not([data-board="empty"])) .animated-kanban-card {
+  opacity: 1;
+  visibility: visible;
+}
+.workflow-animated svg:has(.current-fragment[data-step="backlog-flow"]) .animated-kanban-card {
+  transition-delay: 0s, var(--kanban-stagger);
+}
+.workflow-animated svg:has(.workflow-step.current-fragment[data-board="blocked"]) .kanban-blocked,
+.workflow-animated svg:has(.workflow-step.current-fragment[data-board]:not([data-board="empty"], [data-board="created"], [data-board="blocked"])) .kanban-assignee {
+  opacity: 1;
+}
+.workflow-animated svg:has(.current-fragment[data-step="block"]) .kanban-blocked,
+.workflow-animated svg:has(.current-fragment[data-step="coordinate-flow"]) :is(.kanban-blocked, .kanban-assignee) {
+  transition-delay: var(--kanban-stagger);
+}
+.workflow-animated svg:has(.workflow-step.current-fragment[data-board="in-progress"]) .moving-kanban-card { transform: translateX(131px); }
+.workflow-animated svg:has(.workflow-step.current-fragment[data-board="review"]) .moving-kanban-card { transform: translateX(262px); }
+.workflow-animated svg:has(.workflow-step.current-fragment[data-board="done"]) .moving-kanban-card { transform: translateX(393px); }
+.kanban-reviewer-assignee { visibility: hidden; }
+.workflow-animated svg:has(.workflow-step.current-fragment:is([data-board="review"], [data-board="done"])) .moving-kanban-card .kanban-assignee {
+  visibility: hidden;
+}
+.workflow-animated svg:has(.workflow-step.current-fragment:is([data-board="review"], [data-board="done"])) .kanban-reviewer-assignee {
+  visibility: visible;
+}
+
+@keyframes move-data { to { stroke-dashoffset: -19; } }
+.data-stream { animation: move-data .85s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .data-stream { animation: none; }
+  .animated-kanban-card, .kanban-blocked, .kanban-assignee { transition-duration: 0s; }
+}
