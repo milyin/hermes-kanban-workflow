@@ -1,0 +1,7 @@
+background: '#faf9f5'
+logo:
+  image: assets/zetta-scale-logo.svg
+  alt: ZettaScale
+  top: 24
+  right: 24
+  width: 137

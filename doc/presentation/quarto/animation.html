@@ -1,0 +1,55 @@
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const drawing = document.querySelector('.workflow-animated');
+  if (!drawing) return;
+  const slide = drawing.closest('section');
+
+  const title = slide.querySelector('h2');
+  const openingTitle = title.textContent;
+  const timeline = JSON.parse(slide.querySelector('.workflow-timeline').textContent);
+  const steps = timeline.steps;
+  drawing.style.setProperty('--stream-duration', timeline.stream_period_ms + 'ms');
+  const targets = [...slide.querySelectorAll('[data-animation-target]')];
+  const streams = new Map(steps.flatMap(step => step.streams).map(id => [id, document.getElementById(drawing.dataset.namespace + "-" + id)]));
+  let previousIndex = -1;
+  title.setAttribute('aria-live', 'polite');
+
+  function update() {
+    const active = slide.querySelector('.workflow-step.current-fragment');
+    const index = active ? Number(active.dataset.fragmentIndex) : -1;
+    if (index === previousIndex) return;
+
+    const step = steps[index];
+    const adjacent = Math.abs(index - previousIndex) === 1;
+    const effects = adjacent ? steps[Math.max(index, previousIndex)]?.effects ?? [] : [];
+    const forward = index > previousIndex;
+    for (const target of targets) {
+      const id = target.dataset.animationTarget;
+      const visibility = effects.find(effect => effect.target === id && effect.kind === 'visibility');
+      const motion = effects.find(effect => effect.target === id && effect.kind === 'move');
+      const fade = forward ? visibility?.duration_ms ?? 0 : 0;
+      const delay = forward ? visibility?.delay_ms ?? 0 : 0;
+      const [x, y] = step?.positions[id] ?? [0, 0];
+      const nextOpacity = step?.visible[id] ? '1' : '0';
+      const nextTransform = `translate(${x}px, ${y}px)`;
+      const transitions = [];
+      if (target.style.opacity !== nextOpacity) transitions.push(`opacity ${fade}ms ease ${delay}ms`);
+      if (target.style.transform !== nextTransform) transitions.push(`transform ${motion?.duration_ms ?? 0}ms ease`);
+      if (transitions.length) target.style.transition = transitions.join(', ');
+      target.style.opacity = nextOpacity;
+      target.style.transform = nextTransform;
+      target.setAttribute('aria-hidden', nextOpacity === '0' ? 'true' : 'false');
+    }
+    for (const [id, group] of streams) {
+      group.classList.toggle('stream-active', step?.streams.includes(id) ?? false);
+    }
+    title.textContent = step?.title ?? openingTitle;
+    previousIndex = index;
+  }
+
+  for (const event of ['ready', 'slidechanged', 'fragmentshown', 'fragmenthidden']) {
+    Reveal.on(event, update);
+  }
+  update();
+});
+</script>

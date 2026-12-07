@@ -1,0 +1,6 @@
+/.quarto/
+/presentation_files/
+**/*.quarto_ipynb
+/hermes-kanban-no-background.html
+/hermes-kanban-no-background.pptx
+/.~lock.*#

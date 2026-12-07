@@ -1,0 +1,99 @@
+"""Regression checks for the shared timeline and its editable PowerPoint effects."""
+
+import tempfile
+import unittest
+from pathlib import Path
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+
+import yaml
+
+from model import ROOT, compile_animation, load_presentation, load_yaml
+from powerpoint import export_powerpoint
+
+NS = {'p': 'http://schemas.openxmlformats.org/presentationml/2006/main',
+      'a': 'http://schemas.openxmlformats.org/drawingml/2006/main'}
+
+
+class PresentationTest(unittest.TestCase):
+    def test_storyboard(self):
+        timeline = load_presentation()['slides'][3]['animation']
+        steps = {step['id']: step for step in timeline['steps']}
+        self.assertEqual(len(steps), 15)
+        self.assertEqual(steps['plan-trigger']['overlays'], ['highlight-plan', 'trigger-plan'])
+        self.assertEqual(steps['plan-flow']['overlays'], ['highlight-plan', 'flow-plan'])
+        self.assertEqual([effect['delay_ms'] for effect in steps['backlog-flow']['effects']], [0, 340, 680])
+        self.assertTrue(steps['block']['visible']['blocked-add-csv-export'])
+        self.assertFalse(steps['coordinate-flow']['visible']['blocked-add-csv-export'])
+        self.assertTrue(steps['coordinate-flow']['visible']['developer-add-csv-export'])
+        card = 'animated-card-add-csv-export'
+        self.assertEqual([steps[id]['positions'][card][0] for id in ('claim', 'handoff', 'complete')], [131, 262, 393])
+        self.assertFalse(steps['handoff']['visible']['developer-add-csv-export'])
+        self.assertTrue(steps['handoff']['visible']['reviewer-add-csv-export'])
+        self.assertEqual(steps['deactivate']['overlays'], [])
+        self.assertEqual(steps['deactivate']['title'], steps['complete']['title'])
+        self.assertEqual(steps['deactivate']['positions'], steps['complete']['positions'])
+
+    def test_rejects_unknown_shapes(self):
+        data = load_yaml(ROOT / 'workflow.yml')
+        data['actions']['plan-activation']['overlay'].append('missing-shape')
+        drawing = ET.parse(ROOT / 'quarto/diagrams/workflow.svg').getroot()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'invalid.yml'
+            path.write_text(yaml.safe_dump(data), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'missing-shape'):
+                compile_animation(path, drawing, 'Opening title')
+
+    def test_both_powerpoint_background_modes_and_click_effects(self):
+        for no_background in (False, True):
+            with self.subTest(no_background=no_background), tempfile.TemporaryDirectory() as directory:
+                model = load_presentation(no_background)
+                path = Path(directory) / 'presentation.pptx'
+                export_powerpoint(model, path)
+                with ZipFile(path) as deck:
+                    master = ET.fromstring(deck.read('ppt/slideMasters/slideMaster1.xml'))
+                    self.assertIsNotNone(master.find('.//p:pic/p:nvPicPr/p:cNvPr[@name="ZettaScale"]', NS))
+                    self.assertEqual(master.find('p:cSld/p:bg', NS) is None, no_background)
+                    slides = ET.fromstring(deck.read('ppt/presentation.xml')).findall('p:sldIdLst/p:sldId', NS)
+                    self.assertEqual(len(slides), 6)
+                    for pane in range(1, 7):
+                        notes = ET.fromstring(deck.read(f'ppt/notesSlides/notesSlide{pane}.xml'))
+                        self.assertTrue(notes.findall('.//a:t', NS))
+                    slide = ET.fromstring(deck.read('ppt/slides/slide4.xml'))
+                shape_ids = {node.attrib['id']: node.attrib['name'] for node in slide.findall('.//p:cNvPr', NS)}
+                targets = slide.findall('.//p:spTgt', NS)
+                self.assertTrue(all(node.attrib['spid'] in shape_ids for node in targets))
+                clicks = slide.findall('.//p:cTn[@nodeType="mainSeq"]/p:childTnLst/p:par', NS)
+                self.assertEqual(len(clicks), 15)
+                for click, step in zip(clicks, model['slides'][3]['animation']['steps']):
+                    self.assertEqual(len(click.findall('.//p:cTn[@nodeType="clickEffect"]', NS)), 1, step['id'])
+                    moving = click.findall('.//p:animMotion/p:cBhvr/p:tgtEl/p:spTgt', NS)
+                    moving_names = {shape_ids[target.attrib['spid']] for target in moving}
+                    by_target = {}
+                    for timing in click.findall('.//p:cTn[@presetClass]', NS):
+                        target = timing.find('.//p:spTgt', NS)
+                        by_target.setdefault(shape_ids[target.attrib['spid']], []).append(timing)
+                    for effect in step['effects']:
+                        if effect['kind'] == 'move':
+                            motion = by_target[effect['target']][0].find('.//p:animMotion', NS)
+                            self.assertIsNotNone(motion)
+                            self.assertEqual(int(motion.find('p:cBhvr/p:cTn', NS).get('dur')), effect['duration_ms'])
+                        else:
+                            timing = by_target[effect['target']][0]
+                            self.assertEqual(timing.find('p:stCondLst/p:cond', NS).get('delay'), str(effect['delay_ms']))
+                            self.assertEqual(timing.find('.//p:set/p:to/p:strVal', NS).get('val'),
+                                             'visible' if effect['visible'] else 'hidden')
+                            self.assertEqual(timing.find('.//p:animEffect', NS) is not None, bool(effect['duration_ms']))
+                    for name in moving_names.intersection(step['visible']):
+                        self.assertTrue(step['visible'][name], f'{name} must be visible before it moves')
+                    for group in step['streams']:
+                        members = [name for name in moving_names if name.startswith(group + ' · stream')]
+                        self.assertTrue(members)
+                        for name in members:
+                            motion = by_target[name][-1].find('.//p:animMotion/p:cBhvr/p:cTn', NS)
+                            self.assertEqual(motion.get('repeatCount'), 'indefinite')
+                            self.assertEqual(motion.find('p:endCondLst/p:cond', NS).get('evt'), 'onNext')
+
+
+if __name__ == '__main__':
+    unittest.main()

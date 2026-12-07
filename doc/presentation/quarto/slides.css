@@ -1,5 +1,4 @@
 :root {
-  --r-background-color: #faf9f5;
   --r-main-color: #172936;
   --r-heading-color: #172936;
   --r-link-color: #166555;
@@ -20,7 +19,7 @@
 }
 
 .reveal .slides p, .reveal .slides img { margin: 0; }
-.deck-brand { position: absolute; right: 24px; top: 24px; width: 137px; }
+.deck-brand { position: absolute; }
 .deck-brand img { display: block; width: 100%; }
 .slide-diagram svg { display: block; width: 100%; height: auto; overflow: visible; }
 .configuration .slide-diagram { margin-inline: -22px; }
@@ -53,10 +52,7 @@
   max-height: none;
   mix-blend-mode: multiply;
 }
-.meme-upper { aspect-ratio: 1080/278; }
-.meme-upper img { transform: translateY(-21.481481%); }
-.meme-lower { aspect-ratio: 1080/512; }
-.meme-lower img { transform: translateY(-52.592593%); }
+.meme-crop img { transform: translateY(var(--crop-offset)); }
 .reveal .board-illustration { display: block; width: 100%; max-width: none; max-height: none; }
 
 /* Make room for the interface cards while retaining the same board and profiles. */
@@ -74,39 +70,11 @@
 /* Only the animated view replaces the static example cards with a live board. */
 .workflow-animated .static-kanban-card { display: none; }
 .workflow-animated .animated-kanban-cards { display: inline !important; }
-.animated-kanban-card { --kanban-stagger: 0s; opacity: 0; visibility: hidden; transition: transform .6s ease, opacity .22s ease; }
-.animated-kanban-card:nth-child(2) { --kanban-stagger: .34s; }
-.animated-kanban-card:nth-child(3) { --kanban-stagger: .68s; }
-.kanban-blocked, .kanban-assignee { opacity: 0; transition: opacity .22s ease; }
-.workflow-animated svg:has(.workflow-step.current-fragment[data-board]:not([data-board="empty"])) .animated-kanban-card {
-  opacity: 1;
-  visibility: visible;
-}
-.workflow-animated svg:has(.current-fragment[data-step="backlog-flow"]) .animated-kanban-card {
-  transition-delay: 0s, var(--kanban-stagger);
-}
-.workflow-animated svg:has(.workflow-step.current-fragment[data-board="blocked"]) .kanban-blocked,
-.workflow-animated svg:has(.workflow-step.current-fragment[data-board]:not([data-board="empty"], [data-board="created"], [data-board="blocked"])) .kanban-assignee {
-  opacity: 1;
-}
-.workflow-animated svg:has(.current-fragment[data-step="block"]) .kanban-blocked,
-.workflow-animated svg:has(.current-fragment[data-step="coordinate-flow"]) :is(.kanban-blocked, .kanban-assignee) {
-  transition-delay: var(--kanban-stagger);
-}
-.workflow-animated svg:has(.workflow-step.current-fragment[data-board="in-progress"]) .moving-kanban-card { transform: translateX(131px); }
-.workflow-animated svg:has(.workflow-step.current-fragment[data-board="review"]) .moving-kanban-card { transform: translateX(262px); }
-.workflow-animated svg:has(.workflow-step.current-fragment[data-board="done"]) .moving-kanban-card { transform: translateX(393px); }
-.kanban-reviewer-assignee { visibility: hidden; }
-.workflow-animated svg:has(.workflow-step.current-fragment:is([data-board="review"], [data-board="done"])) .moving-kanban-card .kanban-assignee {
-  visibility: hidden;
-}
-.workflow-animated svg:has(.workflow-step.current-fragment:is([data-board="review"], [data-board="done"])) .kanban-reviewer-assignee {
-  visibility: visible;
-}
+[data-animation-target] { opacity: 0; }
 
 @keyframes move-data { to { stroke-dashoffset: -19; } }
-.data-stream { animation: move-data .85s linear infinite; }
+.stream-active .data-stream { animation: move-data var(--stream-duration) linear infinite; }
 @media (prefers-reduced-motion: reduce) {
-  .data-stream { animation: none; }
-  .animated-kanban-card, .kanban-blocked, .kanban-assignee { transition-duration: 0s; }
+  .stream-active .data-stream { animation: none; }
+  [data-animation-target] { transition: none !important; }
 }

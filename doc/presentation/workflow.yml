@@ -1,0 +1,107 @@
+stream_period_ms: 850
+
+initial_hidden:
+  - animated-card-add-csv-export
+  - animated-card-update-docs
+  - animated-card-fix-login-retry
+  - blocked-add-csv-export
+  - blocked-update-docs
+  - blocked-fix-login-retry
+  - developer-add-csv-export
+  - developer-update-docs
+  - developer-fix-login-retry
+  - reviewer-add-csv-export
+
+actions:
+  plan-activation:
+    overlay: [highlight-plan, trigger-plan]
+  plan-data:
+    overlay: [highlight-plan, flow-plan]
+    stream: [flow-plan]
+  backlog-activation:
+    overlay: [highlight-backlog, trigger-backlog]
+  backlog-data:
+    overlay: [highlight-backlog, flow-backlog]
+    stream: [flow-backlog]
+  create-cards:
+    show: [animated-card-add-csv-export, animated-card-update-docs, animated-card-fix-login-retry]
+    fade_ms: 220
+    stagger_ms: 340
+  activate-board:
+    overlay: [highlight-kanban]
+  block-cards:
+    show: [blocked-add-csv-export, blocked-update-docs, blocked-fix-login-retry]
+    fade_ms: 220
+    stagger_ms: 340
+  coordinator-activation:
+    overlay: [highlight-coordinate, trigger-coordinate]
+  coordinator-data:
+    overlay: [highlight-coordinate, flow-coordinate]
+    stream: [flow-coordinate]
+  assign-developer:
+    hide: [blocked-add-csv-export, blocked-update-docs, blocked-fix-login-retry]
+    show: [developer-add-csv-export, developer-update-docs, developer-fix-login-retry]
+    fade_ms: 220
+    stagger_ms: 340
+  move-to-development:
+    move: {shape: animated-card-add-csv-export, from: lane-todo, to: lane-progress, duration_ms: 600}
+  developer-activation:
+    overlay: [highlight-develop, trigger-develop]
+  developer-data:
+    overlay: [highlight-develop, flow-develop]
+    stream: [flow-develop]
+  move-to-review:
+    move: {shape: animated-card-add-csv-export, from: lane-progress, to: lane-review, duration_ms: 600}
+  assign-reviewer:
+    hide: [developer-add-csv-export]
+    show: [reviewer-add-csv-export]
+  reviewer-activation:
+    overlay: [highlight-review, trigger-review]
+  reviewer-data:
+    overlay: [highlight-review, flow-review]
+    stream: [flow-review]
+  move-to-done:
+    move: {shape: animated-card-add-csv-export, from: lane-review, to: lane-done, duration_ms: 600}
+  deactivate-board:
+    overlay: []
+
+steps:
+  - id: plan-trigger
+    title: Architect plan daily work
+    actions: [plan-activation]
+  - id: plan-flow
+    actions: [plan-data]
+  - id: backlog-trigger
+    title: Architect plan nearest steps
+    actions: [backlog-activation]
+  - id: backlog-flow
+    actions: [backlog-data, create-cards]
+  - id: block
+    title: 'Problem: kanban blocked the unassigned cards :-('
+    actions: [activate-board, block-cards]
+  - id: coordinate-trigger
+    title: Coordinator resolves the block
+    actions: [coordinator-activation]
+  - id: coordinate-flow
+    actions: [coordinator-data, assign-developer]
+  - id: claim
+    title: Kanban executes the card by Developer
+    actions: [activate-board, move-to-development]
+  - id: develop-trigger
+    title: Developer implements the task
+    actions: [developer-activation]
+  - id: develop-flow
+    actions: [developer-data]
+  - id: handoff
+    title: Kanban moves the card to Review
+    actions: [activate-board, move-to-review, assign-reviewer]
+  - id: review-trigger
+    title: Reviewer checks the implementation
+    actions: [reviewer-activation]
+  - id: review-flow
+    actions: [reviewer-data]
+  - id: complete
+    title: Kanban moves the card to Done
+    actions: [activate-board, move-to-done]
+  - id: deactivate
+    actions: [deactivate-board]
