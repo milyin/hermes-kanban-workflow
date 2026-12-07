@@ -38,7 +38,7 @@ The [project deployment guide](doc/PROJECT.md) covers repository settings, sched
 
 ## Build the presentation
 
-On macOS or Linux, install Python 3.11 or newer, put Quarto on your `PATH`, and install Cairo for PowerPoint export. Use `brew install cairo` on macOS. On Debian or Ubuntu, use `sudo apt install python3-venv libcairo2`.
+On macOS or Linux, install Python 3.11 or newer, put Quarto on your `PATH`, and install Cairo for PowerPoint export. Use `brew install cairo` on macOS. On Debian or Ubuntu, use `sudo apt install python3-venv libcairo2`. [Quarto installation](https://quarto.org/docs/download/)
 
 From the repository root, create a Python environment and build both formats:
 
@@ -60,4 +60,4 @@ Open the resulting `doc/presentation/quarto/hermes-kanban-no-background.pptx`. I
 
 ## Optional direnv activation
 
-If you use direnv with its shell hook enabled, run `direnv allow` in the template checkout. Its `.envrc` loads the same project settings automatically when you enter that checkout.
+If you use direnv with its shell hook enabled, run `direnv allow` in the template checkout. Its `.envrc` loads the same project settings automatically when you enter that checkout. [Shell hook setup](https://direnv.net/docs/hook.html)
