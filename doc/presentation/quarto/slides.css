@@ -18,6 +18,12 @@
   padding-right: 155px;
   text-transform: none;
 }
+.reveal .slides h2 a {
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: .06em;
+  text-underline-offset: .12em;
+}
 
 .reveal .slides p, .reveal .slides img { margin: 0; }
 .deck-brand { position: absolute; right: 24px; top: 24px; width: 137px; }

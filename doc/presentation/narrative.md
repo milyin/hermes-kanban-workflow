@@ -49,7 +49,7 @@ Show where the shared board lives in Hermes, then introduce profiles as the conf
 ```text
 Hermes Agent
 
-Hermes [logo]                             [official Hermes Agent website link]
+Hermes [logo]                             [Hermes Kanban Workflow presentation link]
 ├── Services (left)
 │   ├── First column
 │   │   ├── Messaging [WhatsApp, Telegram, Discord, email, Signal, Slack, Google Chat, Matrix, LINE icons]
@@ -65,7 +65,7 @@ Hermes [logo]                             [official Hermes Agent website link]
     └── 👤 Profile D [Profile role prompt]
 ```
 
-Draw one large Hermes box with the [Hermes logo](assets/hermes-brand.png) beside its label and the [official Hermes Agent website](https://hermes-agent.nousresearch.com/) linked in its upper-right corner. Draw the Services and Profiles boxes inside it, side by side. Under Services, use the two columns shown, with the [terminal UI](quarto/screenshots/hermes-tui.png) and [web dashboard](quarto/screenshots/hermes-dashboard.png) screenshots below their labels. Share the drawings of the Kanban board, Cron table, and profile cards with panes 3 and 4. Use placeholder text on this pane, an unframed Unicode person emoji, and the same **Profile role prompt** label on each card. Color the Kanban lanes gray for To Do, blue for In Progress, amber for Review, and green for Done. Show the full diagram when the pane opens.
+Draw one large Hermes box with the [Hermes logo](assets/hermes-brand.png) beside its label and a link to the [Hermes Kanban Workflow presentation](https://milyin.github.io/hermes-kanban-workflow) in its upper-right corner. Draw the Services and Profiles boxes inside it, side by side. Under Services, use the two columns shown, with the [terminal UI](quarto/screenshots/hermes-tui.png) and [web dashboard](quarto/screenshots/hermes-dashboard.png) screenshots below their labels. Share the drawings of the Kanban board, Cron table, and profile cards with panes 3 and 4. Use placeholder text on this pane, an unframed Unicode person emoji, and the same **Profile role prompt** label on each card. Color the Kanban lanes gray for To Do, blue for In Progress, amber for Review, and green for Done. Show the full diagram when the pane opens.
 
 ### Speaker notes
 
@@ -80,6 +80,8 @@ Draw one large Hermes box with the [Hermes logo](assets/hermes-brand.png) beside
 Turn the generic Hermes view into a concrete project setup. The board holds tasks, Cron schedules profile runs, and the four named profiles each have a distinct job. The GitHub project box groups the assets those profiles work with. This diagram establishes the elements that pane 4 will connect.
 
 ### On-screen text and layout
+
+Link the title [Hermes Kanban Workflow plugin](https://milyin.github.io/hermes-kanban-workflow) to the published presentation.
 
 ```text
 Hermes Kanban Workflow plugin
@@ -132,7 +134,7 @@ Follow three cards from planning and assignment, then follow one card through de
 
 ### On-screen text and layout
 
-**Opening title** Hermes Kanban Workflow plugin
+**Opening title** [Hermes Kanban Workflow plugin](https://milyin.github.io/hermes-kanban-workflow)
 
 Reuse pane 3’s diagram, including the `user/project` GitHub project box. Show the empty Kanban lanes when the pane opens. Keep the layout and title size fixed while the title changes and the cards appear, gain status and assignment marks, and move between lanes.
 
