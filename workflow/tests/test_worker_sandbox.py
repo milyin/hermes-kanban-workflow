@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import codex_runner
 import workprompts
 from codex_session import WorkflowError, server_command
-from worker_sandbox import DEFAULT_POLICY, launch_configuration, validate_policy
+from worker_sandbox import DEFAULT_POLICY, launch_configuration, toml_table, validate_policy
 
 
 class WorkerSandboxTest(unittest.TestCase):
@@ -24,7 +24,7 @@ class WorkerSandboxTest(unittest.TestCase):
             home = Path(folder).resolve()
             workspace = home / "card"
             policy = {**DEFAULT_POLICY, "filesystem": "read-only", "network": {
-                "enabled": True, "mode": "full", "allow_local_binding": True,
+                "enabled": True, "allow_local_binding": True,
                 "domains": {"Github.com": "allow", "*.blocked.example": "deny"},
             }}
             baseline, _ = launch_configuration(DEFAULT_POLICY, home, workspace)
@@ -41,30 +41,38 @@ class WorkerSandboxTest(unittest.TestCase):
             self.assertIn("features.network_proxy=true", overrides)
             self.assertIn("-c", server_command(Path("/private/app.sock"), "inherit", overrides))
 
-    def test_existing_limited_policy_uses_full_proxy_without_broadening_hosts(self):
+    def test_legacy_proxy_modes_keep_all_host_rules(self):
         with TemporaryDirectory() as folder:
             home = Path(folder).resolve()
             project = home / "project"
-            legacy = {**DEFAULT_POLICY, "network": {**DEFAULT_POLICY["network"], "enabled": True,
-                      "mode": "limited", "domains": {"github.com": "allow", "api.github.com": "allow",
-                                                     "example.com": "deny"}}}
-            normalized = validate_policy(legacy)
-            self.assertEqual({**legacy["network"], "mode": "full"}, normalized["network"])
-            self.assertEqual("limited", legacy["network"]["mode"])
+            domains = {"github.com": "allow", "api.github.com": "allow", "index.crates.io": "allow",
+                       "plugins.gradle.org": "allow", "custom.example.com": "allow", "example.com": "deny"}
+            network = {"enabled": True, "allow_local_binding": False, "domains": domains}
+            policy = {**DEFAULT_POLICY, "network": network}
             old_profile = "hermes_kanban_" + "0" * 20
-            profile, overrides = launch_configuration(legacy, home, project, previous_profile=old_profile)
+            profile, overrides = launch_configuration(policy, home, project, previous_profile=old_profile)
             self.assertIn("features.network_proxy=true", overrides)
             settings = next(value.partition("=")[2] for value in overrides if value.startswith(f"permissions.{profile}="))
-            self.assertIn('"mode" = "full"', settings)
+            expected_network = {**network, "domains": dict(sorted(domains.items())),
+                                "mode": "full", "allow_upstream_proxy": False}
+            self.assertIn(f'"network" = {toml_table(expected_network)}', settings)
             self.assertIn(f"permissions.{old_profile}={settings}", overrides)
+            for mode in ("limited", "full"):
+                with self.subTest(mode=mode):
+                    legacy = {**policy, "network": {**network, "mode": mode}}
+                    self.assertEqual({**network, "direct": False}, validate_policy(legacy)["network"])
+                    self.assertEqual((profile, overrides), launch_configuration(
+                        legacy, home, project, previous_profile=old_profile))
             for purpose in ({"inspect_only": True}, {"evidence_paths": [project / "pinned"]}):
-                _, restricted = launch_configuration(legacy, home, project, **purpose)
+                _, restricted = launch_configuration(policy, home, project, **purpose)
                 self.assertIn('"enabled" = false', "\n".join(restricted))
                 self.assertIn("features.network_proxy=false", restricted)
 
     def test_rejects_executable_fields_and_non_hosts(self):
         for policy in ({**DEFAULT_POLICY, "hooks": {}},
                        {**DEFAULT_POLICY, "filesystem": "danger-full-access"},
+                       {**DEFAULT_POLICY, "network": {**DEFAULT_POLICY["network"], "mode": "direct"}},
+                       {**DEFAULT_POLICY, "network": {**DEFAULT_POLICY["network"], "direct": "true"}},
                        {**DEFAULT_POLICY, "network": {**DEFAULT_POLICY["network"], "proxy_url": "http://host"}},
                        {**DEFAULT_POLICY, "network": {**DEFAULT_POLICY["network"], "domains": {
                            "https://example.com/path": "allow"}}},
@@ -122,9 +130,12 @@ class WorkerSandboxTest(unittest.TestCase):
     def test_direct_project_mode_enables_networking_without_requiring_an_allowlist(self):
         with TemporaryDirectory() as folder:
             home = Path(folder).resolve()
-            policy = {**DEFAULT_POLICY, "network": {**DEFAULT_POLICY["network"],
-                      "enabled": True, "mode": "direct"}}
-            _, overrides = launch_configuration(policy, home, home, evidence_paths=[home / "pinned"])
+            network = {"enabled": True, "allow_local_binding": False, "domains": {}}
+            policy = {**DEFAULT_POLICY, "network": {**network, "direct": True}}
+            profile, overrides = launch_configuration(policy, home, home, evidence_paths=[home / "pinned"])
+            legacy = {**policy, "network": {**network, "mode": "direct"}}
+            self.assertEqual((profile, overrides), launch_configuration(
+                legacy, home, home, evidence_paths=[home / "pinned"]))
             config = "\n".join(overrides)
             self.assertIn('"network" = {"enabled" = true}', config)
             self.assertIn(f'"{home / "config.yaml"}" = "deny"', config)
@@ -168,7 +179,7 @@ class WorkerSandboxTest(unittest.TestCase):
                 self.assertEqual("blocked", block["status"])
                 self.assertEqual(["api.github.com", "github.com"], block["allowlist_hosts"])
                 for detail in ("codex-sandbox.yaml", "allowlist", "network.enabled to true",
-                               "network.mode to full", "network.domains", report["summary"]):
+                               "network.domains", report["summary"]):
                     self.assertIn(detail, block["reason"])
 
     def test_only_explicit_http_method_denial_is_attributed_to_the_proxy(self):

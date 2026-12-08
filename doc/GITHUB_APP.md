@@ -69,6 +69,6 @@ Run a scheduled Architect test that clones the disposable Wiki over HTTPS, commi
 
 ## Draft pull requests
 
-For GitHub publication through the Codex proxy, enable networking with `network.mode: full` and allow `github.com` and `api.github.com` in the project policy. Git pushes and PR creation use HTTP POST. Codex puts the test commands and results under `## Verification` in each draft, then reports those results and the draft links. The launcher checks the open draft and recorded evidence before review. The Developer passes the links to the Reviewer, who opens each PR on GitHub and records the head reviewed.
+For GitHub publication through the Codex proxy, set `network.enabled: true` and allow `github.com` and `api.github.com` under `network.domains` in the project policy. Git pushes and PR creation use HTTP POST, which the proxy permits on allowed hosts. Codex puts the test commands and results under `## Verification` in each draft, then reports those results and the draft links. The launcher checks the open draft and recorded evidence before review. The Developer passes the links to the Reviewer, who opens each PR on GitHub and records the head reviewed.
 
 If a push or draft update fails, Codex reports the exact error on the card. The Coordinator fixes the cause or escalates it and returns the card to the Developer. Codex can resume the same checkout and finish publishing the draft and its test evidence. After review completes, the Coordinator verifies the accepted heads and marks drafts ready with `gh pr ready`.

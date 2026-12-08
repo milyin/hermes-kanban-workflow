@@ -49,22 +49,22 @@ Set `review_profile: PROFILE` in the project workflow's `board.yaml` to choose t
 
 Edit `codex-sandbox.yaml` or `github-app.yaml` at the root of the installed `.hermes-kanban-project-workflow/` checkout. Save the file to make the new settings available to Hermes. The schedule proxy will commit and push the edit. From the project shell, you can also use `hermes -p default chat` and explicitly ask Hermes to update the relevant file and commit the edit. If you make changes in a separate clone, push them to the installation branch. The schedule proxy fast-forwards that branch when possible. Reconcile the histories in Git if both sides have new commits.
 
-New project sandbox policies allow workspace edits and proxy outbound connections to approved GitHub, Cargo, and Gradle plugin hosts. Proxy mode `full` allows all HTTP methods on approved hosts, including the POST requests used by Git pushes and PR creation. The hostname allowlist and filesystem profile still apply. After the workflow is updated, each newly started managed Codex process treats existing `mode: limited` settings as `full` and applies the existing host rules. Projects can disable networking or choose a read-only workspace separately. [Codex network settings](https://learn.chatgpt.com/docs/config-file/config-reference#named-permission-profiles)
+New project sandbox policies allow workspace edits and proxy outbound connections to approved GitHub, Cargo, and Gradle plugin hosts. The proxy uses `network.domains` to decide which hosts to allow. Reads and writes use the same host rules, including POST requests used by Git pushes and PR creation. Projects can disable networking or choose a read-only workspace separately. [Codex network settings](https://learn.chatgpt.com/docs/config-file/config-reference#named-permission-profiles)
 
 ```yaml
 version: 1
 filesystem: workspace
 network:
   enabled: true
-  mode: full
+  direct: false
   allow_local_binding: false
   domains:
     registry.npmjs.org: allow
 ```
 
-The developer launcher reads `codex-sandbox.yaml` when it starts a worker process. The operator session launcher also reads it when opening a saved thread. A running process keeps its current permissions. For a blocked card, save the edit before asking the Coordinator to unblock it. [Codex permission profiles](https://learn.chatgpt.com/docs/permissions)
+The developer launcher reads `codex-sandbox.yaml` when it starts a worker process. The operator session launcher also reads it when opening a saved thread. After updating the workflow, newly started processes read legacy `mode: limited` and `mode: full` as `direct: false`, and legacy `mode: direct` as `direct: true`. To update the file, replace the `mode` line with `direct`. A running process keeps its current permissions. For a blocked card, save any required policy edits before asking the Coordinator to unblock it. [Codex permission profiles](https://learn.chatgpt.com/docs/permissions)
 
-For tasks that need direct networking, such as multicast tests, set `network.enabled: true` and `network.mode: direct`. Direct mode bypasses the network proxy while retaining the configured filesystem permissions. The setting applies to subsequent workers. [Codex network proxy](https://github.com/openai/codex/tree/main/codex-rs/network-proxy)
+For tasks that need direct networking, such as multicast tests, set `network.enabled: true` and `network.direct: true`. Direct networking bypasses the proxy and its hostname rules. The filesystem profile still applies. [Codex network proxy](https://github.com/openai/codex/tree/main/codex-rs/network-proxy)
 
 ### Configure a GitHub App
 
