@@ -89,10 +89,12 @@ Add a standalone line such as `model: gpt-6.2-astra` to the card description to 
 hermes kanban comment CARD_ID 'model: gpt-6.2-astra' --author operator
 ```
 
-To create a PR task from a GitHub issue, run the helper below. It prints the exact Kanban command it runs. Project cards enter Triage for routing. Pass `--assignee PROFILE` before the issue URL to assign the card directly. Run the installed helper from the project shell.
+To create a card from a GitHub issue, run `roles.py create` from the project shell. The card enters Triage. Reuse the same key if you run the command again for the same issue.
 
 ```bash
-"$HERMES_HOME/kanban-workflow/create-issue-task.sh" https://github.com/owner/repo/issues/123
+"$HERMES_KANBAN_HOME/workflow-venv/bin/python" \
+  "$HERMES_KANBAN_HOME/kanban-workflow/roles.py" create "Work on owner/repo issue #123" \
+  --key "github-issue:owner/repo:123" --body "https://github.com/owner/repo/issues/123"
 ```
 
 To verify a fresh installation, create a card that exercises the developer, Codex, and reviewer without needing GitHub access. Check that it reaches Done.

@@ -36,6 +36,17 @@ gh api --paginate /installation/repositories --jq '.repositories[].full_name'
 
 Use `gh issue`, `gh pr`, and `gh api` directly in profiles that previously used the workflow’s GitHub command helpers.
 
+## Verify App access after reopening Codex
+
+Give the App access to a disposable private repository. Run these read-only commands inside a fresh managed Codex run. After the app server stops, use `./session.sh CARD_ID` from the installation directory to reopen the same thread and repeat the commands inside Codex.
+
+```sh
+gh api --paginate /installation/repositories --jq '.repositories[].full_name'
+git ls-remote --exit-code https://github.com/example/private-probe.git HEAD
+```
+
+In each session, verify that the installation repository list includes the private repository and Git returns its HEAD. A saved thread that requires the App reports an authentication error if the App is unavailable. These probes are independent of the unattended GitHub write opt-in.
+
 ## Opt in to unattended GitHub writes
 
 From the project shell, the deployment operator can add Hermes’ Git and GitHub write approval rules to all installed profiles.

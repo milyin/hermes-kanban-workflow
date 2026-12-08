@@ -1,8 +1,11 @@
+import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -11,7 +14,9 @@ WORKFLOW = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKFLOW.parent / "scripts"))
 sys.path.insert(0, str(WORKFLOW))
 import codex_runner
+import github_app
 import kanban
+import profile_github
 from codex_session import WorkflowError
 
 
@@ -101,6 +106,96 @@ class CompletedHandoffTest(unittest.TestCase):
                            'domain is not on the allowlist for the current sandbox mode.')
             with self.assertRaisesRegex(WorkflowError, "Uncommitted files"):
                 self.run_completed(log, MagicMock(side_effect=WorkflowError("Uncommitted files remain")))
+
+
+class SavedCodexAuthenticationTest(unittest.TestCase):
+    def test_fresh_run_and_standalone_resume_use_the_app_for_read_only_gh(self):
+        with tempfile.TemporaryDirectory() as area:
+            root = Path(area)
+            home, workspace, binaries = (root / name for name in (".hermes-local", "workspace", "bin"))
+            workspace.mkdir()
+            binaries.mkdir()
+            probe_output = root / "resume-probe"
+            config_output = root / "resume-config"
+            gh = binaries / "gh"
+            gh.write_text("""#!/bin/sh
+set -eu
+test "$1" = api && test "$2" = /installation/repositories || exit 2
+test "$GH_TOKEN" = "$EXPECTED_PROBE_TOKEN"
+test -z "${GITHUB_TOKEN:-}" && test -z "${GH_ENTERPRISE_TOKEN:-}" || exit 3
+test -x "$GIT_EXEC_PATH/git-remote-https"
+printf 'example/private-probe\\n'
+""")
+            codex = binaries / "codex"
+            codex.write_text("""#!/bin/sh
+set -eu
+test "$1" = resume && test "$2" = --no-daemon || exit 2
+export EXPECTED_PROBE_TOKEN=fixture-resume-token
+gh api /installation/repositories > "$PROBE_OUTPUT"
+printf '%s\\n' "$GH_CONFIG_DIR" > "$CONFIG_OUTPUT"
+""")
+            gh.chmod(0o700)
+            codex.chmod(0o700)
+            settings = {
+                "HERMES_KANBAN_HOME": str(home), "PATH": str(binaries) + os.pathsep + os.environ["PATH"],
+                "PROBE_OUTPUT": str(probe_output), "CONFIG_OUTPUT": str(config_output),
+                "GH_TOKEN": "fixture-personal", "GITHUB_TOKEN": "fixture-personal",
+                "GH_ENTERPRISE_TOKEN": "fixture-personal", "GH_CONFIG_DIR": "/personal",
+            }
+            args = SimpleNamespace(card="t_a1", board="project")
+            client = MagicMock()
+            client.open_thread.return_value = "thread"
+            client.start_turn.return_value = "turn"
+            client.completed = {"turn": {"status": "completed"}}
+            config = None
+
+            @contextmanager
+            def app_server(cwd, env, log, **_):
+                nonlocal config
+                config = Path(env["GH_CONFIG_DIR"])
+                probe = subprocess.check_output(
+                    ["gh", "api", "/installation/repositories"], text=True,
+                    env={**env, "EXPECTED_PROBE_TOKEN": "fixture-fresh-token"},
+                )
+                self.assertEqual("example/private-probe", probe.strip())
+                yield client, root / "stopped.sock"
+
+            with patch.dict(os.environ, settings), patch.object(github_app, "configured", return_value=True), \
+                    patch.object(profile_github, "mint", side_effect=["fixture-fresh-token", "fixture-resume-token"]) as mint, \
+                    patch.object(codex_runner, "worker_sandbox_policy", return_value=None), \
+                    patch.object(codex_runner, "app_server", side_effect=app_server), \
+                    patch.object(codex_runner, "wait_for_handoff", return_value=False), \
+                    patch.object(codex_runner, "read_report", return_value={"status": "ready"}), \
+                    patch.object(codex_runner, "finish", return_value={"status": "ready"}):
+                directory = kanban.card_dir(args)
+                with kanban.lock(directory / "run.lock") as lease:
+                    codex_runner.run_codex(directory, 1, {"cwd": str(workspace)}, "Test", "model",
+                                           directory / "app-server.log", lease)
+                self.assertTrue(kanban.saved_thread(directory)["github_app_required"])
+                self.assertFalse(config.exists())
+                self.assertEqual(0, codex_runner.cmd_connect(args))
+                self.assertEqual(2, mint.call_count)
+            self.assertEqual("example/private-probe", probe_output.read_text().strip())
+            resume_config = Path(config_output.read_text().strip())
+            self.assertNotEqual(config, resume_config)
+            self.assertFalse(resume_config.exists())
+
+    def test_saved_app_thread_blocks_when_its_configuration_is_missing(self):
+        with tempfile.TemporaryDirectory() as area, redirect_stdout(StringIO()) as output:
+            home = Path(area) / ".hermes-local"
+            args = SimpleNamespace(card="t_a1", board="project")
+            with patch.dict(os.environ, {"HERMES_KANBAN_HOME": str(home), "GH_TOKEN": "fixture-personal"}), \
+                    patch.object(sys, "argv", ["codex_runner.py", "connect", args.card, "--board", args.board]), \
+                    patch.object(codex_runner.subprocess, "run") as client:
+                directory = kanban.card_dir(args)
+                kanban.save(directory / "thread.json", {
+                    "thread_id": "thread", "cwd": area, "github_app_required": True,
+                })
+                self.assertEqual(1, codex_runner.main())
+                client.assert_not_called()
+            result = json.loads(output.getvalue())
+            self.assertEqual("blocked", result["status"])
+            self.assertIn("requires configuration", result["reason"])
 
 
 if __name__ == "__main__":

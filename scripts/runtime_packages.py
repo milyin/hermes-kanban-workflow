@@ -23,13 +23,14 @@ PROJECT_FILES = (
     "template_guard.py", "template_update.py", "workprompts.py",
 )
 LAUNCHER_FILES = {name: name for name in ("env.sh", ".hermes-env.sh", "update.sh", "quota.sh")}
-LAUNCHER_FILES.update({name: f"workflow/{name}" for name in ("session.sh", "create-issue-task.sh")})
+LAUNCHER_FILES["session.sh"] = "workflow/session.sh"
 PREVIOUSLY_UNPACKAGED = {*LAUNCHER_FILES, "hermes_dashboard.py", "runtime_packages.py", "runtime_sources.py",
-                         "template_guard.py", "template_update.py"}
+                         "template_guard.py", "template_update.py", "create-issue-task.sh"}
 RETIRED_BUILTINS = {
     "wiki_reports.py": "workflow/wiki_reports.py",
     "worker_github.py": "workflow/worker_github.py",
     "publication.py": "workflow/publication.py",
+    "create-issue-task.sh": "workflow/create-issue-task.sh",
 }
 
 

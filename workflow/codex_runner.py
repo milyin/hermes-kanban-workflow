@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shlex
 import signal
+import subprocess
 import sys
 import time
 
@@ -409,7 +410,10 @@ def allowlist_block(log_path, error="", *, sandbox=None):
 
 def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, network_proxy="inherit", sandbox=None,
               component_card=None, thread=None, restarting=False, evidence_paths=(), report_args=None):
+    from github_app import configured
+
     cwd = Path(work["cwd"])
+    home = hermes_home()
     if thread and Path(thread["cwd"]).resolve() != cwd:
         raise WorkflowError("The saved Codex thread belongs to a different workspace")
     options = {"network_proxy": network_proxy}
@@ -417,14 +421,15 @@ def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, n
     if sandbox:
         if network_proxy != "inherit":
             raise WorkflowError("Clear the pending card proxy override and use the project sandbox settings")
-        profile, options["config_overrides"] = launch_configuration(sandbox, hermes_home(), cwd, evidence_paths=evidence_paths)
+        profile, options["config_overrides"] = launch_configuration(sandbox, home, cwd, evidence_paths=evidence_paths)
     require_app = bool(work.get("use_github_app") or (component_card and any(
         item["mode"] == "pr" and not item.get("merged_pr") for item in work.get("components", [])
     )))
     if report_args is not None:
         require_app = bool(work.get("allowed_pr_repositories"))
+    require_app = require_app or bool(thread and thread.get("github_app_required")) or configured(home)
     environment = codex_env(cwd, managed=bool(sandbox) or require_app)
-    with codex_environment(environment, hermes_home(), require_app=require_app) as env, app_server(
+    with codex_environment(environment, home, require_app=require_app) as env, app_server(
         cwd, env, log_path, lease_fd=lease.fileno(), **options,
     ) as (client, endpoint):
         if thread:
@@ -438,6 +443,8 @@ def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, n
             if tools.get("nextCursor") or any(server.get("tools") for server in tools["data"]):
                 raise WorkflowError("The evidence-only session exposed external MCP tools")
         current = {"thread_id": thread_id, "cwd": str(cwd)}
+        if require_app:
+            current["github_app_required"] = True
         if profile:
             current["sandbox_profile"] = profile
         if not thread and not restarting:
@@ -720,6 +727,7 @@ def resume_saved(directory, lease):
     thread = load(directory / "thread.json")
     if not thread or not thread.get("started", True):
         raise WorkflowError("This card has no saved Codex thread")
+    home = hermes_home()
     workspace = Path(thread["cwd"])
     options = ["--no-daemon"]
     sandbox = worker_sandbox_policy()
@@ -731,13 +739,18 @@ def resume_saved(directory, lease):
         if not sandbox:
             options.extend(["--sandbox", "read-only", "--ask-for-approval", "never"])
     if sandbox:
-        _, overrides = launch_configuration(sandbox, hermes_home(), workspace, inspect_only=inspect_only,
+        _, overrides = launch_configuration(sandbox, home, workspace, inspect_only=inspect_only,
                                             previous_profile=thread.get("sandbox_profile"))
         for override in overrides:
             options.extend(("-c", override))
-    os.set_inheritable(lease.fileno(), True)
-    os.execvpe("codex", ["codex", "resume", *options, "-C", str(workspace), thread["thread_id"]],
-               codex_env(workspace, managed=bool(sandbox)))
+    work = load(directory / "work.json", {})
+    require_app = bool(thread.get("github_app_required") or "allowed_pr_repositories" in work)
+    environment = codex_env(workspace, managed=bool(sandbox) or require_app)
+    with codex_environment(environment, home, require_app=require_app) as env:
+        # Keep the credentials and card lock valid until the interactive client exits.
+        result = subprocess.run(["codex", "resume", *options, "-C", str(workspace), thread["thread_id"]],
+                                env=env, pass_fds=(lease.fileno(),))
+    return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 
 def cmd_connect(args):
@@ -747,8 +760,7 @@ def cmd_connect(args):
         # A free run lock lets us resume exclusively, even if a dead worker left live.json.
         with lock(directory / "run.lock", blocking=False) as lease:
             if lease is not None:
-                resume_saved(directory, lease)
-                return
+                return resume_saved(directory, lease)
         attach_live(directory)
         if time.monotonic() >= deadline:
             raise WorkflowError("The card's Codex session is busy. Retry when the worker has finished starting or stopping, or the other operator has exited")
@@ -775,11 +787,10 @@ def main():
         sub.set_defaults(handler=handler)
     args = parser.parse_args()
     try:
-        args.handler(args)
+        return args.handler(args) or 0
     except (WorkflowError, ValueError, OSError, KeyError, WebSocketException) as exc:
         emit({"status": "blocked", "reason": str(exc)})
         return 1
-    return 0
 
 
 if __name__ == "__main__":
