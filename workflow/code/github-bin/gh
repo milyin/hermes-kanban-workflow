@@ -1,0 +1,4 @@
+#!/bin/bash
+set -euo pipefail
+code=$(cd -- "${BASH_SOURCE[0]%/*}/.." && pwd -P)
+exec "$code/../../workflow-venv/bin/python" -Es "$code/profile_github.py" gh "$@"

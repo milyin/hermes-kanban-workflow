@@ -379,7 +379,7 @@ def select_github_app(home):
             raise ValueError(f"Choose {'/'.join(choices)}.")
         return value
 
-    action = ask(f"GitHub App for PR and report publication ({'/'.join(choices)})", default, choice)
+    action = ask(f"GitHub App for this deployment ({'/'.join(choices)})", default, choice)
     if action == "skip":
         if not current or not key_exists:
             print("GitHub App publication is unavailable until App settings and a host PEM key are configured.")
@@ -419,6 +419,8 @@ def select_github_app(home):
 
         config = {"app_id": ask("GitHub App ID (numeric)", identity.get("app_id", ""), app_id),
                   "slug": ask("GitHub App slug (without [bot])", identity.get("slug", ""), app_slug)}
+        if config["app_id"] == identity.get("app_id") and "installation_id" in identity:
+            config["installation_id"] = identity["installation_id"]
         allowed = defaults.get("repositories") or [entry["url"] for entry in project_repositories(home)["repositories"]]
         config["repositories"] = ask("GitHub repositories for App publication (owner/repo, comma-separated)",
                                      ", ".join(allowed), repositories)

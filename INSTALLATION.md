@@ -69,11 +69,11 @@ The installer installs Hermes’s bundled `sdlc-review` skill for the reviewer a
 
 ## 4. Optional GitHub setup
 
-For local GitHub PR work, install `gh` with `sudo apt install gh`, sign in with `gh auth login`, and configure Git credentials with `gh auth setup-git`. The account needs access to the target GitHub repository and a writable head branch.
+Install `gh` with `sudo apt install gh`. For operator GitHub work from your own shell, sign in with `gh auth login` and configure Git credentials with `gh auth setup-git`. The account needs access to the target GitHub repository and a writable head branch.
 
 The installer seeds new worker sandbox policies with limited network access to GitHub, Cargo, and Gradle plugin hosts. Edit `.hermes-kanban-project-workflow/codex-sandbox.yaml` to allow another required host. Set its hostname to `"allow"` under `network.domains` and ensure `network.enabled` is true. The next worker launch reads those settings and translates them into a native Codex permission profile. The next schedule proxy run commits and pushes direct edits on the installation branch, or run `./update.sh` to synchronize immediately. [Project settings](doc/PROJECT.md#edit-project-settings) · [Codex permission profiles](https://learn.chatgpt.com/docs/permissions)
 
-For App-authored publication, use the optional App wizard during interactive setup. You can register a new App in your browser, configure one you already own, or skip setup. Rerun `./install.sh init` from the installed template checkout to open the wizard later and keep or change the current settings. `update` and non-interactive installation skip the wizard. The wizard commits the public settings on the installation branch and pushes them if there is a remote. The settings file is `.hermes-kanban-project-workflow/github-app.yaml`. Give it the path to the PEM on the Hermes host, or defer the key until you need publication. [GitHub App setup](doc/GITHUB_APP.md)
+Use the optional App wizard during interactive setup to give all profiles a GitHub identity, including scheduled runs. You can register a new App in your browser, configure one you already own, or skip setup. Rerun `./install.sh init` from the installed template checkout to open the wizard later and keep or change the current settings. `update` and non-interactive installation skip the wizard. The wizard commits the public settings on the installation branch and pushes them if there is a remote. The settings file is `.hermes-kanban-project-workflow/github-app.yaml`. Give it the path to the PEM on the Hermes host, or defer the key until you need publication. The operator can separately pre-approve unattended writes in this deployment. [GitHub App setup and unattended writes](doc/GITHUB_APP.md)
 
 ## 5. Run a card
 
@@ -89,10 +89,12 @@ Add a standalone line such as `model: gpt-6.2-astra` to the card description to 
 hermes kanban comment CARD_ID 'model: gpt-6.2-astra' --author operator
 ```
 
-To create a PR task from a GitHub issue, run the helper below. It prints the exact Kanban command it runs. Project cards enter Triage for routing. Pass `--assignee PROFILE` before the issue URL to assign the card directly. Run the installed helper from the project shell.
+To create a card from a GitHub issue, run `roles.py create` from the project shell. The card enters Triage. Reuse the same key if you run the command again for the same issue.
 
 ```bash
-"$HERMES_HOME/kanban-workflow/create-issue-task.sh" https://github.com/owner/repo/issues/123
+"$HERMES_KANBAN_HOME/workflow-venv/bin/python" \
+  "$HERMES_KANBAN_HOME/kanban-workflow/roles.py" create "Work on owner/repo issue #123" \
+  --key "github-issue:owner/repo:123" --body "https://github.com/owner/repo/issues/123"
 ```
 
 To verify a fresh installation, create a card that exercises the developer, Codex, and reviewer without needing GitHub access. Check that it reaches Done.

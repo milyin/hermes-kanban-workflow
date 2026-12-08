@@ -1,21 +1,35 @@
-"""Preserve reviewed artifacts and archive only the verified completed card state."""
+"""Verify PR delivery and perform guarded Kanban release actions."""
 # Copyright (c) 2026
 
+import argparse
 from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import sqlite3
-import tempfile
+import sys
 import time
+from types import SimpleNamespace
+from urllib.parse import quote
 
 from codex_session import WorkflowError
+from kanban import card_dir, emit, hermes_home, load, lock, read_intake, references_db, save
+from references import add_references
+from repository import PR_PATTERN, command, github_repo
+from roles import board_action, card_id, implementation_handoff, kanban, last_event, policy, show
 
 
-ATTACHMENT_LIMIT = 25 * 1024 * 1024
+STACK_REVIEW_ACCEPTED = "Stack accepted for final-base retargeting"
+SHA = re.compile(r"[0-9a-f]{40}")
+AUTOMATION_SIGNATURE = re.compile(
+    r"(?:[—–-]\s*|(?:signed(?: off)?|reviewed) by:\s*)"
+    r"(?:Codex|Hermes(?: Agent)?|Automation|Automated Reviewer)(?:\s*\([^\r\n]+\))?",
+    re.IGNORECASE,
+)
+PR_FIELDS = ("author,baseRefName,headRefOid,isDraft,mergeable,mergeStateStatus,"
+             "mergeCommit,mergedAt,state,statusCheckRollup,url")
 
 
 def fingerprint(path):
@@ -26,62 +40,6 @@ def fingerprint(path):
             digest.update(chunk)
             size += len(chunk)
     return digest.hexdigest(), size
-
-
-def durable_artifact(path, expected, size, directory):
-    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
-    target = directory / expected
-    if target.is_symlink():
-        raise WorkflowError("The durable evidence location is a symbolic link")
-    if not target.is_file() or fingerprint(target) != (expected, size):
-        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as copy:
-            staged = Path(copy.name)
-            try:
-                with path.open("rb") as source:
-                    shutil.copyfileobj(source, copy)
-                copy.close()
-                if fingerprint(staged) != (expected, size):
-                    raise WorkflowError(f"{path.name} changed while preserving its evidence")
-                os.replace(staged, target)
-            finally:
-                staged.unlink(missing_ok=True)
-    return str(target)
-
-
-def preserve_artifacts(kanban, home, card, workspace, paths, evidence_dir):
-    if not paths:
-        return []
-    def attachments():
-        return json.loads(kanban("attachments", "--json", "--", card))
-
-    existing = attachments()
-    receipts = []
-    for value in dict.fromkeys(paths):
-        path = Path(value)
-        if (not path.is_absolute() or path.is_symlink() or not path.resolve().is_relative_to(workspace)
-                or not path.is_file()):
-            raise WorkflowError("A launcher artifact is missing or outside the card workspace")
-        digest, size = fingerprint(path)
-        receipt = {"filename": path.name, "sha256": digest, "size": size}
-        if size > ATTACHMENT_LIMIT:
-            receipt["path"] = durable_artifact(path, digest, size, evidence_dir)
-        else:
-            name = f"{digest[:12]}-{path.name}"
-            candidates = [item for item in existing if item["size"] == size
-                          and (item["filename"].startswith(digest[:12] + "-") or item["filename"] == path.name)]
-            match = next((item for item in candidates if attachment_matches(item, receipt, home)), None)
-            if match is None:
-                output = kanban("attach", f"--name={name}", "--author=workflow", "--", card, str(path))
-                identifier = re.search(r"\(attachment (\d+), [0-9]+ bytes\)\s*$", output)
-                if not identifier:
-                    raise WorkflowError(f"Hermes did not return an attachment ID for {path.name}")
-                existing = attachments()
-                match = next((item for item in existing if str(item["id"]) == identifier[1]), None)
-            if not match or not attachment_matches(match, receipt, home):
-                raise WorkflowError(f"Hermes did not preserve the exact bytes for {path.name}")
-            receipt["attachment_id"] = match["id"]
-        receipts.append(receipt)
-    return receipts
 
 
 def attachment_matches(item, receipt, home):
@@ -141,3 +99,382 @@ def archive_done(db_path, home, card, reviewed_body, reviewer_run, receipts, evi
         db.execute("UPDATE tasks SET status = 'archived', claim_expires = NULL, worker_started_at = NULL WHERE id = ?", (card,))
         db.execute("INSERT INTO task_events (task_id, kind, created_at) VALUES (?, ?, ?)",
                    (card, "archived", int(time.time())))
+
+
+def merge_pr(repository, number, method, head):
+    from github_app import command_env, installation_token, load_config, run
+    from profile_github import command_path, gh_environment
+
+    home = hermes_home()
+    config = load_config(home / "kanban-workflow/github-app.yaml")
+    token = installation_token(config, repository)
+    with gh_environment(command_path(command_env(), home, enabled=False), token) as env:
+        run(["gh", "pr", "merge", number, f"--{method}", "--match-head-commit", head,
+             "--repo", repository], cwd=env["GH_CONFIG_DIR"], env=env)
+
+
+def gh_api(endpoint, *, paginate=False, key=None):
+    args = ["gh", "api", "--hostname", "github.com"]
+    if paginate:
+        args.extend(("--paginate", "--slurp"))
+    data = json.loads(command([*args, endpoint]))
+    if key:
+        return [item for page in data for item in page[key]] if paginate else data[key]
+    return [item for page in data for item in page] if paginate else data
+
+
+def repo_policy(manifest, repository):
+    for entry in manifest["repositories"]:
+        if entry.get("url") and github_repo(entry["url"]) == repository.lower():
+            return entry
+    raise WorkflowError(f"{repository} is outside the approved project manifest")
+
+
+def pull_request(url):
+    match = PR_PATTERN.fullmatch(url)
+    if not match:
+        raise WorkflowError("Provide the full GitHub pull request URL")
+    repo, number = match.groups()
+    repository = repo.lower()
+    data = json.loads(command(["gh", "pr", "view", number, "-R", repository, "--json", PR_FIELDS]))
+    if data["url"].rstrip("/").lower() != url.rstrip("/").lower():
+        raise WorkflowError("GitHub returned a different pull request")
+    return repository, number, data
+
+
+def completion_event(card):
+    return next((event for event in reversed(card["events"]) if event["kind"] == "completed"), None)
+
+
+def evidence_directory(manifest, card):
+    return hermes_home() / "kanban-workflow" / "cards" / manifest["board"] / card / "evidence"
+
+
+def latest_review(card, *, require_done=True):
+    if require_done and card["task"]["status"] != "done":
+        raise WorkflowError("The card must be Done after independent review")
+    completion = completion_event(card)
+    if not completion or completion.get("run_id") is None:
+        raise WorkflowError("The card has no recorded reviewer completion")
+    run = next((run for run in card["runs"] if run["id"] == completion["run_id"]), {})
+    handoff = implementation_handoff(card)
+    claim = next((event for event in card.get("events", []) if event["kind"] == "claimed"
+                  and event.get("run_id") == run.get("id")), None)
+    requested = (last_event(card, "review_requested").get("payload") or {}).get("reviewer")
+    if (run.get("outcome") != "completed" or not run.get("profile") or not handoff.get("profile")
+            or run["id"] <= handoff["id"] or run["profile"] == handoff["profile"]
+            or (claim and (claim.get("payload") or {}).get("source_status") != "review")
+            or (not claim and requested and run["profile"] != requested)):
+        raise WorkflowError("The latest completion did not come from an independent reviewer")
+    metadata = run.get("metadata") or {}
+    approved = metadata.get("approved_prs")
+    if not approved or not isinstance(approved, dict):
+        raise WorkflowError("Reviewer completion metadata must contain approved_prs with full head SHAs")
+    normalized = {}
+    for url, sha in approved.items():
+        if not PR_PATTERN.fullmatch(url) or not isinstance(sha, str) or not SHA.fullmatch(sha):
+            raise WorkflowError("The reviewer recorded an invalid PR identity or head SHA")
+        key = url.rstrip("/").lower()
+        if key in normalized:
+            raise WorkflowError("Reviewer completion recorded duplicate PR identities")
+        normalized[key] = (url, sha)
+    references = card["task"].get("body") or ""
+    if add_references(references, normalized) != references:
+        raise WorkflowError("The card References section does not link all reviewed pull requests")
+    return normalized
+
+
+def handoff_pr_url(item):
+    return item.get("pr_url") or item.get("url")
+
+
+def all_reviewed_prs(card, *, allow_stacked=False, require_done=True):
+    inputs = latest_review(card, require_done=require_done)
+    handoff = implementation_handoff(card)
+    if not handoff:
+        raise WorkflowError("The developer handoff for this review is unavailable")
+    metadata = handoff.get("metadata") or {}
+    stack_evidence = [metadata, *metadata.get("components", []), *metadata.get("pull_requests", [])]
+    if not allow_stacked and any(
+        item.get("stack_parent") and not item.get("stack_retargeted") for item in stack_evidence
+    ):
+        raise WorkflowError("The dependent PR requires a new developer handoff and review against its final branch")
+    expected = {url.rstrip("/").lower() for item in metadata.get("pull_requests", []) if (url := handoff_pr_url(item))}
+    if metadata.get("pr_url"):
+        expected.add(metadata["pr_url"].rstrip("/").lower())
+    if expected != set(inputs):
+        raise WorkflowError("The reviewer did not record every pull request in the developer handoff")
+    return inputs
+
+
+def automation_approval(review):
+    lines = (review.get("body") or "").strip().splitlines()
+    return bool(lines and AUTOMATION_SIGNATURE.fullmatch(lines[-1].strip().strip("*_`").strip()))
+
+
+def require_approved_base(manifest, repository, pr):
+    entry = repo_policy(manifest, repository)
+    if pr["baseRefName"] not in {entry.get("base_branch"), entry.get("final_branch")}:
+        raise WorkflowError("The live pull request targets an unapproved project base")
+
+
+def exact_approval(reviews, operator, head):
+    decisive = [review for review in reviews
+                if (review.get("user") or {}).get("type") == "User"
+                and (review["user"].get("login") or "").casefold() == operator.casefold()
+                and review.get("state") in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
+                and not (review["state"] == "APPROVED" and automation_approval(review))
+                and review.get("submitted_at")]
+    latest = max(decisive, key=lambda review: (review["submitted_at"], review["id"]), default={})
+    return latest.get("state") == "APPROVED" and latest.get("commit_id") == head
+
+
+def require_head_checks(repository, pr, entry):
+    checks = pr["statusCheckRollup"]
+    if not checks:
+        raise WorkflowError(f"{pr['url']} has no verified live head check results")
+    if any((check.get("conclusion") or check.get("state")) not in {"SUCCESS", "NEUTRAL", "SKIPPED"}
+           for check in checks):
+        raise WorkflowError(f"{pr['url']} has incomplete or unsuccessful head checks")
+    required = set(entry.get("required_checks", []))
+    if not required:
+        return
+    endpoint = f"repos/{repository}/commits/{pr['headRefOid']}"
+    runs = gh_api(endpoint + "/check-runs?filter=latest&per_page=100", paginate=True, key="check_runs")
+    combined = gh_api(endpoint + "/status")
+    statuses = combined["statuses"] if combined.get("sha") == pr["headRefOid"] else []
+    successful = {check["name"] for check in runs
+                  if check["head_sha"] == pr["headRefOid"] and check["conclusion"] == "success"}
+    successful.update(check["context"] for check in statuses if check["state"] == "success")
+    outstanding = required - successful
+    if outstanding:
+        raise WorkflowError("Required checks absent or unsuccessful on the exact PR head: "
+                            + ", ".join(sorted(outstanding)))
+
+
+def inspect_release(manifest, target, head, *, merged):
+    repository, number, pr = pull_request(target)
+    entry = repo_policy(manifest, repository)
+    branch = entry.get("final_branch")
+    operator = manifest.get("operator")
+    approvers = {user.casefold() for user in entry.get("approvers", [])}
+    if not operator or (not merged and (not branch or operator.casefold() not in approvers)):
+        raise WorkflowError(f"No final-branch merge authority for the project operator is configured for {repository}")
+    if not branch:
+        branch = entry.get("base_branch") or gh_api(f"repos/{repository}")["default_branch"]
+    if pr["baseRefName"] != branch or pr["headRefOid"] != head:
+        raise WorkflowError(f"{target} does not match the reviewed head and intended final branch")
+    if pr["isDraft"] or pr["state"] != ("MERGED" if merged else "OPEN"):
+        raise WorkflowError(f"{target} is not {'merged' if merged else 'open and ready for review'}")
+    if (pr.get("author") or {}).get("login", "").casefold() == operator.casefold():
+        raise WorkflowError("The operator cannot independently approve their own pull request")
+    reviews = gh_api(f"repos/{repository}/pulls/{number}/reviews", paginate=True)
+    if not exact_approval(reviews, operator, head):
+        raise WorkflowError(f"{target} lacks a current formal approval from {operator} for {head}")
+    if merged:
+        merge_sha = (pr.get("mergeCommit") or {}).get("oid")
+        if not pr["mergedAt"] or not merge_sha or not SHA.fullmatch(merge_sha):
+            raise WorkflowError(f"{target} has no verified merge commit")
+        comparison = gh_api(f"repos/{repository}/compare/{merge_sha}...{quote(branch, safe='')}")
+        if comparison.get("status") not in {"ahead", "identical"}:
+            raise WorkflowError(f"The merge commit for {target} is absent from {branch}")
+    else:
+        if pr["mergeable"] != "MERGEABLE" or pr["mergeStateStatus"] != "CLEAN":
+            raise WorkflowError(f"{target} is not a clean, mergeable pull request")
+        require_head_checks(repository, pr, entry)
+    return repository, number, pr
+
+
+def merge(args):
+    manifest = policy()
+    with lock(hermes_home() / "kanban-workflow" / "release.lock"):
+        targets = all_reviewed_prs(show(args.card))
+        target = targets.get(args.url.rstrip("/").lower())
+        if target is None:
+            raise WorkflowError("The latest reviewer completion did not accept this PR")
+        url, head = target
+        repository, number, _ = inspect_release(manifest, url, head, merged=False)
+        if all_reviewed_prs(show(args.card)) != targets:
+            raise WorkflowError("The latest review changed during merge verification")
+        merge_pr(repository, number, args.method, head)
+        _, _, pr = inspect_release(manifest, url, head, merged=True)
+        return {"status": "merged", "url": url, "merge_sha": pr["mergeCommit"]["oid"]}
+
+
+def archive(args):
+    manifest = policy()
+    with lock(hermes_home() / "kanban-workflow" / "release.lock"):
+        card = show(args.card)
+        if card["task"]["status"] == "archived":
+            return card["task"]
+        targets = all_reviewed_prs(card)
+        for url, head in targets.values():
+            inspect_release(manifest, url, head, merged=True)
+        latest = show(args.card)
+        if all_reviewed_prs(latest) != targets or completion_event(latest) != completion_event(card):
+            raise WorkflowError("The latest review changed while checking the archive")
+        metadata = implementation_handoff(latest).get("metadata") or {}
+        receipts = metadata.get("artifact_receipts", [])
+        developer_artifacts = [*metadata.get("artifacts", []), *metadata.get("artifact_attachment_ids", [])]
+        if developer_artifacts:
+            receipts = [*receipts, *referenced_attachments(kanban, hermes_home(), args.card,
+                                                           developer_artifacts)]
+        review_id = completion_event(latest)["run_id"]
+        review_run = next(run for run in latest["runs"] if run["id"] == review_id)
+        reviewer_metadata = review_run.get("metadata") or {}
+        reviewers_artifacts = [*reviewer_metadata.get("artifacts", []),
+                               *reviewer_metadata.get("artifact_attachment_ids", [])]
+        if reviewers_artifacts:
+            receipts = [*receipts, *referenced_attachments(kanban, hermes_home(), args.card, reviewers_artifacts)]
+        db_path = references_db(SimpleNamespace(board=manifest["board"], card=args.card))
+        archive_done(db_path, hermes_home(), args.card, latest["task"]["body"], review_run,
+                     receipts, evidence_directory(manifest, args.card))
+        archived = show(args.card)["task"]
+        if archived["status"] != "archived":
+            raise WorkflowError("Archive was not confirmed by the board")
+        return archived
+
+
+def conflict_handoff(args):
+    manifest = policy()
+    card = show(args.card)
+    if card["task"].get("workspace_kind") not in (None, "scratch"):
+        raise WorkflowError("Continue this historical card's PR in a new scratch card")
+    targets = all_reviewed_prs(card)
+    target = targets.get(args.url.rstrip("/").lower())
+    if target is None:
+        raise WorkflowError("The conflicted PR must be part of the current Done review")
+    url, head = target
+    repository, number, pr = pull_request(url)
+    require_approved_base(manifest, repository, pr)
+    if pr["state"] != "OPEN" or pr["headRefOid"] != head or pr["mergeable"] != "CONFLICTING":
+        raise WorkflowError("GitHub must confirm conflicts on the exact accepted, open PR")
+    return {
+        "status": "merge_conflict",
+        "card": args.card,
+        "review_run_id": completion_event(card)["run_id"],
+        "implementer": implementation_handoff(card)["profile"],
+        "database": str(references_db(SimpleNamespace(board=manifest["board"], card=args.card))),
+        "reason": (f"Resolve the merge conflict in {repository}#{number} at {head} against {pr['baseRefName']}. "
+                   "Merge the current base into the card branch, retest the affected components, and request fresh review."),
+    }
+
+
+def resume_stack(args):
+    from kanban import verified_stack_base
+
+    manifest = policy()
+    with lock(hermes_home() / "kanban-workflow" / "dispatch.lock"):
+        card = show(args.card)
+        task = card["task"]
+        handoff = implementation_handoff(card)
+        reviewer = max(card["runs"], key=lambda run: run["id"], default={})
+        if (task["status"] not in {"blocked", "review"} or not handoff or not task.get("assignee")
+                or task["assignee"] == handoff.get("profile") or task["assignee"] != reviewer.get("profile")
+                or reviewer["id"] <= handoff["id"] or reviewer.get("outcome") != "blocked"
+                or not (reviewer.get("summary") or "").startswith(STACK_REVIEW_ACCEPTED)):
+            raise WorkflowError("The interim stacked draft needs review acceptance before final-base rework")
+        metadata = handoff.get("metadata") or {}
+        stacks = [item for item in metadata.get("pull_requests", [])
+                  if item.get("stack_parent") and not item.get("stack_retargeted")]
+        if not stacks:
+            raise WorkflowError("The implementation handoff has no stacked drafts to resume")
+        for item in stacks:
+            verified_stack_base(SimpleNamespace(card=args.card, board=manifest["board"]),
+                                item["stack_parent"], item["target"], merged=True)
+        if task["status"] == "blocked":
+            kanban("unblock", "--", args.card)
+        return board_action(SimpleNamespace(action="reopen-review", card=args.card,
+            reason="The predecessor merged. Integrate and test the final base, then publish the same draft for fresh review."))
+
+
+def queue_evidence(args):
+    from evidence_only import REQUEST_FILE, load_request, pin_request
+
+    manifest = policy()
+    if not manifest["repositories"]:
+        raise WorkflowError("Evidence-only dispatch requires an approved project component plan")
+    scope = SimpleNamespace(card=args.card, board=manifest["board"])
+    directory = card_dir(scope)
+    with lock(directory / "run.lock", blocking=False) as lease:
+        if lease is None:
+            raise WorkflowError("Wait for the current card launcher to finish")
+        card = show(args.card)
+        task = card["task"]
+        latest = max(card["runs"], key=lambda run: run["id"], default={})
+        if (not task.get("assignee") or task["assignee"] != latest.get("profile")
+                or task.get("current_run_id") or task.get("claim_lock")
+                or task["status"] not in {"blocked", "triage", "ready", "todo"} or not task.get("workspace_path")
+                or not latest.get("ended_at")):
+            raise WorkflowError("Evidence-only dispatch requires a settled implementation card and saved scratch directory")
+        run = latest["id"]
+        previous = load_request(directory)
+        intake_id = run
+        path = directory / "runs" / str(run) / "intake.json"
+        if previous and "deliverable" not in load(path, {}):
+            intake_id = previous["intake_run"]
+            path = directory / "runs" / str(intake_id) / "intake.json"
+        intake = read_intake(path)
+        work = load(directory / "work.json", {})
+        if "reported_prs" in work:
+            from components import intake_components
+
+            pulls = [pull_request(item["pr_url"]) for item in work["reported_prs"]]
+            intake["components"] = intake_components([
+                {"repository": repository, "pr": pr["url"]} for repository, _, pr in pulls
+            ])
+            work = {"components": [
+                {"name": repository, "verified_pr": pr["url"], "verified_head_sha": pr["headRefOid"]}
+                for repository, _, pr in pulls
+            ]}
+        elif "components" not in intake:
+            from kanban import component_specs
+
+            intake["components"] = component_specs(intake, manifest)
+        request = pin_request(card, args.url, args.head, manifest, intake, work)
+        request.update(board=scope.board, card=args.card, after_run=run, workspace=task["workspace_path"], intake_run=intake_id)
+        database = references_db(scope)
+        changed = previous != request
+        if changed:
+            save(directory / REQUEST_FILE, request)
+        match = PR_PATTERN.fullmatch(args.url)
+        return {"status": "evidence_pending", "card": args.card, "run_id": run, "outcome": latest["outcome"],
+                "profile": latest["profile"],
+                "database": str(database), "first_request": changed,
+                "reason": f"Test-only continuation for {match[1]}#{match[2]} at {args.head}."}
+
+
+def parser():
+    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    actions = cli.add_subparsers(dest="action", required=True)
+    for name, handler in (("merge", merge), ("archive", archive), ("rework-conflict", conflict_handoff),
+                          ("resume-stack", resume_stack), ("evidence-only", queue_evidence)):
+        action = actions.add_parser(name, allow_abbrev=False)
+        action.add_argument("card", type=card_id)
+        if name in {"merge", "rework-conflict", "evidence-only"}:
+            action.add_argument("url")
+        if name == "merge":
+            action.add_argument("--method", choices=("merge", "squash", "rebase"), required=True)
+        if name == "evidence-only":
+            action.add_argument("head")
+        action.set_defaults(handler=handler)
+    return cli
+
+
+def main():
+    from profile_github import command_path
+
+    args = parser().parse_args()
+    home = hermes_home()
+    os.environ.update(HERMES_HOME=str(home), HERMES_KANBAN_HOME=str(home),
+                      PATH=command_path(os.environ, home)["PATH"])
+    try:
+        emit(args.handler(args))
+    except (WorkflowError, ValueError, OSError, KeyError, RuntimeError, sqlite3.Error) as error:
+        emit({"status": "blocked", "reason": str(error)})
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

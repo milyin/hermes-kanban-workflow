@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Authenticate host-side publication with a repository-scoped GitHub App."""
+"""Authenticate the workflow as a GitHub App."""
 # Copyright (c) 2026
 
-import argparse
 import base64
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -12,23 +11,15 @@ from pathlib import Path
 import re
 import stat
 import subprocess
-import sys
-import tempfile
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+")
-COMMIT = re.compile(r"[0-9a-f]{40}")
-TASK_BRANCH = re.compile(r"kanban/t_[0-9a-f]+")
 APP_SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
 APP_ID = re.compile(r"[1-9][0-9]*|Iv[0-9A-Za-z.]+")
 PROJECT_KEY = Path("kanban-workflow/credentials/github-app.pem")
-GH_OPERATIONS = {
-    "pr": {"create", "edit", "ready", "merge", "comment", "close", "reopen"},
-    "issue": {"create", "edit", "comment", "close"},
-}
 APP_CALLBACK = ContextVar("github_app_callback", default=False)
 
 
@@ -76,8 +67,8 @@ def private_file(path):
 
 def validate_project_config(config):
     required = {"app_id", "slug", "repositories"}
-    if not isinstance(config, dict) or set(config) != required:
-        raise ValueError("Project github-app.yaml accepts app_id, slug, and repositories")
+    if not isinstance(config, dict) or not required <= config.keys() <= required | {"installation_id"}:
+        raise ValueError("Project github-app.yaml accepts app_id, slug, and repositories, with optional installation_id")
     app_id = config["app_id"]
     slug = config["slug"]
     allowed = config["repositories"]
@@ -90,7 +81,13 @@ def validate_project_config(config):
     repositories = sorted({repo.casefold() for repo in allowed})
     if len(repositories) != len(allowed):
         raise ValueError("List each GitHub App repository once")
-    return {"app_id": str(app_id), "slug": slug, "repositories": repositories}
+    settings = {"app_id": str(app_id), "slug": slug, "repositories": repositories}
+    if "installation_id" in config:
+        installation_id = config["installation_id"]
+        if type(installation_id) not in (str, int) or not re.fullmatch(r"[1-9][0-9]*", str(installation_id)):
+            raise ValueError("Provide a numeric GitHub App installation_id")
+        settings["installation_id"] = int(installation_id)
+    return settings
 
 
 def project_key_location(home, *, create_directory=False):
@@ -183,7 +180,11 @@ def urlsafe(data):
 
 
 def command_env():
-    return {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "SYSTEMROOT") if key in os.environ}
+    env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "SYSTEMROOT") if key in os.environ}
+    shim = str(Path(__file__).resolve().with_name("github-bin"))
+    if "PATH" in env:
+        env["PATH"] = os.pathsep.join(entry for entry in env["PATH"].split(os.pathsep) if entry != shim)
+    return env
 
 
 def sign(config):
@@ -245,45 +246,77 @@ def request_installation_token(jwt, installation, repositories, requested):
     missing = [permission for permission in requested if granted.get(permission) != "write"]
     if missing:
         raise ValueError("GitHub App requires write permission for " + ", ".join(sorted(missing)))
+    return access_token(response)
+
+
+def access_token(response):
     token = response.get("token")
     if not isinstance(token, str) or not token or any(char.isspace() for char in token):
         raise ValueError("GitHub did not return a usable App installation token")
     return token
 
 
-def developer_tokens(config, repositories):
-    """Mint a token per installation for the writable repositories on this card."""
+def deployment_jwt(config):
     host_only()
-    allowed = {name.casefold() for name in config["repositories"]}
-    if any(not valid_repo(repo) or repo.casefold() not in allowed for repo in repositories):
-        raise ValueError("A Developer PR repository is outside the GitHub App allowlist")
     jwt = sign(config)
-    slug = config["slug"]
-    if api("/app", jwt).get("slug") != slug:
-        raise ValueError("The private key did not authenticate the configured App identity")
-    installations = {}
-    for repository in sorted(set(repositories)):
-        installation = api(f"/repos/{repository}/installation", jwt)
-        if installation.get("app_slug") != slug or installation.get("suspended_at"):
-            raise ValueError(f"The configured GitHub App installation is inactive for {repository}")
-        _, group = installations.setdefault(installation["id"], (installation, []))
-        group.append(repository)
-    tokens = {}
-    for installation, group in installations.values():
-        permissions = dict.fromkeys(("contents", "pull_requests"), "write")
-        if (installation.get("permissions") or {}).get("workflows") == "write":
-            permissions["workflows"] = "write"
-        token = request_installation_token(jwt, installation, group, permissions)
-        tokens.update(dict.fromkeys(group, token))
-    return tokens
+    if api("/app", jwt).get("slug") != config["slug"]:
+        raise ValueError("The private key did not authenticate the configured GitHub App identity")
+    return jwt
 
 
-def clean_env():
-    """Retain the host's runtime settings while stripping personal auth and Git tracing."""
-    excluded = {"GH_HOST", "GH_CONFIG_DIR", "GH_REPO", "GH_DEBUG", "DEBUG", "GIT_CURL_VERBOSE",
-                "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
-    return {key: value for key, value in os.environ.items()
-            if key not in excluded and not key.startswith(("GIT_TRACE", "GIT_CONFIG", "GCM_TRACE"))}
+def deployment_installation(config, jwt, repository=None):
+    installation_id = config.get("installation_id")
+    if repository is not None or installation_id is None:
+        repository = repository or config["repositories"][0]
+        path = f"/repos/{repository}/installation"
+    else:
+        path = f"/app/installations/{int(installation_id)}"
+    installation = api(path, jwt)
+    if installation.get("app_slug") != config["slug"] or installation.get("suspended_at"):
+        raise ValueError("The configured GitHub App installation is inactive")
+    return installation
+
+
+def full_installation_token(jwt, installation_id):
+    return access_token(api(f"/app/installations/{int(installation_id)}/access_tokens", jwt, {}))
+
+
+def deployment_token(config, repository=None):
+    """Use the installation's full GitHub grants for ordinary commands."""
+    jwt = deployment_jwt(config)
+    return full_installation_token(jwt, deployment_installation(config, jwt, repository)["id"])
+
+
+def deployment_tokens(config):
+    repositories = {repo.split("/")[0].lower(): repo for repo in reversed(config["repositories"])}
+    if len(repositories) == 1 and config.get("installation_id") is None:
+        return deployment_token(config), {}
+    jwt = deployment_jwt(config)
+    default = deployment_installation(config, jwt)
+    tokens = {default["id"]: full_installation_token(jwt, default["id"])}
+    default_owner = (default.get("account") or {}).get("login", "").lower()
+    if not default_owner and config.get("installation_id") is None:
+        default_owner = config["repositories"][0].split("/")[0].lower()
+    by_owner = {}
+    for owner, repo in repositories.items():
+        if owner == default_owner:
+            continue
+        installation_id = deployment_installation(config, jwt, repo)["id"]
+        if installation_id not in tokens:
+            tokens[installation_id] = full_installation_token(jwt, installation_id)
+        by_owner[owner] = tokens[installation_id]
+    return tokens[default["id"]], by_owner
+
+
+def configured(home):
+    from project_policy import recorded_repository
+
+    repository = recorded_repository(home)
+    path = (repository / "github-app.yaml" if repository is not None
+            else home / "kanban-workflow/github-app.yaml")
+    if repository is not None and not repository.is_dir():
+        raise ValueError("The bound project workflow checkout is unavailable")
+    return path.exists() or path.is_symlink()
 
 
 def run(args, *, env, capture=False, cwd=None):
@@ -293,37 +326,12 @@ def run(args, *, env, capture=False, cwd=None):
     except (OSError, subprocess.SubprocessError):
         raise ValueError(f"Could not run the GitHub App {args[0]} command") from None
     if result.returncode:
-        raise ValueError(f"GitHub App {args[0]} command failed (status {result.returncode})")
+        diagnostic = (result.stderr or result.stdout).strip()
+        if token := env.get("GH_TOKEN"):
+            diagnostic = diagnostic.replace(token, "[redacted]")
+        detail = f"\n{diagnostic[-1600:]}" if diagnostic else ""
+        raise ValueError(f"GitHub App {args[0]} command failed (status {result.returncode}){detail}")
     return result.stdout.strip() if capture else None
-
-
-def gh(config, repository, args):
-    args = list(args)
-    if len(args) < 2 or args[1] not in GH_OPERATIONS.get(args[0], set()):
-        raise ValueError("Use an allowed PR or issue operation")
-    group, operation, *options = args
-    if any(arg.startswith(("--repo", "--hostname", "-R", "--web", "-w")) for arg in options):
-        raise ValueError("The GitHub App command supplies the repository and uses the CLI transport")
-    if operation != "create" and (not options or not re.fullmatch(r"[1-9][0-9]*", options[0])):
-        raise ValueError("Use a numeric PR or issue identifier")
-    if group == "pr" and operation == "close" and any(arg.startswith(("--delete-branch", "-d")) for arg in options):
-        raise ValueError("Closing a pull request must preserve its branch")
-    if operation == "merge" and (
-        len(options) != 4 or options[1] not in {"--merge", "--squash", "--rebase"}
-        or options[2] != "--match-head-commit" or not COMMIT.fullmatch(options[3])
-    ):
-        raise ValueError("Merge requires a known method and --match-head-commit SHA")
-    if group == "issue":
-        token = installation_token(config, repository, required_permissions=("issues",))
-    else:
-        token = installation_token(config, repository)
-    with tempfile.TemporaryDirectory(prefix="hermes-github-config-") as config_dir:
-        output = run(["gh", *args, "--repo", repository], cwd=config_dir, capture=True, env={
-            **command_env(), "GH_CONFIG_DIR": config_dir, "GH_HOST": "github.com",
-            "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1",
-        })
-    if output:
-        print(output.replace(token, "[redacted]"))
 
 
 def git_env():
@@ -364,69 +372,3 @@ def host_git_status(checkout):
         if host_git_status(submodule):
             changes.append(f" M {relative}")
     return changes
-
-
-def push_candidate(checkout, repository, sha, branch, token):
-    host_only()
-    if not valid_repo(repository) or not COMMIT.fullmatch(sha) or not TASK_BRANCH.fullmatch(branch):
-        raise ValueError("GitHub App push requires a repository, a full commit SHA and its Kanban task branch")
-    checkout = Path(checkout)
-    env = git_env()
-    # Read objects from the candidate while keeping its Git configuration, hooks and
-    # network settings out of the credential-bearing process.
-    common = Path(run(
-        ["git", "-C", str(checkout), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        env=env, capture=True,
-    ))
-    objects = common / "objects"
-    if not objects.is_dir() or os.pathsep in str(objects):
-        raise ValueError("The Git candidate object store is unavailable")
-    url = f"https://github.com/{repository}.git"
-    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-    with tempfile.TemporaryDirectory(prefix="hermes-push-") as bare:
-        run(["git", "init", "--bare", "--template=", bare], env=env)
-        run(["git", "-C", bare, "-c", "credential.helper=", "-c", "http.followRedirects=false",
-             "--config-env=http.extraHeader=HERMES_APP_GIT_HEADER", "push", "--no-verify", "--",
-             url, f"{sha}:refs/heads/{branch}"],
-            env={**env, "GIT_ALLOW_PROTOCOL": "https", "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(objects),
-                 "HERMES_APP_GIT_HEADER": f"Authorization: Basic {basic}"})
-
-
-def push(config, repository, sha, branch):
-    """Host CLI compatibility for publishing a SHA from the current checkout."""
-    host_only()
-    if not valid_repo(repository) or not COMMIT.fullmatch(sha) or not TASK_BRANCH.fullmatch(branch):
-        raise ValueError("GitHub App push requires a repository, a full commit SHA and its Kanban task branch")
-    url = f"https://github.com/{repository}.git"
-    if run(["git", "ls-remote", "--get-url", url], env=git_env(), capture=True) != url:
-        raise ValueError("The checkout rewrites the GitHub HTTPS URL")
-    push_candidate(Path.cwd(), repository, sha, branch, installation_token(config, repository))
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path)
-    parser.add_argument("operation", choices=("check", "gh", "push"))
-    parser.add_argument("repository")
-    parser.add_argument("arguments", nargs=argparse.REMAINDER)
-    args = parser.parse_args()
-    try:
-        config = load_config(args.config)
-        if args.operation == "gh":
-            gh(config, args.repository, args.arguments)
-        elif args.operation == "push" and len(args.arguments) == 2:
-            push(config, args.repository, *args.arguments)
-        elif args.operation == "check" and not args.arguments:
-            installation_token(config, args.repository)
-            print(f"Verified the GitHub App installation for {config['slug']}[bot] on {args.repository}")
-        else:
-            parser.error("check takes no extra arguments and push takes SHA and BRANCH")
-    except (KeyError, ValueError, OSError, subprocess.SubprocessError) as error:
-        detail = "external GitHub App command failed" if isinstance(error, subprocess.SubprocessError) else str(error)
-        print(f"GitHub App: {detail}", file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

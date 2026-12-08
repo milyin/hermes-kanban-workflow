@@ -17,18 +17,16 @@ import tempfile
 from websockets.exceptions import WebSocketException
 
 from codex_session import WorkflowError
-from components import (COMMIT, check_component_stack, check_components, component_plans, intake_components,
-                        project_final, save_verified_components)
+from components import (COMMIT, check_component_stack, check_components, intake_components, project_final)
 from evidence_only import check_draft, load_request
 from references import reference_url, write_references
 from repository import (PR_PATTERN, command, git_evidence, github_repo, head_repository, read_pr,
-                        verify_pr_checkout)
+                        verify_draft, verify_pr_checkout)
 
 
 SOURCE = Path(__file__).resolve().parent
 CODEX_MODEL_FILE = "default-codex-model"
 SESSION_RESTART = "session-restart.json"
-PUBLICATION_EVIDENCE = "publication-evidence.json"
 CARD_PATTERN = re.compile(r"t_[0-9a-f]+")
 BOARD_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]*")
 def hermes_home():
@@ -165,6 +163,7 @@ def cmd_install(args):
     retired_toolsets = {"hermes_workprompt", *retired_native_toolsets}
     # Hermes can register a distribution that owns only SOUL.md without creating config.yaml.
     installed = sorted(set(installed_profile_names(home)) | distributions.keys())
+    github_shell = str(destination / "code/github-shell.sh")
     provider = getattr(args, "provider", None)
     for profile in installed:
         profile_home = profile_directory(home, profile)
@@ -172,6 +171,14 @@ def cmd_install(args):
         profile_config = [*profile_cli, "config", "set"]
         distribution = distributions.get(profile)
         settings = read_yaml(profile_home / "config.yaml") or {}
+        terminal = settings.get("terminal") or {}
+        init_files = terminal.get("shell_init_files")
+        if not isinstance(init_files, list):
+            init_files = []
+        if github_shell not in init_files:
+            if not init_files and terminal.get("auto_source_bashrc", True):
+                init_files = ["~/.profile", "~/.bash_profile", "~/.bashrc"]
+            command([*profile_config, "terminal.shell_init_files", json.dumps([*init_files, github_shell])], env=env)
         model = settings.get("model")
         if distribution is not None and provider and (model is None or isinstance(model, dict)):
             current_model = model or {}
@@ -374,7 +381,7 @@ def project_manifest(args):
 
 
 def verified_stack_base(args, parent_id, repository, *, merged=False):
-    from roles import all_reviewed_prs
+    from role_evidence import all_reviewed_prs
 
     manifest = project_manifest(args)
     repo = github_repo(repository)
@@ -489,7 +496,16 @@ def validate_intake(value):
     return dict(instruction=instruction, deliverable=deliverable, **checkout)
 
 
-def reported_pr_links(args, work, urls):
+def require_reported_ancestor(repository, url, before, head, description):
+    if not COMMIT.fullmatch(before or "") or not COMMIT.fullmatch(head or ""):
+        raise WorkflowError(f"{url} is missing the commit needed to verify the {description}")
+    if before != head and command(
+        ["gh", "api", f"repos/{repository}/compare/{before}...{head}", "--jq", ".status"]
+    ) != "ahead":
+        raise WorkflowError(f"{url} does not include the {description} {before}")
+
+
+def reported_pr_links(args, work, urls, verification):
     previous = {reference_url(item["pr_url"]): item for item in work["reported_prs"]}
     project_bases = work.get("project_pr_bases")
     allowed = work.get("allowed_pr_repositories")
@@ -501,11 +517,17 @@ def reported_pr_links(args, work, urls):
         if project_bases is not None and repository not in project_bases:
             raise WorkflowError(f"{repository} is outside the project's approved PR repositories")
 
-        link = {"pr_url": url}
+        pr = read_pr(url, repository)
+        head = pr["headRefOid"]
+        if reference_url(pr["url"]) != url or not COMMIT.fullmatch(head or ""):
+            raise WorkflowError(f"GitHub did not return the expected pull request and head for {url}")
+        saved = previous.get(url, {})
+        if not (pr["state"] == "MERGED" and saved.get("head_sha") == head
+                and saved.get("base_branch") == pr["baseRefName"]):
+            verify_draft(pr, verification)
+        link = {"pr_url": url, "head_sha": head, "base_branch": pr["baseRefName"]}
         if project_bases is not None:
-            pr = read_pr(url, repository)
             base = pr["baseRefName"]
-            saved = previous.get(url, {})
             required_head = None
             if base not in project_bases[repository]:
                 parent = base.removeprefix("kanban/")
@@ -525,11 +547,10 @@ def reported_pr_links(args, work, urls):
                 branch = f"kanban/{args.card}"
                 if pr["headRefName"] != branch or head_repository(pr).lower() != repository:
                     raise WorkflowError(f"{url} must use the stacked card branch {branch} in {repository}")
-                head = pr["headRefOid"]
-                if not COMMIT.fullmatch(head or "") or command(
-                    ["gh", "api", f"repos/{repository}/compare/{required_head}...{head}", "--jq", ".status"]
-                ) not in {"ahead", "identical"}:
-                    raise WorkflowError(f"{url} does not include the verified predecessor commit {required_head}")
+                require_reported_ancestor(repository, url, required_head, head, "verified predecessor commit")
+                require_reported_ancestor(repository, url, pr.get("baseRefOid"), head, "approved base")
+                if saved.get("head_sha"):
+                    require_reported_ancestor(repository, url, saved["head_sha"], head, "previously verified head")
         pulls.append(link)
     return pulls
 
@@ -542,55 +563,6 @@ def collect_verified_prs(evidence):
         for key in ("pr_url", "head_sha", "published_head_sha", "base_branch", "checks", "head_repository",
                     "mergeable", "verification_checkout", "unpushed_commits", "local_changes"):
             evidence[key] = pulls[0][key]
-
-
-def publication_work(args, directory, result):
-    work = load(directory / "work.json")
-    manifest = project_manifest(args)
-    if not manifest or not work or not work.get("host_publication"):
-        raise WorkflowError("The approved project work for this run is unavailable")
-    if work["cwd"] != result["metadata"]["workspace"] or work.get("run_id") != args.run_id:
-        raise WorkflowError("The saved candidate belongs to a different Kanban run")
-    intake = read_intake(directory / "runs" / str(args.run_id) / "intake.json")
-    if component_plans(component_specs(intake, manifest), manifest) != work["component_plans"]:
-        raise WorkflowError("The approved project component policy changed since this run")
-    for component in work["components"]:
-        check_component_stack(component, lambda *pos, **kw: verified_stack_base(args, *pos, **kw))
-    return work
-
-
-def cmd_handoff(args):
-    if os.environ.get("HERMES_KANBAN_TASK") or os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT"):
-        raise WorkflowError("Only the project host may verify App publication")
-    directory = card_dir(args)
-    with lock(directory / "run.lock", blocking=False) as lease:
-        if lease is None:
-            raise WorkflowError("Retry after the card launcher finishes")
-        path = directory / "runs" / str(args.run_id) / "result.json"
-        result = load(path)
-        if not result or result["status"] not in ("awaiting_publication", "ready"):
-            raise WorkflowError("This run has no component publication handoff")
-        if result["status"] == "awaiting_publication":
-            evidence = result["metadata"]
-            try:
-                work = publication_work(args, directory, result)
-                components = check_components(work, {}, expected=evidence["components"])
-            except (WorkflowError, OSError, ValueError, RuntimeError) as exc:
-                result = {**result, "publication_problem": str(exc)}
-                save(path, result)
-                emit(result)
-                return
-            save(directory / "work.json", save_verified_components(work, components))
-            evidence = {**evidence, "components": components}
-            collect_verified_prs(evidence)
-            result = {**result, "status": "ready", "metadata": evidence}
-            result.pop("publication_problem", None)
-            save(path, result)
-        result = writeback_references(args, result, initial=False)
-        if result.get("references_writeback", {}).get("status") == "verified":
-            result.pop("publication_problem", None)
-        save(path, result)
-        emit(result)
 
 
 def cmd_inspect(args):
@@ -622,11 +594,7 @@ def cmd_inspect(args):
                 check_draft(draft)
             for component in work["components"]:
                 check_component_stack(component, lambda *pos, **kw: verified_stack_base(args, *pos, **kw))
-            verify_published = not work["host_publication"] or any(
-                item.get("verified_pr") for item in work["components"]
-            )
-            inspect_work = {**work, "host_publication": not verify_published}
-            evidence["components"] = check_components(inspect_work, declarations)
+            evidence["components"] = check_components(work, declarations)
             collect_verified_prs(evidence)
         except (WorkflowError, OSError, ValueError, RuntimeError) as exc:
             evidence["pr_problem"] = str(exc)
@@ -652,10 +620,10 @@ def main():
     install.add_argument("--codex-model", help="default Codex model for workflow jobs")
     install.add_argument("--refresh", action="store_true", help="refresh managed files and preserve model settings")
     install.set_defaults(handler=cmd_install)
-    for name, handler in (("inspect", cmd_inspect), ("references", cmd_references), ("handoff", cmd_handoff)):
+    for name, handler in (("inspect", cmd_inspect), ("references", cmd_references)):
         sub = subcommands.add_parser(name)
         sub.add_argument("card")
-        if name in ("references", "handoff"):
+        if name == "references":
             sub.add_argument("run_id", type=int)
         sub.add_argument("--board", default=os.environ.get("HERMES_KANBAN_BOARD") or "default")
         sub.set_defaults(handler=handler)

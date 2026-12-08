@@ -9,23 +9,24 @@ from pathlib import Path
 import re
 import shlex
 import signal
+import subprocess
 import sys
 import time
 
 from websockets.exceptions import WebSocketException
 
 from codex_session import LINK_REPORT_SCHEMA, Cancelled, RpcError, WorkflowError, app_server, read_report
-from components import (check_component_stack, check_components, component_plans, intake_components,
+from components import (check_component_stack, check_components, intake_components,
                         prepare_components, save_verified_components)
 from evidence_only import applies, approved_base, check_draft, load_request
-from kanban import (CODEX_MODEL_FILE, PUBLICATION_EVIDENCE, SESSION_RESTART, SOURCE, card_dir,
+from kanban import (CODEX_MODEL_FILE, SESSION_RESTART, SOURCE, card_dir,
                     cli as kanban_cli, collect_verified_prs, component_specs, emit, hermes_home, load, lock,
                     pending_session_restart, project_manifest, read_card,
-                    read_card_data, read_intake, read_running_card, references_db, reported_pr_links, save, saved_thread,
+                    read_card_data, read_intake, read_running_card, reported_pr_links, save, saved_thread,
                     validate_intake, verified_reference_urls, verified_stack_base, workprompt_repository,
                     writeback_references)
 from repository import git_evidence, github_repo, prepare_workspace, verify_pr_checkout
-from worker_github import developer_environment
+from profile_github import codex_environment
 from worker_sandbox import DEFAULT_POLICY, POLICY_PATH, launch_configuration, validate_policy
 
 
@@ -58,7 +59,7 @@ def codex_cli(*args):
 def codex_env(workspace=None, *, managed=False):
     env = {**os.environ, "CODEX_HOME": str(hermes_home() / "codex"), "GIT_TERMINAL_PROMPT": "0"}
     if managed or workprompt_repository() is not None:
-        for key in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+        for key in ("GH_TOKEN", "GH_REPO", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
                     "HERMES_GITHUB_APP_CONFIG", "HERMES_GITHUB_APP_KEY"):
             env.pop(key, None)
     if workspace is not None:
@@ -179,7 +180,11 @@ def codex_workspace_context(work):
         if work["reported_prs"]:
             instruction.append("Previous PRs for this card are "
                                + ", ".join(item["pr_url"] for item in work["reported_prs"]) + ".")
-        instruction.append("Use git and gh to publish the PRs called for by the task. Open new PRs as drafts. In pull_requests, report "
+        instruction.append("Use HTTPS GitHub remotes and gh directly to publish the PRs called for by the task. "
+                           "Open new PRs as drafts and confirm each draft has the tested commit. "
+                           "Put test commands and results under '## Verification' in every open draft description. "
+                           "Return the same text without the heading in the verification field. "
+                           "If publishing fails, report blocked with the failing command and exact error. In pull_requests, report "
                            "the full URLs of the PRs for this card, including still-relevant siblings from earlier work. "
                            "Use an empty list for non-PR work and list the deliverable files to preserve before scratch cleanup.")
         return "\n".join(instruction)
@@ -202,13 +207,14 @@ def codex_workspace_context(work):
         has_pr = any(component["mode"] == "pr" for component in work["components"])
         if has_pr or not work["components"]:
             instruction += "Find any other repositories needed for testing or investigation from the task.\n"
-        if has_pr and work["host_publication"]:
+        if has_pr:
             instruction += ("Include the specified base commit in each tested PR head and preserve existing published "
-                            "commits when integrating a new base. Commit and push the tested changes, leave each checkout clean, "
-                            "and open or update the draft PRs. If a PR's specified base changed, update the existing draft. "
-                            "Report the PR URLs and test commands and results.\n")
-        elif has_pr:
-            instruction += "Publish each PR component on its specified head branch and leave the checkouts clean.\n"
+                            "commits when integrating a new base. Push the tested commits, leave each checkout clean, "
+                            "and use gh to open or update the draft PRs. If a PR's specified base changed, update the existing draft. "
+                            "Confirm the drafts have the tested commits. Put test commands and results under '## Verification' "
+                            "in each open draft description and return the same text without the heading in the verification field. "
+                            "Report the PR URLs. "
+                            "If publishing fails, report blocked with the failing command and exact error.\n")
         instruction += ("Set top-level pr_url and verification_checkout to null. For each PR component, add a "
                         "pull_requests entry with component name, known PR URL or null, and verification_checkout "
                         "relative to that component's prepared path, or null when you used its prepared checkout.\n\n")
@@ -222,13 +228,15 @@ def codex_workspace_context(work):
         pr = work.get("verified_pr") or work["initial_pr"]
         target = f"GitHub target {work['target']}, base branch {work['base_branch']}."
         if pr:
-            target += f" Update the existing PR {pr}, using its head branch {work['push_branch']}."
+            target += f" Update the existing draft PR {pr}, using its head branch {work['push_branch']}."
         else:
-            target += f" Open a PR using head branch {work['push_branch']}."
+            target += f" Open a draft PR using head branch {work['push_branch']}."
         if work["push_repository"]:
             target += f" The existing PR head repository is {work['push_repository']}."
         instruction += target + (
-            " Return the PR URL. If you verified and published from a nested Git checkout, set "
+            " Put test commands and results under '## Verification' in the draft description and return the same "
+            "text without the heading in the verification field. Return the PR URL. "
+            "If you verified and published from a nested Git checkout, set "
             "verification_checkout to its path relative to the primary checkout. Leave both checkouts clean. "
             "Otherwise set verification_checkout to null.\n\n"
         )
@@ -284,20 +292,21 @@ def safe_artifacts(workspace, items):
     return list(dict.fromkeys(artifacts))
 
 
-def finish(directory, work, thread_id, initial, report, operator_attached, conversation, *, publication_args=None,
+def finish(directory, work, thread_id, initial, report, operator_attached, conversation, *, component_card=None,
            report_args=None):
     workspace = Path(work["cwd"])
-    if not operator_attached:
-        if initial["status"] != "completed" or not report:
-            raise WorkflowError("Codex did not return a valid handoff. Inspect the saved session")
-        if report["status"] != "ready":
-            raise WorkflowError(report["summary"])
-
+    if not operator_attached and (initial["status"] != "completed" or not report):
+        raise WorkflowError("Codex did not return a valid handoff. Inspect the saved session")
+    if report and report["status"] != "ready":
+        raise WorkflowError(report["summary"])
     evidence = {"workspace": work["cwd"], "codex_thread_id": thread_id}
     artifacts = safe_artifacts(workspace, report["artifacts"]) if report else []
     if report_args is not None:
         try:
-            pulls = reported_pr_links(report_args, work, (report or {}).get("pull_requests", []))
+            if report and report.get("pull_requests") and not report["verification"].strip():
+                raise WorkflowError("Codex did not report verification for the published PRs")
+            pulls = reported_pr_links(report_args, work, (report or {}).get("pull_requests", []),
+                                      (report or {}).get("verification", ""))
         except (WorkflowError, OSError, ValueError, RuntimeError) as exc:
             return {"status": "blocked", "reason": str(exc), "metadata": evidence, "artifacts": artifacts}
         evidence["pull_requests"] = pulls
@@ -313,13 +322,17 @@ def finish(directory, work, thread_id, initial, report, operator_attached, conve
         declarations = {item["component"]: item for item in (report or {}).get("pull_requests", [])}
         if (report or {}).get("pr_url") or (report or {}).get("verification_checkout"):
             raise WorkflowError("Report multi-repository PRs in pull_requests by component name")
-        checkouts = {name: {"verification_checkout": item.get("verification_checkout")}
-                     for name, item in declarations.items()} if publication_args else declarations
         try:
-            components = check_components(work, checkouts)
+            for component in work["components"]:
+                if component["mode"] == "pr" and not component.get("merged_pr"):
+                    if not declarations.get(component["name"], {}).get("pr_url"):
+                        raise WorkflowError(f"Codex did not report a published PR URL for {component['name']}")
+                    if not report["verification"].strip():
+                        raise WorkflowError(f"Codex did not report verification for {component['name']}")
+                if component_card:
+                    check_component_stack(component, lambda *pos, **kw: verified_stack_base(component_card, *pos, **kw))
+            components = check_components(work, declarations, (report or {}).get("verification", ""))
             evidence.update(title=work.get("title"), components=components)
-            if publication_args:
-                components = verify_codex_publication(publication_args, directory, work, report, components, declarations)
         except (WorkflowError, OSError, ValueError, RuntimeError) as exc:
             return {"status": "blocked", "reason": str(exc), "metadata": evidence, "artifacts": artifacts}
         evidence["components"] = components
@@ -338,7 +351,7 @@ def finish(directory, work, thread_id, initial, report, operator_attached, conve
             work.get("verification_checkout") if operator_attached else None
         )
         try:
-            verify_pr_checkout(work, evidence, proposed, declared)
+            verify_pr_checkout(work, evidence, proposed, declared, verification=(report or {}).get("verification", ""))
         except (WorkflowError, OSError, ValueError, RuntimeError) as exc:
             return {"status": "blocked", "reason": str(exc), "metadata": evidence, "artifacts": artifacts}
         relative = Path(evidence["verification_checkout"]).relative_to(workspace.resolve())
@@ -359,45 +372,6 @@ def finish(directory, work, thread_id, initial, report, operator_attached, conve
         "artifacts": artifacts,
         "conversation": conversation if operator_attached else None,
     }
-
-
-def verify_codex_publication(args, directory, work, report, candidates, declarations):
-    from github_app import app_callback
-    from publication import publish_candidates
-
-    if not report or report["status"] != "ready" or not report["verification"].strip():
-        raise WorkflowError("Report the published draft PRs and exact-head test evidence")
-    card, _ = read_running_card(args)
-    if os.environ.get("HERMES_KANBAN_TASK"):
-        references_db(args)
-    path = directory / "runs" / str(args.run_id) / PUBLICATION_EVIDENCE
-    manifest = project_manifest(args)
-    if not manifest or Path(work["cwd"]) != Path(card["workspace_path"]).resolve():
-        raise WorkflowError("The approved project or the card workspace changed")
-    plans = component_plans(component_specs(read_intake(path.with_name("intake.json")), manifest), manifest)
-    if plans != work["component_plans"]:
-        raise WorkflowError("The approved project component policy changed since this run")
-
-    def stack_verifier(component):
-        check_component_stack(component, lambda *pos, **kw: verified_stack_base(args, *pos, **kw))
-
-    submitted = []
-    for item in candidates:
-        url = declarations.get(item["name"], {}).get("pr_url")
-        if url and item.get("pr_url") and url.rstrip("/").casefold() != item["pr_url"].rstrip("/").casefold():
-            raise WorkflowError(f"Component {item['name']} reports a different pull request from its saved draft")
-        submitted.append({**item, "pr_url": url or item.get("pr_url")})
-    verified = check_components(work, {}, expected=submitted)
-    pending = [item for item in verified if item["mode"] == "pr" and not item.get("already_merged")]
-    evidence = {"summary": report["summary"], "verification": report["verification"],
-                "artifacts": safe_artifacts(Path(work["cwd"]), report["artifacts"]),
-                "metadata": {"workspace": work["cwd"], "title": work["title"], "components": verified}}
-    save(path, evidence)
-    with app_callback():
-        if pending:
-            publish_candidates(manifest, pending, args.card, work["title"], body=report["summary"],
-                               verification=report["verification"], stack_verifier=stack_verifier, update_only=True)
-    return verified
 
 
 def cancel_run(_number, _frame):
@@ -439,9 +413,18 @@ def allowlist_block(log_path, error="", *, sandbox=None):
     }
 
 
+def saved_app_work(thread, work):
+    return bool((thread or {}).get("github_app_required") or "allowed_pr_repositories" in work
+                or work.get("use_github_app") is True or (work.get("host_publication") is True
+                and any(item.get("mode") == "pr" for item in work.get("components", []))))
+
+
 def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, network_proxy="inherit", sandbox=None,
-              publication_args=None, thread=None, restarting=False, evidence_paths=(), report_args=None):
+              component_card=None, thread=None, restarting=False, evidence_paths=(), report_args=None):
+    from github_app import configured
+
     cwd = Path(work["cwd"])
+    home = hermes_home()
     if thread and Path(thread["cwd"]).resolve() != cwd:
         raise WorkflowError("The saved Codex thread belongs to a different workspace")
     options = {"network_proxy": network_proxy}
@@ -449,15 +432,12 @@ def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, n
     if sandbox:
         if network_proxy != "inherit":
             raise WorkflowError("Clear the pending card proxy override and use the project sandbox settings")
-        profile, options["config_overrides"] = launch_configuration(sandbox, hermes_home(), cwd, evidence_paths=evidence_paths)
-    repositories = sorted({item["target"] for item in work.get("components", [])
-                           if publication_args and item["mode"] == "pr" and not item.get("merged_pr")})
-    if work.get("use_github_app"):
-        repositories = [work["target"]]
-    if report_args is not None:
-        repositories = work.get("allowed_pr_repositories") or []
-    environment = codex_env(cwd, managed=bool(sandbox) or bool(repositories))
-    with developer_environment(environment, repositories) as env, app_server(
+        profile, options["config_overrides"] = launch_configuration(sandbox, home, cwd, evidence_paths=evidence_paths)
+    pr_work = any(item["mode"] == "pr" and not item.get("merged_pr") for item in work.get("components", []))
+    require_app = (saved_app_work(thread, work) or bool(component_card and pr_work)
+                   or bool((report_args is not None or work.get("target") or pr_work) and configured(home)))
+    environment = codex_env(cwd, managed=bool(sandbox) or require_app)
+    with codex_environment(environment, home, require_app=require_app) as env, app_server(
         cwd, env, log_path, lease_fd=lease.fileno(), **options,
     ) as (client, endpoint):
         if thread:
@@ -471,6 +451,8 @@ def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, n
             if tools.get("nextCursor") or any(server.get("tools") for server in tools["data"]):
                 raise WorkflowError("The evidence-only session exposed external MCP tools")
         current = {"thread_id": thread_id, "cwd": str(cwd)}
+        if require_app:
+            current["github_app_required"] = True
         if profile:
             current["sandbox_profile"] = profile
         if not thread and not restarting:
@@ -505,7 +487,7 @@ def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, n
     # A recovered command denial is not a blocker for a verified completed turn.
     return finish(
         directory, work, thread_id, initial_turn, report, operator_attached, transcript,
-        publication_args=publication_args, report_args=report_args,
+        component_card=component_card, report_args=report_args,
     )
 
 
@@ -574,6 +556,8 @@ def prepare_reported_workspace(args, workspace, manifest, previous):
     if reports is None:
         reports = [
             {"pr_url": item["verified_pr"],
+             **({"head_sha": item["verified_head_sha"], "base_branch": item["base_branch"]}
+                if item.get("verified_head_sha") and item.get("base_branch") else {}),
              **{key: item[key] for key in ("stack_parent", "stack_base", "stack_retargeted") if key in item}}
             for item in previous.get("components", [previous]) if item.get("verified_pr")
         ]
@@ -668,18 +652,18 @@ def cmd_run(args):
                 thread = None
             instruction = codex_instruction(card, intake, codex_workspace_context(work), thread, restarting=bool(restart))
             network_proxy = take_network_proxy_override(directory / NEXT_NETWORK_PROXY)
-            publication_args = args if manifest and any(item["mode"] == "pr" for item in work.get("components", [])) else None
+            component_card = args if manifest and "components" in work else None
             report_args = args if direct else None
             try:
                 result = run_codex(directory, args.run_id, work, instruction, model, log_path, lease,
-                                   network_proxy=network_proxy, sandbox=sandbox, publication_args=publication_args,
+                                   network_proxy=network_proxy, sandbox=sandbox, component_card=component_card,
                                    thread=thread, restarting=bool(restart), report_args=report_args)
             except RpcError as exc:
                 if model == default_model or not exc.model_rejected:
                     raise
                 fallback_from = model
                 result = run_codex(directory, args.run_id, work, instruction, default_model, log_path, lease,
-                                   network_proxy=network_proxy, sandbox=sandbox, publication_args=publication_args,
+                                   network_proxy=network_proxy, sandbox=sandbox, component_card=component_card,
                                    thread=thread, restarting=bool(restart), report_args=report_args)
         except (WorkflowError, OSError, ValueError, KeyError, WebSocketException) as exc:
             reason = str(exc)
@@ -753,6 +737,7 @@ def resume_saved(directory, lease):
     thread = load(directory / "thread.json")
     if not thread or not thread.get("started", True):
         raise WorkflowError("This card has no saved Codex thread")
+    home = hermes_home()
     workspace = Path(thread["cwd"])
     options = ["--no-daemon"]
     sandbox = worker_sandbox_policy()
@@ -764,13 +749,18 @@ def resume_saved(directory, lease):
         if not sandbox:
             options.extend(["--sandbox", "read-only", "--ask-for-approval", "never"])
     if sandbox:
-        _, overrides = launch_configuration(sandbox, hermes_home(), workspace, inspect_only=inspect_only,
+        _, overrides = launch_configuration(sandbox, home, workspace, inspect_only=inspect_only,
                                             previous_profile=thread.get("sandbox_profile"))
         for override in overrides:
             options.extend(("-c", override))
-    os.set_inheritable(lease.fileno(), True)
-    os.execvpe("codex", ["codex", "resume", *options, "-C", str(workspace), thread["thread_id"]],
-               codex_env(workspace, managed=bool(sandbox)))
+    work = load(directory / "work.json", {})
+    require_app = saved_app_work(thread, work)
+    environment = codex_env(workspace, managed=bool(sandbox) or require_app)
+    with codex_environment(environment, home, require_app=require_app) as env:
+        # Keep the credentials and card lock valid until the interactive client exits.
+        result = subprocess.run(["codex", "resume", *options, "-C", str(workspace), thread["thread_id"]],
+                                env=env, pass_fds=(lease.fileno(),))
+    return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 
 def cmd_connect(args):
@@ -780,8 +770,7 @@ def cmd_connect(args):
         # A free run lock lets us resume exclusively, even if a dead worker left live.json.
         with lock(directory / "run.lock", blocking=False) as lease:
             if lease is not None:
-                resume_saved(directory, lease)
-                return
+                return resume_saved(directory, lease)
         attach_live(directory)
         if time.monotonic() >= deadline:
             raise WorkflowError("The card's Codex session is busy. Retry when the worker has finished starting or stopping, or the other operator has exited")
@@ -808,11 +797,10 @@ def main():
         sub.set_defaults(handler=handler)
     args = parser.parse_args()
     try:
-        args.handler(args)
+        return args.handler(args) or 0
     except (WorkflowError, ValueError, OSError, KeyError, WebSocketException) as exc:
         emit({"status": "blocked", "reason": str(exc)})
         return 1
-    return 0
 
 
 if __name__ == "__main__":

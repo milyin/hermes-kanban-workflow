@@ -29,7 +29,7 @@ Codex returns its summary, test results, and a list of published PR URLs. A loca
 
 ## Multi-repository work
 
-An approved project can span several repositories. Codex uses the task and project guidance to choose the checkouts and publishes PRs using the project's approved bases. When a GitHub App is configured, the launcher supplies authentication from the App's configured repository list, scoped to the PR repositories configured in the project workflow.
+An approved project can span several repositories. Codex uses the task and project guidance to choose the checkouts and publishes PRs using the project's approved bases. When a GitHub App is configured, the launcher supplies the deployment installation’s credentials to ordinary Git and `gh` commands. The workflow verifies reported PRs against the configured repositories and branches.
 
 Include each PR link in the handoff. The Reviewer can inspect the diff on GitHub or check out the PR locally.
 
@@ -47,11 +47,13 @@ A live connection lets the operator watch, steer, or continue the conversation i
 
 When a card needs more testing or draft evidence, return it to the Developer through Kanban. For an evidence-only handoff already in flight, review its test receipts against the exact draft head and pinned dependencies.
 
-In a project deployment, Codex uses ordinary `git` and `gh` commands to open or update draft PRs under the GitHub App identity. The launcher supplies authentication and passes along the PR links. The Developer’s native `kanban_request_review` records them in References before handing the card to the Reviewer. The Reviewer checks every published head and uses native `kanban_request_changes` to return a revision directly to the Developer. Reviewer completion marks the accepted drafts ready for the human operator.
+In a project deployment, Codex uses ordinary `git` and `gh` commands to open or update draft PRs under the GitHub App identity. The launcher supplies authentication and passes along the PR links. The Developer’s native `kanban_request_review` records them in References before handing the card to the Reviewer. The Reviewer checks every published head and uses native `kanban_request_changes` to return a revision directly to the Developer. After review completes, the Coordinator checks the accepted heads and bases and uses `gh pr ready` to mark the drafts ready.
 
-A coordinator merge requires authorization for the repository and final branch, current human approval for the exact reviewed head, mergeability and passing checks. A verified merge conflict on a Done card can be returned to its Developer with `rework-conflict`. After merge, the Coordinator verifies that each accepted PR landed on its intended final branch before archiving the card. An operator merge follows the same archive reconciliation. Genuinely local deliverables can finish at review with their evidence attached.
+A coordinator merge requires authorization for the repository and final branch, current human approval for the exact reviewed head, mergeability and passing checks. Use `hermes_return_merge_conflict` to return a verified conflict on a Done card to its Developer. After merge, `hermes_archive_delivered_card` verifies that each accepted PR landed on its intended final branch before archiving the card. An operator merge follows the same archive reconciliation. Genuinely local deliverables can finish at review with their evidence attached.
 
-If publication succeeds but References writeback fails, retry the native review handoff using the saved result. The operator’s `references` command can also restore the links from that result. Preserve the existing card body, operator edits, and run evidence.
+If publishing fails, Codex reports the command and error. The Coordinator fixes the cause or escalates it, records what was learned, and returns the card to the Developer so Codex can publish from its checkout. If only the card’s References writeback fails, address that error before using the `references` command to record the already verified links.
+
+For older runs that saved a tested commit without publishing it, return the card to the Developer with the saved checkout and test evidence. Codex verifies the commit and finishes the draft.
 
 Summarize the result in `kanban_request_review`. Use the card’s review destination or the default in the project workflow’s `board.yaml`. For rework, use the reviewer already recorded on the card. Include the PR links or the local deliverable. If the requested result is missing, block with a concrete reason.
 
@@ -67,7 +69,7 @@ The Reviewer assesses the live PRs or the local deliverable. For PRs, the review
 
 For a stacked PR, include the predecessor in the task and have Codex use `kanban/PREDECESSOR_CARD_ID` as the base. The launcher verifies that the predecessor is a direct dependency with an independently reviewed PR and checks that the child head contains the verified predecessor commit.
 
-The Reviewer may record interim findings on the dependent card. Once it is otherwise acceptable, block it for final retargeting so Hermes keeps the checkout. After the predecessor merges, the Coordinator returns the blocked card to the Developer. Ask Codex to integrate the final base, retarget the existing draft, and report its URL. The launcher verifies the predecessor merge before the Developer requests a fresh review.
+The Reviewer may record interim findings on the dependent card. Once it is otherwise acceptable, block it for final retargeting so Hermes keeps the checkout. After the predecessor merges, the Coordinator can use `role_evidence.py resume-stack CARD_ID` to return the blocked card to the Developer. Ask Codex to integrate the final base, retarget the existing draft with `gh pr edit PR_URL --base BRANCH`, and report its URL. The launcher verifies the predecessor merge before the Developer requests a fresh review.
 
 ## Installation and updates
 

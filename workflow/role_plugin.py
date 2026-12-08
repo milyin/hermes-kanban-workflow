@@ -2,7 +2,6 @@
 # Copyright (c) 2026
 
 import json
-import logging
 import os
 from pathlib import Path
 import re
@@ -88,33 +87,6 @@ def requeue_session_restart(verification, *, actor="workflow"):
         return result
 
 
-def review_repaired_publication(verification):
-    from hermes_cli import kanban_db as board, kanban_db_connect
-
-    card = verification["card"]
-    assignee, reviewer = verification["profile"], verification["reviewer"]
-    if not assignee or not reviewer or reviewer == assignee:
-        raise ValueError("Publication repair requires independent review")
-    with kanban_db_connect.connect_closing(db_path=Path(verification["database"])) as conn:
-        task = board.get_task(conn, card)
-        run = board.latest_run(conn, card)
-        if (task is None or task.assignee != assignee or task.current_run_id or task.claim_lock
-                or run is None or run.id != verification["run_id"] or run.profile != assignee or not run.ended_at):
-            raise ValueError("The card changed before the repaired publication could enter Review")
-        if task.status == "blocked":
-            board.unblock_task(conn, card)
-        elif task.status == "triage":
-            board.specify_triage_task(conn, card)
-        ok, reason = board.request_review(conn, card, reviewer=reviewer, summary=verification["summary"],
-                                          metadata=verification["metadata"], with_reason=True)
-        if not ok:
-            raise ValueError(f"Draft evidence repaired. Hermes held the Review handoff: {reason}")
-        current = board.get_task(conn, card)
-        if current.status != "review" or current.assignee != reviewer:
-            raise ValueError("Hermes did not confirm the repaired Review handoff")
-    return {"status": "review", "card": card, "pull_requests": verification["metadata"]["pull_requests"]}
-
-
 def register(context):
     profile_home = Path(__file__).resolve().parents[2]
     if profile_home.parent.name == "profiles":
@@ -123,6 +95,7 @@ def register(context):
         profile, home = "default", profile_home
     command = [str(home / "workflow-venv" / "bin" / "python"),
                str(home / "kanban-workflow" / "roles.py"), "--profile", profile]
+    delivery = [command[0], str(home / "kanban-workflow" / "role_evidence.py")]
 
     def run_json(argv, *, data=None, timeout=360):
         source = {"stdin": subprocess.DEVNULL} if data is None else {"input": json.dumps(data, ensure_ascii=False)}
@@ -194,6 +167,8 @@ def register(context):
             return
         except (OSError, ValueError):
             return {"action": "block", "message": "Could not read the saved implementation handoff"}
+        if saved.get("status") == "blocked":
+            return {"action": "block", "message": saved.get("reason") or "The saved Codex run is blocked"}
         if draft := saved.get("metadata", {}).get("evidence_draft"):
             metadata = arguments.get("metadata") or {}
             if (metadata.get("evidence_draft") != draft or metadata.get("pull_requests") or metadata.get("pr_url")
@@ -201,7 +176,10 @@ def register(context):
                 return {"action": "block", "message": "Carry the exact evidence_draft and attached test receipts into Review. "
                         "Leave publication metadata empty for an evidence-only run."}
         writeback = saved.get("references_writeback", {})
-        if writeback.get("status") not in {"pending", "failed"}:
+        if writeback.get("status") == "failed":
+            reason = writeback.get("reason") or "No verification receipt"
+            return {"action": "block", "message": f"Could not record the verified PR links. {reason}"}
+        if writeback.get("status") != "pending":
             return
         result = run_json([command[0], str(runtime / "kanban.py"), "references", card, run, "--board", board],
                           timeout=20)
@@ -211,17 +189,6 @@ def register(context):
             return {"action": "block", "message": f"Could not record the verified PR links. {reason}"}
 
     context.register_hook("pre_tool_call", verify_review_references)
-
-    def finish_review(task_id, run_id, **_):
-        if (task_id != os.environ.get("HERMES_KANBAN_TASK")
-                or str(run_id) != os.environ.get("HERMES_KANBAN_RUN_ID")):
-            return
-        result = invoke("finish-review", (task_id, str(run_id)))
-        if result.get("status") == "blocked":
-            logging.getLogger(__name__).warning("Could not make reviewed PRs ready for %s: %s",
-                                                task_id, result.get("reason"))
-
-    context.register_hook("kanban_task_completed", finish_review)
 
     def register_card_tool(name, description, fields, handler):
         properties = {"task_id": {"type": "string", "pattern": "^t_[0-9a-f]+$"}, **fields}
@@ -249,14 +216,14 @@ def register(context):
         return requeue_session_restart(result, actor=profile) if result.get("status") == "restart_pending" else result
 
     def merge_reviewed_pr(args):
-        return invoke("merge", ("--method", args["method"], "--", args["task_id"], args["pr_url"]))
+        return run_json([*delivery, "merge", "--method", args["method"], "--", args["task_id"], args["pr_url"]])
 
     def return_merge_conflict(args):
-        result = invoke("rework-conflict", ("--", args["task_id"], args["pr_url"]))
+        result = run_json([*delivery, "rework-conflict", "--", args["task_id"], args["pr_url"]])
         return reopen_conflicted_card(result, actor=profile) if result.get("status") == "merge_conflict" else result
 
     def archive_delivered_card(args):
-        return invoke("archive", ("--", args["task_id"]))
+        return run_json([*delivery, "archive", "--", args["task_id"]])
 
     url = {"type": "string", "description": "Full GitHub pull request URL from the card's review."}
     register_card_tool("hermes_restart_codex_session",

@@ -4,10 +4,12 @@ Move existing cards forward. When a card stalls or changes lanes, read the lates
 
 Try the smallest safe fix and retry the step it addresses. Escalate when the owning profile needs operator input or authority to proceed. State the specific action and verify that the card shows `NEEDS YOU:`. Clear the marker when the operator action is resolved.
 
+For a failed push or draft update, use the card’s exact error to fix the cause or escalate it. Return publishing to the Developer so Codex can finish from its checkout.
+
 Check the default profile’s `kanban.dispatch_in_gateway` setting. If enabled, leave eligible cards to the gateway. Otherwise use `roles.py dispatch` with the configured worker limit.
 
 Return a stacked draft blocked after interim review to its recorded implementer once its predecessor PR has merged, so the draft can be retargeted.
 
-Use the card’s requested deliverables and accepted handoff to identify release work. On Done cards, merge PRs with operator approval of the live reviewed head. Return verified merge conflicts to the recorded implementer. Archive cards once GitHub confirms all accepted PRs landed on their intended branches. Keep local-only cards in Done.
+Use the card’s requested deliverables and accepted handoff to identify release work. On Done cards, compare each accepted PR’s live head and base with the review record using `gh pr view`. Mark accepted open drafts ready with `gh pr ready` and verify their heads. Use `hermes_merge_reviewed_pr` to merge PRs with operator approval of the live reviewed head. Return verified merge conflicts to the recorded implementer. Archive cards once GitHub confirms all accepted PRs landed on their intended branches. Keep local-only cards in Done.
 
 Record recurring problems and verified fixes in project memory. Summarize changes and operator requests.

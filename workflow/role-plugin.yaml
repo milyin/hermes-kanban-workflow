@@ -4,4 +4,3 @@ description: Codex recovery, verified PR closeout, project prompts, and project 
 provides_hooks:
   - pre_tool_call
   - pre_llm_call
-  - kanban_task_completed

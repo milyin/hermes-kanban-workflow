@@ -13,7 +13,7 @@ from codex_session import WorkflowError
 GITHUB_REPO = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 PR_PATTERN = re.compile(rf"https://github\.com/({GITHUB_REPO})/pull/([1-9][0-9]*)/?", re.IGNORECASE)
 PR_FIELDS = ("url,state,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner,"
-             "mergeable,mergeCommit,isDraft,statusCheckRollup")
+             "mergeable,mergeCommit,isDraft,statusCheckRollup,body,baseRefOid")
 
 
 def command(args, *, cwd=None, env=None, timeout=90):
@@ -80,6 +80,16 @@ def head_repository(pr):
     if not name or not re.fullmatch(GITHUB_REPO, name):
         raise WorkflowError("The PR head repository is unavailable")
     return name
+
+
+def verify_draft(pr, verification):
+    if pr.get("state") != "OPEN" or pr.get("isDraft") is not True:
+        raise WorkflowError(f"{pr['url']} must be an open draft before review")
+    body = pr.get("body") or ""
+    normalized_body = "\n".join(line.strip() for line in body.splitlines())
+    reported = "\n".join(line.strip() for line in verification.strip().splitlines())
+    if not reported or f"\n{reported}\n" not in f"\n{normalized_body}\n":
+        raise WorkflowError(f"{pr['url']} is missing Codex’s reported test evidence")
 
 
 def git_evidence(workspace):
@@ -173,7 +183,7 @@ def prepare_workspace(card_workspace, card_id, intake, previous_work):
     }
 
 
-def find_pr(work, head_sha, proposed_url=None, *, merged=False):
+def find_pr(work, head_sha, proposed_url=None, *, merged=False, verification=None):
     url = work.get("verified_pr") or work["initial_pr"] or proposed_url
     expected_repo = github_repo(work["push_repository"] or work["repository"])
     if url:
@@ -197,6 +207,8 @@ def find_pr(work, head_sha, proposed_url=None, *, merged=False):
         raise WorkflowError("The PR belongs to a different target repository")
     if pr["state"] != ("MERGED" if merged else "OPEN"):
         raise WorkflowError("The PR is not merged" if merged else "The PR is not open")
+    if verification is not None and not merged:
+        verify_draft(pr, verification)
     if pr["baseRefName"] != work["base_branch"] or pr["headRefName"] != work["push_branch"]:
         raise WorkflowError("The PR targets a different base or head branch")
     head_repo = head_repository(pr)
@@ -210,10 +222,10 @@ def find_pr(work, head_sha, proposed_url=None, *, merged=False):
             "head_repository": head_repo, "base_branch": pr["baseRefName"], "checks": checks}
 
 
-def verify_pr_checkout(work, evidence, proposed_url=None, declared_checkout=None, *, merged=False):
+def verify_pr_checkout(work, evidence, proposed_url=None, declared_checkout=None, *, merged=False, verification=None):
     primary = Path(work["cwd"]).resolve()
     primary_head = evidence["head_sha"]
-    pr = find_pr(work, primary_head, proposed_url, merged=merged)
+    pr = find_pr(work, primary_head, proposed_url, merged=merged, verification=verification)
     published = pr["head_sha"]
     # Keep the GitHub identity for recovery without certifying the checkout's HEAD.
     evidence.update(pr_url=pr["pr_url"], published_head_sha=published)
@@ -241,6 +253,14 @@ def verify_pr_checkout(work, evidence, proposed_url=None, declared_checkout=None
         raise WorkflowError(f"Published PR head {published} differs from {checkout} at {local['head_sha']} "
                             f"(primary checkout {primary} at {primary_head}). Use the clean checkout at the "
                             "published commit or publish the newer local work")
+    if verification is not None and not merged:
+        for commit, description in ((work.get("base_sha"), "approved base"),
+                                    (work.get("verified_head_sha") or work.get("start_sha"), "previous checkout head")):
+            if commit and commit != published:
+                try:
+                    git(checkout, "merge-base", "--is-ancestor", commit, published)
+                except WorkflowError as error:
+                    raise WorkflowError(f"Published PR head {published} does not include the {description} {commit}") from error
     if checkout != primary and primary_head != published:
         try:
             git(checkout, "merge-base", "--is-ancestor", primary_head, published)

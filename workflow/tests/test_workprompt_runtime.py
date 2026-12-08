@@ -25,25 +25,6 @@ import workprompts
 
 @unittest.skipUnless(os.environ.get("TEST_HERMES_PROJECT_CLI") == "1", "requires native Hermes")
 class KanbanConflictReopenTest(unittest.TestCase):
-    def test_repaired_publication_reaches_native_review_from_triage(self):
-        from hermes_cli import kanban_db as board, kanban_db_connect
-
-        with tempfile.TemporaryDirectory() as area, patch.dict(os.environ, {"HERMES_HOME": area}):
-            path = Path(area) / "kanban.db"
-            with kanban_db_connect.connect_closing(db_path=path) as connection:
-                card = board.create_task(connection, title="Published draft", assignee="build-local")
-                run = board.claim_task(connection, card).current_run_id
-                self.assertTrue(board.block_task(connection, card, kind="capability", expected_run_id=run))
-                connection.execute("UPDATE tasks SET status = 'triage' WHERE id = ?", (card,))
-                pull = {"pr_url": "https://github.com/example/project/pull/42", "head_sha": "a" * 40}
-                verification = {"card": card, "run_id": run, "database": str(path), "summary": "Repaired receipts",
-                                "profile": "build-local", "reviewer": "review-local",
-                                "metadata": {"publication_repair_run": run, "pull_requests": [pull]}}
-                self.assertEqual("review", role_plugin.review_repaired_publication(verification)["status"])
-                task = board.get_task(connection, card)
-                self.assertEqual(("review", "review-local"), (task.status, task.assignee))
-                self.assertEqual("review_requested", board.latest_run(connection, card).outcome)
-
     def test_evidence_dispatch_cli_uses_the_deployment_home(self):
         with tempfile.TemporaryDirectory() as area:
             env = {**os.environ, "HERMES_HOME": area, "HERMES_KANBAN_HOME": area,
@@ -189,16 +170,6 @@ class WorkpromptRuntimeTest(unittest.TestCase):
             role_plugin.register(fixture)
         return fixture
 
-    def test_completed_review_hook_handles_only_the_review_workers_own_run(self):
-        complete = self.plugin("reviewer").hooks["kanban_task_completed"]
-        with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "t_a", "HERMES_KANBAN_RUN_ID": "2"}), \
-                patch.object(role_plugin.subprocess, "run", return_value=SimpleNamespace(stdout='{"status":"ready"}')) as run:
-            complete(task_id="t_b", run_id=2)
-            complete(task_id="t_a", run_id=3)
-            run.assert_not_called()
-            complete(task_id="t_a", run_id=2)
-            self.assertEqual(["--profile", "reviewer", "finish-review", "t_a", "2"], run.call_args.args[0][-5:])
-
     def test_developer_records_pending_references_before_reviewing_its_card(self):
         before_review = self.plugin("developer").hooks["pre_tool_call"]
         result_path = self.runtime / "kanban-workflow/cards/default/t_a/runs/2/result.json"
@@ -215,6 +186,15 @@ class WorkpromptRuntimeTest(unittest.TestCase):
             run.return_value.stdout = '{"references_writeback":{"status":"verified"}}'
             self.assertIsNone(before_review(tool_name="kanban_request_review", args={}))
             self.assertEqual(["references", "t_a", "2", "--board", "default"], run.call_args.args[0][-5:])
+            run.reset_mock()
+            kanban.save(result_path, {"status": "ready", "references_writeback": {
+                "status": "failed", "reason": "Card moved",
+            }})
+            self.assertIn("Card moved", before_review(tool_name="kanban_request_review", args={})["message"])
+            kanban.save(result_path, {"status": "blocked", "reason": "git push: permission denied"})
+            self.assertEqual({"action": "block", "message": "git push: permission denied"},
+                             before_review(tool_name="kanban_request_review", args={}))
+            run.assert_not_called()
 
     def test_evidence_handoff_requires_pinned_receipts_and_no_publication_metadata(self):
         before_review = self.plugin("developer").hooks["pre_tool_call"]
@@ -273,7 +253,7 @@ class WorkpromptRuntimeTest(unittest.TestCase):
                 self.assertIn("managed workflow instructions and existing permissions",
                               plugin.hooks["pre_llm_call"]()["context"])
                 self.assertIn("pre_tool_call", plugin.hooks)
-                self.assertIn("kanban_task_completed", plugin.hooks)
+                self.assertNotIn("kanban_task_completed", plugin.hooks)
                 self.assertEqual({"hermes_restart_codex_session", "hermes_merge_reviewed_pr",
                                   "hermes_return_merge_conflict", "hermes_archive_delivered_card"},
                                  {name for name, tool in plugin.tools.items()
@@ -380,7 +360,8 @@ class WorkpromptRuntimeTest(unittest.TestCase):
                 self.assertIn("pre_llm_call", (plugin / "plugin.yaml").read_text())
                 self.assertIn(["hermes", "-p", profile, "plugins", "enable", "hermes-kanban-role"], commands)
                 self.assertEqual(original, settings.read_bytes())
-                changes = [args[5:] for args in commands if args[:5] == ["hermes", "-p", profile, "config", "set"]]
+                changes = [args[5:] for args in commands if args[:5] == ["hermes", "-p", profile, "config", "set"]
+                           and args[5].startswith("platform_toolsets.")]
                 self.assertEqual([["platform_toolsets.cli",
                                    json.dumps(["terminal", "file", "skills", "hermes_kanban_memory"])]], changes)
         self.assertTrue((self.runtime / "scripts" / "hermes-kanban-proxy.sh").is_file())
@@ -403,7 +384,13 @@ class WorkpromptRuntimeTest(unittest.TestCase):
                 args = {"task_id": "t_a", **arguments}
                 self.assertEqual(set(args), set(tool["schema"]["parameters"]["required"]))
                 self.assertEqual("blocked", json.loads(tool["handler"](args))["status"])
-                self.assertEqual(["--profile", "qa-checker", *command], run.call_args.args[0][2:])
+                argv = run.call_args.args[0]
+                if name == "hermes_restart_codex_session":
+                    self.assertEqual("roles.py", Path(argv[1]).name)
+                    self.assertEqual(["--profile", "qa-checker", *command], argv[2:])
+                else:
+                    self.assertEqual("role_evidence.py", Path(argv[1]).name)
+                    self.assertEqual(command, argv[2:])
 
 
 if __name__ == "__main__":
