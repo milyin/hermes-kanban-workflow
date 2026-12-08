@@ -42,7 +42,8 @@ class PublishedCheckoutTest(unittest.TestCase):
                          base_branch='develop')
         self.pr = dict(url='https://github.com/example/project/pull/1', state='OPEN',
                        headRefName='kanban/t_123', baseRefName='develop', headRefOid=self.head,
-                       headRepository={'nameWithOwner': 'example/project'}, mergeable='MERGEABLE')
+                       headRepository={'nameWithOwner': 'example/project'}, mergeable='MERGEABLE',
+                       isDraft=True, body='## Verification\nTested')
         self.artifact = self.alternate.parent / 'test.log'
         self.artifact.write_text('verification evidence')
         self.report: dict[str, Any] = dict(status='ready', summary='Published', verification='Tested',
@@ -56,6 +57,16 @@ class PublishedCheckoutTest(unittest.TestCase):
     def finish(self):
         with patch.object(repository, 'read_pr', return_value=self.pr):
             return codex_runner.finish(self.root, self.work, 'thread', {'status': 'completed'}, self.report, False, None)
+
+    def test_published_head_must_include_the_approved_base_and_previous_head(self):
+        self.git(self.primary, 'commit', '--allow-empty', '-m', 'Independent history')
+        divergent = self.git(self.primary, 'rev-parse', 'HEAD')
+        self.git(self.alternate, 'fetch', str(self.primary), 'HEAD')
+        self.git(self.primary, 'reset', '--hard', self.base)
+        self.work['base_sha'] = divergent
+        self.assertIn(f'does not include the approved base {divergent}', self.finish()['reason'])
+        self.work.update(base_sha=self.base, verified_head_sha=divergent)
+        self.assertIn(f'does not include the previous checkout head {divergent}', self.finish()['reason'])
 
     def test_declared_published_checkout_hands_off_without_touching_primary(self):
         result = self.finish()

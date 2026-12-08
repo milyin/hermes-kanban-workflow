@@ -19,7 +19,7 @@ slug: example-project-app
 repositories: [example/service, example/component]
 ```
 
-The runtime reads the current `github-app.yaml` when it authenticates. Commit edits to record them in Git. Ordinary commands use the installation’s full GitHub permissions and repository access. Set the optional numeric `installation_id` to select the deployment’s installation explicitly. Older configurations use the installation for the first repository in the alphabetically sorted list. The `repositories` list also scopes the workflow’s review handoff and managed merge checks. [Project settings](PROJECT.md#edit-project-settings)
+The runtime reads the current `github-app.yaml` when it authenticates. Commit edits to record them in Git. Ordinary commands use the installation’s full GitHub permissions and repository access. Repository-specific Git operations use the installation for the HTTPS remote. For `gh`, use `--repo OWNER/REPO` to choose a repository explicitly, especially from outside its checkout. Set the optional numeric `installation_id` to select the default for commands without a repository. Otherwise the first configured repository in alphabetical order selects the default. Managed Codex can use installations for the owners represented in `repositories`. The same list scopes review handoff and managed merge checks. [Project settings](PROJECT.md#edit-project-settings)
 
 If you deferred the key, rerun interactive `init` and choose `import`. You can also provision it manually from a local PEM in the project shell. The installer stores imported keys in the same private host directory (mode `0700`) with file mode `0600`.
 
@@ -49,14 +49,17 @@ In each session, verify that the installation repository list includes the priva
 
 ## Opt in to unattended GitHub writes
 
-From the project shell, the deployment operator can add Hermes’ Git and GitHub write approval rules to all installed profiles.
+From the project shell, the deployment operator can pre-approve a specific GitHub HTTPS push in all installed profiles. Use the Wiki’s actual default branch in the command.
 
 ```sh
 "$HERMES_KANBAN_HOME/workflow-venv/bin/python" \
-  "$HERMES_KANBAN_HOME/kanban-workflow/profile_github.py" approve-writes
+  "$HERMES_KANBAN_HOME/kanban-workflow/profile_github.py" \
+  approve-writes https://github.com/example/service.wiki.git master
+
+git push -- https://github.com/example/service.wiki.git HEAD:master
 ```
 
-This adds rule names to each profile’s `command_allowlist`, preserving existing entries and approval modes. It covers the scheduled Wiki push `git push origin HEAD:master` and other Git and GitHub writes that Hermes flags. Hermes matches Git push rules by command and ref, so the rules also apply when a remote such as `origin` points to another Git host. GitHub repository permissions and branch rules still apply. Remove the added entries from the deployment’s profile configs to revoke the approvals. After adding a profile directly in Hermes, refresh the workflow to install its terminal setup and repeat the opt-in if the new profile should receive the approvals. [Hermes approval configuration](https://hermes-agent.nousresearch.com/docs/user-guide/security#permanent-allowlist)
+Hermes matches the literal Git command in `command_allowlist`. Use the explicit HTTPS URL in the push so the approval stays tied to that destination. If a Git URL rewrite changes it, the push stops with an error. For other GitHub commands Hermes flags, the operator can add individual literal commands through the same Hermes setting. GitHub repository permissions and branch rules still apply. Remove an entry from the profiles’ `command_allowlist` to revoke it. If you tried the earlier draft’s broad approval preset, check your profiles for its category entries and remove any you no longer want. After adding a profile directly in Hermes, refresh the workflow and repeat the opt-in to give that profile the same approval. [Hermes approval configuration](https://hermes-agent.nousresearch.com/docs/user-guide/security#permanent-allowlist)
 
 ## Verify an Architect Wiki write
 
@@ -66,6 +69,6 @@ Run a scheduled Architect test that clones the disposable Wiki over HTTPS, commi
 
 ## Draft pull requests
 
-Allow `github.com` and `api.github.com` in the project’s Codex network policy so `git` and `gh` can publish. Codex reports the draft links in its result. The Developer passes those links to the Reviewer, who opens each PR on GitHub and records the head reviewed.
+Allow `github.com` and `api.github.com` in the project’s Codex network policy so `git` and `gh` can publish. Codex puts the test commands and results under `## Verification` in each draft, then reports those results and the draft links. The launcher checks the open draft and recorded evidence before review. The Developer passes the links to the Reviewer, who opens each PR on GitHub and records the head reviewed.
 
 If a push or draft update fails, Codex reports the exact error on the card. The Coordinator fixes the cause or escalates it and returns the card to the Developer. Codex can resume the same checkout and finish publishing the draft and its test evidence. After review completes, the Coordinator verifies the accepted heads and marks drafts ready with `gh pr ready`.

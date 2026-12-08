@@ -365,7 +365,7 @@ def prepare_components(workspace, card_id, specs, previous, manifest, save_progr
     return work
 
 
-def checked_component(workspace, component, declaration):
+def checked_component(workspace, component, declaration, verification=None):
     name = component["name"]
     primary = Path(component["cwd"])
     if component_checkout(workspace, primary.relative_to(workspace)) != primary:
@@ -400,18 +400,18 @@ def checked_component(workspace, component, declaration):
                 or evidence["pr_url"].rstrip("/") != known_pr.rstrip("/")):
             raise WorkflowError(f"The merged component {name} must remain at its verified head")
         return {**evidence, "checkout": evidence["verification_checkout"], "already_merged": True}
-    verify_pr_checkout(component, evidence, proposed, declared)
+    verify_pr_checkout(component, evidence, proposed, declared, verification=verification)
     evidence["checkout"] = evidence["verification_checkout"]
     return evidence
 
 
-def check_components(work, declarations):
+def check_components(work, declarations, verification=None):
     workspace = Path(work["cwd"])
     components = work["components"]
     names = {component["name"] for component in components if component["mode"] == "pr"}
     if set(declarations) - names:
         raise WorkflowError("Codex reported a PR for an unknown or read-only component")
-    return [checked_component(workspace, component, declarations.get(component["name"], {}))
+    return [checked_component(workspace, component, declarations.get(component["name"], {}), verification)
             for component in components]
 
 

@@ -21,7 +21,7 @@ from components import (COMMIT, check_component_stack, check_components, intake_
 from evidence_only import check_draft, load_request
 from references import reference_url, write_references
 from repository import (PR_PATTERN, command, git_evidence, github_repo, head_repository, read_pr,
-                        verify_pr_checkout)
+                        verify_draft, verify_pr_checkout)
 
 
 SOURCE = Path(__file__).resolve().parent
@@ -496,7 +496,16 @@ def validate_intake(value):
     return dict(instruction=instruction, deliverable=deliverable, **checkout)
 
 
-def reported_pr_links(args, work, urls):
+def require_reported_ancestor(repository, url, before, head, description):
+    if not COMMIT.fullmatch(before or "") or not COMMIT.fullmatch(head or ""):
+        raise WorkflowError(f"{url} is missing the commit needed to verify the {description}")
+    if before != head and command(
+        ["gh", "api", f"repos/{repository}/compare/{before}...{head}", "--jq", ".status"]
+    ) != "ahead":
+        raise WorkflowError(f"{url} does not include the {description} {before}")
+
+
+def reported_pr_links(args, work, urls, verification):
     previous = {reference_url(item["pr_url"]): item for item in work["reported_prs"]}
     project_bases = work.get("project_pr_bases")
     allowed = work.get("allowed_pr_repositories")
@@ -508,11 +517,17 @@ def reported_pr_links(args, work, urls):
         if project_bases is not None and repository not in project_bases:
             raise WorkflowError(f"{repository} is outside the project's approved PR repositories")
 
-        link = {"pr_url": url}
+        pr = read_pr(url, repository)
+        head = pr["headRefOid"]
+        if reference_url(pr["url"]) != url or not COMMIT.fullmatch(head or ""):
+            raise WorkflowError(f"GitHub did not return the expected pull request and head for {url}")
+        saved = previous.get(url, {})
+        if not (pr["state"] == "MERGED" and saved.get("head_sha") == head
+                and saved.get("base_branch") == pr["baseRefName"]):
+            verify_draft(pr, verification)
+        link = {"pr_url": url, "head_sha": head, "base_branch": pr["baseRefName"]}
         if project_bases is not None:
-            pr = read_pr(url, repository)
             base = pr["baseRefName"]
-            saved = previous.get(url, {})
             required_head = None
             if base not in project_bases[repository]:
                 parent = base.removeprefix("kanban/")
@@ -532,11 +547,10 @@ def reported_pr_links(args, work, urls):
                 branch = f"kanban/{args.card}"
                 if pr["headRefName"] != branch or head_repository(pr).lower() != repository:
                     raise WorkflowError(f"{url} must use the stacked card branch {branch} in {repository}")
-                head = pr["headRefOid"]
-                if not COMMIT.fullmatch(head or "") or command(
-                    ["gh", "api", f"repos/{repository}/compare/{required_head}...{head}", "--jq", ".status"]
-                ) not in {"ahead", "identical"}:
-                    raise WorkflowError(f"{url} does not include the verified predecessor commit {required_head}")
+                require_reported_ancestor(repository, url, required_head, head, "verified predecessor commit")
+                require_reported_ancestor(repository, url, pr.get("baseRefOid"), head, "approved base")
+                if saved.get("head_sha"):
+                    require_reported_ancestor(repository, url, saved["head_sha"], head, "previously verified head")
         pulls.append(link)
     return pulls
 

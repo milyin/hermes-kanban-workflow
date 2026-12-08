@@ -256,20 +256,56 @@ def access_token(response):
     return token
 
 
-def deployment_token(config):
-    """Use the deployment's installation grants in full for ordinary GitHub commands."""
+def deployment_jwt(config):
     host_only()
     jwt = sign(config)
-    slug = config["slug"]
-    if api("/app", jwt).get("slug") != slug:
+    if api("/app", jwt).get("slug") != config["slug"]:
         raise ValueError("The private key did not authenticate the configured GitHub App identity")
+    return jwt
+
+
+def deployment_installation(config, jwt, repository=None):
     installation_id = config.get("installation_id")
-    path = (f"/app/installations/{int(installation_id)}" if installation_id is not None
-            else f"/repos/{config['repositories'][0]}/installation")
+    if repository is not None or installation_id is None:
+        repository = repository or config["repositories"][0]
+        path = f"/repos/{repository}/installation"
+    else:
+        path = f"/app/installations/{int(installation_id)}"
     installation = api(path, jwt)
-    if installation.get("app_slug") != slug or installation.get("suspended_at"):
+    if installation.get("app_slug") != config["slug"] or installation.get("suspended_at"):
         raise ValueError("The configured GitHub App installation is inactive")
-    return access_token(api(f"/app/installations/{int(installation['id'])}/access_tokens", jwt, {}))
+    return installation
+
+
+def full_installation_token(jwt, installation_id):
+    return access_token(api(f"/app/installations/{int(installation_id)}/access_tokens", jwt, {}))
+
+
+def deployment_token(config, repository=None):
+    """Use the installation's full GitHub grants for ordinary commands."""
+    jwt = deployment_jwt(config)
+    return full_installation_token(jwt, deployment_installation(config, jwt, repository)["id"])
+
+
+def deployment_tokens(config):
+    repositories = {repo.split("/")[0].lower(): repo for repo in reversed(config["repositories"])}
+    if len(repositories) == 1 and config.get("installation_id") is None:
+        return deployment_token(config), {}
+    jwt = deployment_jwt(config)
+    default = deployment_installation(config, jwt)
+    tokens = {default["id"]: full_installation_token(jwt, default["id"])}
+    default_owner = (default.get("account") or {}).get("login", "").lower()
+    if not default_owner and config.get("installation_id") is None:
+        default_owner = config["repositories"][0].split("/")[0].lower()
+    by_owner = {}
+    for owner, repo in repositories.items():
+        if owner == default_owner:
+            continue
+        installation_id = deployment_installation(config, jwt, repo)["id"]
+        if installation_id not in tokens:
+            tokens[installation_id] = full_installation_token(jwt, installation_id)
+        by_owner[owner] = tokens[installation_id]
+    return tokens[default["id"]], by_owner
 
 
 def configured(home):

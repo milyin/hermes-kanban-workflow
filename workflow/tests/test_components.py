@@ -232,7 +232,7 @@ class ProjectHandoffTest(unittest.TestCase):
             worker.pop("HERMES_KANBAN_RUN_ID")
             worker["HERMES_DELEGATED_CHILD_CONTEXT"] = str(self.home)
         with patch.dict(os.environ, worker), \
-                patch.object(github_app, "load_config", return_value={"slug": "example-app"}), \
+                patch.object(github_app, "load_config", return_value={"slug": "example-app", "repositories": ["example/client"]}), \
                 patch.object(github_app, "deployment_token", return_value="fixture"), \
                 patch.object(codex_runner, "app_server", return_value=contextlib.nullcontext((client, None))), \
                 patch.object(codex_runner, "wait_for_handoff", return_value=False):
@@ -260,7 +260,7 @@ class ProjectHandoffTest(unittest.TestCase):
         url = previous.get("url", f"https://github.com/{repo}/pull/{number}")
         self.published[repo] = dict(url=url, state="OPEN", headRefName=branch, baseRefName=component["base_branch"],
                                     isDraft=True, headRefOid=head, headRepository={"nameWithOwner": repo},
-                                    mergeable="MERGEABLE", statusCheckRollup=[])
+                                    mergeable="MERGEABLE", statusCheckRollup=[], body="## Verification\nTests run")
         return url
 
     def stack(self, repository="client", *, linked=True):
@@ -367,6 +367,7 @@ class ProjectHandoffTest(unittest.TestCase):
                 "url": url, "state": "OPEN", "headRefName": f"kanban/{CARD}", "baseRefName": "main",
                 "headRefOid": self.revisions[name], "headRepository": {"nameWithOwner": repo},
                 "mergeable": "MERGEABLE", "statusCheckRollup": [],
+                "isDraft": True, "body": "## Verification\nTests passed",
             }
         client = MagicMock()
         client.completed = {"turn": {"status": "completed"}}
@@ -384,7 +385,8 @@ class ProjectHandoffTest(unittest.TestCase):
             code, result = self.invoke("run", request_args=["--instruction-file", str(task_file)])
         self.assertEqual((0, "ready"), (code, result["status"]))
         tokens.assert_called_once_with(config)
-        links = [{"pr_url": url} for url in urls]
+        links = [{"pr_url": url, "head_sha": self.revisions[name], "base_branch": "main"}
+                 for url, name in zip(urls, ("client", "server"))]
         self.assertEqual(links, result["metadata"]["pull_requests"])
         self.assertFalse((self.workspace / "repos").exists())
 
@@ -397,7 +399,8 @@ class ProjectHandoffTest(unittest.TestCase):
         url = f"https://github.com/{repo}/pull/42"
         sha = self.revisions["client"]
         pr = {"url": url, "state": "OPEN", "headRefName": f"kanban/{CARD}", "baseRefName": f"kanban/{PARENT}",
-              "headRefOid": sha, "headRepository": {"nameWithOwner": repo}, "mergeable": "MERGEABLE"}
+              "headRefOid": sha, "headRepository": {"nameWithOwner": repo}, "mergeable": "MERGEABLE",
+              "baseRefOid": "a" * 40, "isDraft": True, "body": "## Verification\nTests passed"}
         predecessor = {"card": PARENT, "pr_url": f"https://github.com/{repo}/pull/41",
                        "head_sha": "a" * 40, "branch": f"kanban/{PARENT}"}
         work = {"reported_prs": [], "project_pr_bases": {repo: ["main", "release"]}}
@@ -405,16 +408,17 @@ class ProjectHandoffTest(unittest.TestCase):
         with patch.object(kanban, "read_pr", return_value=pr), \
                 patch.object(kanban, "verified_stack_base", return_value=predecessor) as stack, \
                 patch.object(kanban, "command", return_value="ahead") as compare:
-            (staged,) = kanban.reported_pr_links(args, work, [url])
+            (staged,) = kanban.reported_pr_links(args, work, [url], "Tests passed")
             self.assertEqual(predecessor, staged["stack_base"])
             self.assertIn(f"{predecessor['head_sha']}...{sha}", compare.call_args.args[0][2])
             stack.assert_called_once_with(args, PARENT, repo)
 
             pr["baseRefName"] = "release"
             merged = {**predecessor, "merge_sha": "b" * 40}
+            pr["baseRefOid"] = merged["merge_sha"]
             stack.return_value = merged
             work["reported_prs"] = [staged]
-            (retargeted,) = kanban.reported_pr_links(args, work, [url])
+            (retargeted,) = kanban.reported_pr_links(args, work, [url], "Tests passed")
             self.assertTrue(retargeted["stack_retargeted"])
             self.assertEqual(merged, retargeted["stack_base"])
             stack.assert_called_with(args, PARENT, repo, merged=True)
@@ -422,7 +426,15 @@ class ProjectHandoffTest(unittest.TestCase):
 
             compare.return_value = "diverged"
             with self.assertRaisesRegex(kanban.WorkflowError, "does not include the verified predecessor"):
-                kanban.reported_pr_links(args, work, [url])
+                kanban.reported_pr_links(args, work, [url], "Tests passed")
+
+            compare.return_value = "ahead"
+            pr["isDraft"] = False
+            with self.assertRaisesRegex(kanban.WorkflowError, "must be an open draft"):
+                kanban.reported_pr_links(args, work, [url], "Tests passed")
+            pr["isDraft"] = True
+            with self.assertRaisesRegex(kanban.WorkflowError, "missing Codex’s reported test evidence"):
+                kanban.reported_pr_links(args, work, [url], "Unpublished test results")
 
     def test_single_published_component_keeps_pr_and_checkout_metadata(self):
         ready = self.run_candidate(write_names=("client",))
@@ -643,11 +655,13 @@ class ProjectHandoffTest(unittest.TestCase):
         self.assertNotIn("References", self.card()["body"])
 
     def test_resume_with_no_new_information_does_not_repeat_the_task_or_checkout(self):
-        first = self.run_candidate(write_names=(), pins=("shared",))
-        self.assertEqual("ready", first["status"])
-        self.next_run()
-
-        updated = self.run_candidate(write_names=(), reuse_plan=True, excerpt="")
+        with patch.object(github_app, "configured", return_value=True), \
+                patch.object(github_app, "deployment_tokens", side_effect=ValueError("App unavailable")) as tokens:
+            first = self.run_candidate(write_names=(), pins=("shared",))
+            self.assertEqual("ready", first["status"])
+            self.next_run()
+            updated = self.run_candidate(write_names=(), reuse_plan=True, excerpt="")
+            tokens.assert_not_called()
 
         self.assertEqual("ready", updated["status"])
         self.assertNotIn("Exercise every component", self.last_instruction)
