@@ -11,7 +11,7 @@ POLICY_PATH = "codex-sandbox.yaml"
 DEFAULT_POLICY = {
     "version": 1,
     "filesystem": "workspace",
-    "network": {"enabled": False, "mode": "limited", "allow_local_binding": False, "domains": {}},
+    "network": {"enabled": False, "mode": "full", "allow_local_binding": False, "domains": {}},
 }
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 DOMAIN = re.compile(rf"(?:\*\.)?{LABEL}(?:\.{LABEL})*", re.ASCII)
@@ -29,8 +29,10 @@ def validate_policy(data):
         raise ValueError("Codex sandbox network requires only enabled, mode, allow_local_binding and domains")
     if type(network["enabled"]) is not bool or type(network["allow_local_binding"]) is not bool:
         raise ValueError("Codex sandbox network enabled and allow_local_binding must be boolean")
-    if network["mode"] not in ("limited", "full", "direct"):
-        raise ValueError("Codex sandbox network mode must be limited, full, or direct")
+    # Existing installations keep their domain rules when retiring the read-only proxy mode.
+    mode = "full" if network["mode"] == "limited" else network["mode"]
+    if mode not in ("full", "direct"):
+        raise ValueError("Codex sandbox network mode must be full or direct")
     if not isinstance(network["domains"], dict):
         raise ValueError("Codex sandbox domains must map host patterns to allow or deny")
     domains = {}
@@ -41,9 +43,9 @@ def validate_policy(data):
         if canonical in domains:
             raise ValueError("Codex sandbox domains must be unique ignoring case")
         domains[canonical] = action
-    if network["enabled"] and network["mode"] != "direct" and "allow" not in domains.values():
+    if network["enabled"] and mode == "full" and "allow" not in domains.values():
         raise ValueError("Enabling the Codex sandbox network requires at least one allowed domain")
-    return {**data, "network": {**network, "domains": dict(sorted(domains.items()))}}
+    return {**data, "network": {**network, "mode": mode, "domains": dict(sorted(domains.items()))}}
 
 
 def toml_table(fields):

@@ -34,11 +34,33 @@ class WorkerSandboxTest(unittest.TestCase):
             self.assertIn('"extends" = ":read-only"', text)
             self.assertIn('"github.com" = "allow"', text)
             self.assertIn('"*.blocked.example" = "deny"', text)
+            self.assertIn('"mode" = "full"', text)
             self.assertIn('"allow_upstream_proxy" = false', text)
             self.assertIn(f'"{home / "kanban-workflow"}" = "deny"', text)
             self.assertIn('"trust_level" = "untrusted"', text)
             self.assertIn("features.network_proxy=true", overrides)
             self.assertIn("-c", server_command(Path("/private/app.sock"), "inherit", overrides))
+
+    def test_existing_limited_policy_uses_full_proxy_without_broadening_hosts(self):
+        with TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            project = home / "project"
+            legacy = {**DEFAULT_POLICY, "network": {**DEFAULT_POLICY["network"], "enabled": True,
+                      "mode": "limited", "domains": {"github.com": "allow", "api.github.com": "allow",
+                                                     "example.com": "deny"}}}
+            normalized = validate_policy(legacy)
+            self.assertEqual({**legacy["network"], "mode": "full"}, normalized["network"])
+            self.assertEqual("limited", legacy["network"]["mode"])
+            old_profile = "hermes_kanban_" + "0" * 20
+            profile, overrides = launch_configuration(legacy, home, project, previous_profile=old_profile)
+            self.assertIn("features.network_proxy=true", overrides)
+            settings = next(value.partition("=")[2] for value in overrides if value.startswith(f"permissions.{profile}="))
+            self.assertIn('"mode" = "full"', settings)
+            self.assertIn(f"permissions.{old_profile}={settings}", overrides)
+            for purpose in ({"inspect_only": True}, {"evidence_paths": [project / "pinned"]}):
+                _, restricted = launch_configuration(legacy, home, project, **purpose)
+                self.assertIn('"enabled" = false', "\n".join(restricted))
+                self.assertIn("features.network_proxy=false", restricted)
 
     def test_rejects_executable_fields_and_non_hosts(self):
         for policy in ({**DEFAULT_POLICY, "hooks": {}},
@@ -146,8 +168,32 @@ class WorkerSandboxTest(unittest.TestCase):
                 self.assertEqual("blocked", block["status"])
                 self.assertEqual(["api.github.com", "github.com"], block["allowlist_hosts"])
                 for detail in ("codex-sandbox.yaml", "allowlist", "network.enabled to true",
-                               "network.mode to limited", "network.domains", report["summary"]):
+                               "network.mode to full", "network.domains", report["summary"]):
                     self.assertIn(detail, block["reason"])
+
+    def test_only_explicit_http_method_denial_is_attributed_to_the_proxy(self):
+        errors = (('POST /graphql: Method not allowed in limited mode (403)', True),
+                  ('git push: RPC failed; HTTP 403', False))
+        for error, method_denied in errors:
+            with self.subTest(error=error), TemporaryDirectory() as folder:
+                home = Path(folder).resolve()
+                client = Mock(completed={"turn": {"status": "completed"}})
+                client.open_thread.return_value = "thread"
+                client.start_turn.return_value = "turn"
+                report = {"status": "blocked", "summary": error}
+                with patch.object(codex_runner, "app_server", return_value=nullcontext((client, None))), \
+                        patch.object(codex_runner, "hermes_home", return_value=home), \
+                        patch.object(codex_runner, "read_report", return_value=report), \
+                        patch.object(codex_runner, "wait_for_handoff", return_value=False):
+                    args = home, 1, {"cwd": str(home)}, "instruction", "model", home / "log", Mock()
+                    if method_denied:
+                        result = codex_runner.run_codex(*args)
+                        self.assertEqual("blocked", result["status"])
+                        self.assertIn("proxy refused the HTTP method", result["reason"])
+                        self.assertIn(error, result["reason"])
+                    else:
+                        with self.assertRaisesRegex(WorkflowError, error):
+                            codex_runner.run_codex(*args)
 
     def test_an_outage_on_an_allowed_host_does_not_suggest_an_allowlist_change(self):
         policy = {**DEFAULT_POLICY, "network": {**DEFAULT_POLICY["network"],

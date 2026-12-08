@@ -49,14 +49,14 @@ Set `review_profile: PROFILE` in the project workflow's `board.yaml` to choose t
 
 Edit `codex-sandbox.yaml` or `github-app.yaml` at the root of the installed `.hermes-kanban-project-workflow/` checkout. Save the file to make the new settings available to Hermes. The schedule proxy will commit and push the edit. From the project shell, you can also use `hermes -p default chat` and explicitly ask Hermes to update the relevant file and commit the edit. If you make changes in a separate clone, push them to the installation branch. The schedule proxy fast-forwards that branch when possible. Reconcile the histories in Git if both sides have new commits.
 
-New project sandbox policies allow workspace edits and limited outbound network access to GitHub, Cargo, and Gradle plugin hosts. The project file supports a read-only or writable workspace, network enablement, limited, full, or direct network mode, local socket binding, and hostname allow/deny rules. A project that needs to download a package can use these settings.
+New project sandbox policies allow workspace edits and proxy outbound connections to approved GitHub, Cargo, and Gradle plugin hosts. Proxy mode `full` allows all HTTP methods on approved hosts, including the POST requests used by Git pushes and PR creation. The hostname allowlist and filesystem profile still apply. After the workflow is updated, each newly started managed Codex process treats existing `mode: limited` settings as `full` and applies the existing host rules. Projects can disable networking or choose a read-only workspace separately. [Codex network settings](https://learn.chatgpt.com/docs/config-file/config-reference#named-permission-profiles)
 
 ```yaml
 version: 1
 filesystem: workspace
 network:
   enabled: true
-  mode: limited
+  mode: full
   allow_local_binding: false
   domains:
     registry.npmjs.org: allow
