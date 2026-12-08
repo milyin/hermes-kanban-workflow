@@ -45,27 +45,23 @@ gh api --paginate /installation/repositories --jq '.repositories[].full_name'
 git ls-remote --exit-code https://github.com/example/private-probe.git HEAD
 ```
 
-In each session, verify that the installation repository list includes the private repository and Git returns its HEAD. A saved thread that requires the App reports an authentication error if the App is unavailable. These probes are independent of the unattended GitHub write opt-in.
+In each session, verify that the installation repository list includes the private repository and Git returns its HEAD. A saved thread that requires the App reports an authentication error if the App is unavailable. These probes check managed Codex authentication.
 
-## Opt in to unattended GitHub writes
+## Configure Architect Wiki reporting
 
-From the project shell, the deployment operator can pre-approve a specific GitHub HTTPS push in all installed profiles. Use the Wiki’s actual default branch in the command.
+Enter the explicit HTTPS Wiki clone URL and the Wiki’s branch in the setup wizard, or pass `--wiki-url` and `--wiki-branch` to `install.sh init --non-interactive`. Setup stores these two public values in the local deployment and adds the literal command to Architect’s Hermes `command_allowlist`. This is the command the Architect prompt uses in scheduled and interactive sessions when asked for a Wiki report.
 
 ```sh
-"$HERMES_KANBAN_HOME/workflow-venv/bin/python" \
-  "$HERMES_KANBAN_HOME/kanban-workflow/profile_github.py" \
-  approve-writes https://github.com/example/service.wiki.git master
-
 git push -- https://github.com/example/service.wiki.git HEAD:master
 ```
 
-Hermes matches the literal Git command in `command_allowlist`. Use the explicit HTTPS URL in the push so the approval stays tied to that destination. If a Git URL rewrite changes it, the push stops with an error. For other GitHub commands Hermes flags, the operator can add individual literal commands through the same Hermes setting. GitHub repository permissions and branch rules still apply. Remove an entry from the profiles’ `command_allowlist` to revoke it. If you tried the earlier draft’s broad approval preset, check your profiles for its category entries and remove any you no longer want. After adding a profile directly in Hermes, refresh the workflow and repeat the opt-in to give that profile the same approval. [Hermes approval configuration](https://hermes-agent.nousresearch.com/docs/user-guide/security#permanent-allowlist)
+Use the command on its own from the Wiki checkout. The GitHub wrapper checks the destination again after Git applies URL rewrites. Setup displays the exact rule, reports missing App configuration or credentials separately, and leaves remote access for a live check. The Wiki’s source repository must be listed in the App settings and the App must have Contents write permission where you publish.
+
+Rerun setup to keep or change the values. Enter `off` at the Wiki URL prompt or pass `--wiki-url off` to disable the feature. Setup removes the obsolete rule it added and preserves existing operator entries, including an identical rule already present when the feature was first configured. If you previously used the all-profile `approve-writes` command, remove its old entries from the profiles where you no longer want them using Hermes configuration. [Hermes approval configuration](https://hermes-agent.nousresearch.com/docs/user-guide/security#permanent-allowlist)
 
 ## Verify an Architect Wiki write
 
-Use a disposable repository with Issues enabled and an initialized Wiki. Give the deployment App Issues write and Contents write on that repository. From an Architect run, create an issue or comment and check its author for the App’s `[bot]` login. `gh api /installation/repositories --jq '.repositories[].full_name'` can also confirm the installation’s repository access.
-
-Run a scheduled Architect test that clones the disposable Wiki over HTTPS, commits a uniquely named report, pushes to the Wiki’s current default branch, and reads the report back from a fresh clone. Record any Hermes refusal before the command runs separately from a GitHub response returned by the Git transport. GitHub documents installation tokens for HTTPS Git access. Wiki write support remains unverified by this workflow’s live tests. [GitHub App installation authentication](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation)
+Use an explicitly authorized disposable repository and branch with an initialized Wiki and scoped GitHub App access. Ask the scheduled Architect run to clone the Wiki over HTTPS, commit a uniquely named report, push with its configured command, and read the report back from a fresh clone. Record any Hermes refusal before the command runs separately from a GitHub response returned by the Git transport. [GitHub App installation authentication](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-an-app-installation)
 
 ## Draft pull requests
 

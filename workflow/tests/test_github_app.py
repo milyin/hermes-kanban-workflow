@@ -239,24 +239,6 @@ class GitHubAppTest(unittest.TestCase):
             self.assertNotEqual(0, redirect.returncode)
             self.assertIn("Git rewrote the pre-approved GitHub push URL", redirect.stderr)
 
-    def test_approval_opt_in_appends_only_write_keys_for_deployment_profiles(self):
-        import deployment
-
-        url = "https://github.com/example/component.wiki.git"
-        rule = f"git push -- {url} HEAD:master"
-        with tempfile.TemporaryDirectory() as path, patch.object(deployment, "hermes") as hermes:
-            root = Path(path)
-            home = root / ".hermes-local"
-            architect = home / "profiles/architect"
-            architect.mkdir(parents=True)
-            (home / "config.yaml").write_text("command_allowlist: [some-local-rule]\n")
-            (architect / "config.yaml").write_text(json.dumps({"command_allowlist": [rule]}))
-            profile_github.approve_writes(home, url, "master")
-            hermes.assert_called_once_with(root, "config", "set", "command_allowlist",
-                                           json.dumps(["some-local-rule", rule]), profile="default")
-            with self.assertRaisesRegex(ValueError, "literal GitHub HTTPS"):
-                profile_github.approve_writes(home, "https://gitlab.example/owner/repo", "main")
-
     def test_native_gh_inherits_terminal_streams_and_discards_personal_repo_override(self):
         with patch.dict(os.environ, {"GH_REPO": "personal/elsewhere", "GH_DEBUG": "api"}), \
                 patch.object(github_app, "configured", return_value=True), \

@@ -234,36 +234,6 @@ def cli(home, name, args):
     return status if status >= 0 else 128 - status
 
 
-def approve_writes(home, url, branch):
-    import yaml
-
-    from deployment import deployment_home, hermes
-    from profile_names import installed_profile_names, profile_directory
-    from project_policy import read_yaml
-
-    if home != deployment_home(home.parent):
-        raise ValueError("Run approve-writes from the installed deployment")
-    if not PUSH_URL.fullmatch(url) or not PUSH_REF.fullmatch(f"HEAD:{branch}"):
-        raise ValueError("Provide a literal GitHub HTTPS repository URL and a branch name")
-    subprocess.run(["git", "check-ref-format", f"refs/heads/{branch.removeprefix('refs/heads/')}"], check=True)
-    rule = f"git push -- {url} HEAD:{branch}"
-    changes = {}
-    for profile in installed_profile_names(home):
-        config = read_yaml(profile_directory(home, profile) / "config.yaml") or {}
-        current = config.get("command_allowlist", [])
-        if isinstance(current, str):
-            try:
-                current = yaml.safe_load(current)
-            except yaml.YAMLError:
-                current = None
-        if not isinstance(current, list) or any(not isinstance(rule, str) for rule in current):
-            raise ValueError(f"Repair command_allowlist for {profile} before adding GitHub approvals")
-        if rule not in current:
-            changes[profile] = [*current, rule]
-    for profile, rules in changes.items():
-        hermes(home.parent, "config", "set", "command_allowlist", json.dumps(rules), profile=profile)
-
-
 def main():
     home = Path(__file__).resolve().parents[2]
     name = sys.argv[1] if len(sys.argv) > 1 else ""
@@ -279,14 +249,9 @@ def main():
             token = worker_token(gh_repository(argv, os.environ))
             env = {key: value for key, value in os.environ.items() if key not in {INSTALLATION_TOKENS, "GH_REPO", "GH_DEBUG"}}
             os.execve(binary, [binary, *argv], {**env, "GH_TOKEN": token})
-        if name == "approve-writes":
-            if len(args) != 2:
-                raise ValueError("Usage: approve-writes https://github.com/OWNER/REPO.git BRANCH")
-            approve_writes(home, *args)
-            return 0
         if name in {"git", "gh"}:
             return cli(home, name, args)
-        raise ValueError("Expected git, gh, or approve-writes")
+        raise ValueError("Expected git or gh")
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
