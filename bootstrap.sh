@@ -4,7 +4,6 @@
 set -euo pipefail
 
 repository=https://github.com/milyin/hermes-kanban-workflow.git
-checkout_name=.hermes-kanban-workflow
 default_ref=main
 staging=
 reserved=
@@ -46,81 +45,41 @@ owned_workflow_origin() {
     esac
 }
 
-completed_deployment() {
-    local settings=$1/.hermes-local/kanban-workflow
-    [[ -f $settings/workprompts-root && -f $settings/kanban.py &&
-        ! -e $settings/fresh-install-pending && ! -L $settings/fresh-install-pending ]]
+validate_checkout() {
+    local source=$1
+    [[ -d $source && ! -L $source && -d $source/.git && ! -L $source/.git ]] ||
+        fail "The workflow source path is occupied: $source"
+    local origin changes
+    origin=$(git -C "$source" config --local --get remote.origin.url) &&
+        owned_workflow_origin "$origin" || fail "The workflow source has a different origin: $source"
+    git -C "$source" symbolic-ref --quiet HEAD >/dev/null ||
+        fail "Check out a workflow branch before running setup: $source"
+    changes=$(git -C "$source" status --porcelain --untracked-files=all)
+    [[ -z $changes ]] ||
+        fail "The workflow source has local changes. Preserve them before running setup: $source"
 }
 
-require_update_upstream() {
-    local template=$1 branch=$2 ref=$3 record values remote source tracking local_branch url
-    if record=$(git -C "$template" config --local --get hermes.templateUpstream); then
-        values=$(python3 -c '
-import json, sys
-
-try:
-    record = json.loads(sys.argv[1])
-    fields = [record[key] for key in ("remote", "source", "tracking", "branch")]
-    if any(not isinstance(value, str) or not value or any(ord(char) < 33 for char in value)
-           for value in fields):
-        raise ValueError()
-    print("\t".join(fields))
-except (TypeError, ValueError, KeyError):
-    sys.exit(1)
-' "$record") || fail "The existing template has invalid managed upstream settings: $template"
-        IFS=$'\t' read -r remote source tracking local_branch <<< "$values"
-        [[ $local_branch == "$branch" ]] || fail "The existing template is not on its managed branch: $local_branch"
-    else
-        remote=$(git -C "$template" config --local --get "branch.$branch.remote") ||
-            fail "The existing template branch $branch has no tracking remote."
-        source=$(git -C "$template" config --local --get "branch.$branch.merge") ||
-            fail "The existing template branch $branch has no tracking branch."
-        tracking=$(git -C "$template" for-each-ref --format='%(upstream)' -- "refs/heads/$branch")
+migrate_checkout() {
+    local legacy=$1 source=$2 parent=$3 head
+    validate_checkout "$legacy"
+    if [[ -f $parent/.hermes-local/kanban-workflow/kanban.py ]]; then
+        if [[ ! -f $legacy/scripts/field_service.py ]]; then
+            GIT_TERMINAL_PROMPT=0 bash "$legacy/update.sh" --deployment-root "$parent" </dev/null
+        else
+            head=$(git -C "$legacy" rev-parse HEAD)
+            if [[ $(git -C "$legacy" rev-parse --verify --quiet refs/hermes/runtime-update-pending) == "$head" ]]; then
+                HERMES_TEMPLATE_UPDATE_COMMIT=$head bash "$legacy/install.sh" update </dev/null
+                git -C "$legacy" update-ref --stdin <<EOF
+update refs/hermes/runtime-source $head
+delete refs/hermes/runtime-update-pending $head
+EOF
+            fi
+        fi
     fi
-    [[ $source == "refs/heads/$ref" && $tracking == "refs/remotes/$remote/$ref" ]] ||
-        fail "The existing template follows ${source#refs/heads/}. Choose the matching --ref or another installation parent."
-    url=$(git -C "$template" config --local --get "remote.$remote.url") ||
-        fail "The existing template has no URL for tracking remote $remote."
-    owned_workflow_origin "$url" || fail "The template tracking remote has a different origin: $remote"
-}
-
-update_template() {
-    local template=$1 ref=$2 parent=$3 root origin branch changes revision
-    local GIT_TERMINAL_PROMPT=0
-    export GIT_TERMINAL_PROMPT
-    [[ -d $template && ! -L $template ]] || fail "The template path is not a regular directory: $template"
-    root=$(git -C "$template" rev-parse --show-toplevel 2>/dev/null) ||
-        fail "The existing path is not a template checkout: $template"
-    [[ $root == "$template" ]] || fail "The existing path is not a checkout root: $template"
-    origin=$(git -C "$template" config --local --get remote.origin.url) ||
-        fail "The existing template has no origin: $template"
-    owned_workflow_origin "$origin" || fail "The existing workflow checkout has a different origin: $template"
-    branch=$(git -C "$template" symbolic-ref --quiet --short HEAD) ||
-        fail "The existing template has a detached HEAD: $template"
-    if completed_deployment "$parent"; then
-        require_update_upstream "$template" "$branch" "$ref"
-        [[ -f $template/update.sh && ! -L $template/update.sh ]] ||
-            fail "The existing template has no updater: $template"
-        bash "$template/update.sh" --deployment-root "$parent" </dev/null
-        return
-    fi
-    [[ $branch == "$ref" ]] ||
-        fail "The existing template uses branch $branch. Switch it to $ref or choose another installation parent."
-    changes=$(git -C "$template" -c core.fsmonitor=false status --porcelain=v1 \
-        --untracked-files=all --ignore-submodules=none)
-    [[ -z $changes ]] || fail "The existing template has local changes: $template"
-    git -C "$template" fetch --no-tags --no-recurse-submodules -- "$repository" \
-        "refs/heads/$ref:refs/remotes/origin/$ref" </dev/null
-    revision=$(git -C "$template" rev-parse --verify "refs/remotes/origin/$ref^{commit}")
-    git -C "$template" merge-base --is-ancestor HEAD "$revision" ||
-        fail "The existing template has local commits absent from $ref: $template"
-    if [[ -f $template/scripts/template_guard.py ]]; then
-        python3 -B "$template/scripts/template_guard.py" "$template" "$revision"
-    else
-        git -C "$template" -c core.hooksPath=/dev/null merge --ff-only --no-overwrite-ignore "$revision"
-    fi
-    [[ $(git -C "$template" rev-parse HEAD) == "$revision" ]] ||
-        fail "The template changed during the update: $template"
+    # macOS requires write access on a directory when changing its parent.
+    chmod u+w "$legacy"
+    mv -- "$legacy" "$source"
+    chmod u-w "$source"
 }
 
 resolve_parent() {
@@ -148,7 +107,7 @@ except (OSError, RuntimeError) as error:
 }
 
 main() {
-    local parent= ref=$default_ref template input status
+    local parent= ref=$default_ref template legacy input status
     local installer_args=()
     while (( $# )); do
         case $1 in
@@ -160,12 +119,15 @@ main() {
                 [[ $# -ge 2 && -n $2 ]] || fail "$1 requires a value"
                 installer_args+=("$1" "$2")
                 shift 2 ;;
+            --enable-field-service-upstream|--enable-field-service-downstream)
+                installer_args+=("$1")
+                shift ;;
             --parent|--ref)
                 [[ $# -ge 2 && -n $2 ]] || fail "$1 requires a value"
                 if [[ $1 == --parent ]]; then parent=$2; else ref=$2; fi
                 shift 2 ;;
             -h|--help)
-                printf 'Usage: bootstrap.sh [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH]\n'
+                printf 'Usage: bootstrap.sh [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH] [--enable-field-service-upstream] [--enable-field-service-downstream]\n'
                 return ;;
             *) fail "Unknown option: $1" ;;
         esac
@@ -184,11 +146,12 @@ main() {
         'Hermes Kanban Workflow setup' \
         'The directory you choose will be the root of this local Hermes instance.' \
         '  The .hermes-local/ directory stores the runtime and state.' \
-        '  .hermes-kanban-workflow/ holds the workflow managed by the installer.' \
+        '  The shared workflow is installed inside .hermes-local/.' \
         '  Hermes creates a scratch directory for each card to clone the repositories it needs.' \
         '  The project workflow supplies repository settings, role prompts, and memory in .hermes-kanban-project-workflow/' \
         '    Setup commits missing workflow files and pushes them if you choose a GitHub workflow repository.' \
-        '  At the repository prompt, press Enter to start with local Git. The branch defaults to main.' >&2
+        '  At the repository prompt, press Enter to start with local Git.' \
+        '  The workflow starting branch defaults to main. Setup creates a branch for this installation.' >&2
     while [[ -z $parent ]]; do
         printf 'Choose a dedicated installation directory, for example ~/HERMES_DEV/HERMES_KANBAN_PREBINDGEN.\n' >&2
         printf 'Enter an absolute path or a path relative to %s.\n' "$(pwd -P)" >&2
@@ -205,15 +168,18 @@ main() {
     mkdir -p -- "$parent"
     parent=$(resolve_parent "$parent") || exit "$?"
     printf 'Using %s as the local Hermes instance root.\n' "$parent" >&2
-    template=$parent/$checkout_name
-    if [[ ! -e $template && ! -L $template &&
-          ( -e $parent/.hermes-local/kanban-workflow ||
-            -L $parent/.hermes-local/kanban-workflow ) ]]; then
-        fail "An existing Hermes deployment is bound here. Update it from its existing workflow checkout or choose a separate installation directory."
-    fi
+    [[ ! -L "$parent/.hermes-local" && ! -L "$parent/.hermes-local/kanban-workflow" ]] ||
+        fail "The Hermes runtime must use regular directories."
+    template=$parent/.hermes-local/kanban-workflow/source
+    legacy=$parent/.hermes-kanban-workflow
     trap cleanup EXIT
+    mkdir -p -- "${template%/*}"
     if [[ -e $template || -L $template ]]; then
-        update_template "$template" "$ref" "$parent"
+        validate_checkout "$template"
+    elif [[ -e $legacy || -L $legacy ]]; then
+        migrate_checkout "$legacy" "$template" "$parent"
+    elif [[ -f "${template%/*}/workprompts-root" ]]; then
+        fail "This Hermes installation is already bound to another workflow checkout. Preserve it and choose a different installation directory."
     else
         clone_template "$parent" "$template" "$ref"
     fi

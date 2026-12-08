@@ -1,8 +1,10 @@
-"""Merge upstream template and project workflow updates before refreshing Hermes."""
+"""Reconcile the installed workflow and the shared upstream Git repository."""
 # Copyright (c) 2026
 
-import argparse
+import ast
+from difflib import SequenceMatcher
 import fcntl
+from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
@@ -11,22 +13,32 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 
-from deployment import deployment_home
+from deployment import deployment_home, source_checkout
 from project import github_repo
 from template_guard import protect, protect_if_deployed, tracked_paths
 
 
 SOURCE_REF = "refs/hermes/runtime-source"
+INSTALLED_REF = "refs/hermes/runtime-installed"
 PENDING_REF = "refs/hermes/runtime-update-pending"
+PUBLICATION_REF = "refs/hermes/field-service-publication"
 UPSTREAM_KEY = "hermes.templateUpstream"
 UPDATE_ENV = "HERMES_TEMPLATE_UPDATE_COMMIT"
+MERGE_IDENTITY = ("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                  "-c", "user.name=Hermes workflow update", "-c", "user.email=hermes@localhost")
 
 
-def git(template, *args, check=True, data=None):
+def git(template, *args, check=True, data=None, raw=False, index=None):
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    for key in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
+        env.pop(key, None)
+    if index is not None:
+        env["GIT_INDEX_FILE"] = str(index)
     return subprocess.run(
         ["git", "--no-replace-objects", "-C", str(template), *args],
-        text=True, capture_output=True, check=check, input=data,
+        env=env, text=not raw, capture_output=True, check=check, input=data, timeout=90,
     )
 
 
@@ -96,30 +108,109 @@ def upstream_settings(template, current_branch, installation_name):
     return settings
 
 
-def initial_baseline(template, head, legacy_entry):
-    if legacy_entry:
-        previous = revision(template, "ORIG_HEAD")
-        reflog = git(template, "reflog", "-1", "--format=%gs").stdout.strip()
-        if (previous and previous != head and reflog.endswith(": Fast-forward") and reflog.startswith("merge ")
-                and ancestor(template, previous, head)
-                and git(template, "cat-file", "-e", f"{previous}:scripts/template_update.py", check=False).returncode):
-            return previous
-    return head
+class MergeConflict(ValueError):
+    def __init__(self, repository, target, paths, *, aborted=False):
+        self.target = target
+        self.local = revision(repository)
+        self.paths = paths
+        self.aborted = aborted
+        message = ("Field Service could not merge without dropping changes. The active workflow is unchanged."
+                   if aborted else conflict_instructions(repository, "workflow"))
+        super().__init__(message)
 
 
-def merge(repository, target, *, kind="template"):
+def unmerged_paths(repository):
+    return [path for path in git(repository, "diff", "--name-only", "--diff-filter=U", "-z").stdout.split("\0") if path]
+
+
+def merge_text(base, local, incoming):
+    """Combine independent token edits that Git's line merge saw as overlapping."""
+    tokenize = re.compile(r"\w+|[^\w\s]|\s+").findall
+    before, ours, theirs = [tokenize(value) for value in (base, local, incoming)]
+    if not before or max(map(len, (before, ours, theirs))) > 2500:
+        return None
+
+    def edits(after):
+        return {(i, j, tuple(after[a:b]))
+                for tag, i, j, a, b in SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
+                if tag != "equal"}
+
+    result = []
+    end = 0
+    start = -1
+    for i, j, replacement in sorted(edits(ours) | edits(theirs)):
+        if i < end or i == start:
+            return None
+        result.extend(before[end:i])
+        result.extend(replacement)
+        start, end = i, j
+    return "".join(result + before[end:])
+
+
+def resolve_text_conflict(repository, path):
+    entries = git(repository, "--literal-pathspecs", "ls-files", "-u", "-z", "--", path).stdout
+    stages = [entry.partition("\t")[0].split() for entry in entries.split("\0") if entry]
+    if len(stages) != 3 or len({stage[0] for stage in stages}) != 1 or stages[0][0] not in {"100644", "100755"}:
+        return False
+    try:
+        blobs = [git(repository, "cat-file", "blob", oid, raw=True).stdout.decode("utf-8") for _, oid, _ in stages]
+    except UnicodeError:
+        return False
+    if any("\0" in blob or len(blob) > 40000 for blob in blobs):
+        return False
+    combined = merge_text(*blobs)
+    if combined is None or any(line.startswith(("<<<<<<< ", "=======", ">>>>>>> ")) for line in combined.splitlines()):
+        return False
+    if path.endswith(".py"):
+        try:
+            ast.parse(combined)
+        except (SyntaxError, ValueError):
+            return False
+    file = repository / path
+    if file.resolve() != file or not file.is_file():
+        return False
+    file.write_text(combined, encoding="utf-8", newline="")
+    git(repository, "--literal-pathspecs", "add", "--", path)
+    return True
+
+
+def matching_paths(names, patterns):
+    return [path for path in names.split("\0") if path and any(fnmatchcase(path, rule) for rule in patterns)]
+
+
+def merge(repository, target, *, keep_local=None, pinned_from="HEAD"):
     if ancestor(repository, target, "HEAD"):
         return
-    result = git(repository, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c",
-                 f"user.name=Hermes {kind} update", "-c", "user.email=hermes@localhost", "merge",
-                 "--no-edit", "--no-overwrite-ignore", "--", target, check=False)
+    needs_pins = keep_local and (pinned_from != target or not ancestor(repository, "HEAD", target))
+    staged = ("--no-ff", "--no-commit") if needs_pins else ()
+    result = git(repository, *MERGE_IDENTITY, "merge", "--no-edit", "--no-overwrite-ignore",
+                 *staged, "--", target, check=False)
     if result.stdout:
-        print(result.stdout, end="")
-    if result.returncode:
-        if git_path(repository, "MERGE_HEAD").exists():
-            raise ValueError(conflict_instructions(repository, kind))
-        detail = result.stderr.strip()
-        raise ValueError(f"Git could not merge the {kind} while preserving local files. {detail}")
+        print(result.stdout, end="", flush=True)
+    if not git_path(repository, "MERGE_HEAD").exists():
+        if result.returncode:
+            raise ValueError(f"Git could not merge the template while preserving local files. {result.stderr.strip()}")
+        return
+    paths = unmerged_paths(repository)
+    if keep_local is None:
+        raise MergeConflict(repository, target, paths)
+    try:
+        if keep_local:
+            changed = git(repository, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD").stdout
+            pinned = matching_paths(changed, keep_local)
+            if pinned:
+                git(repository, "--literal-pathspecs", "restore", "--source=" + pinned_from,
+                    "--staged", "--worktree", "--", *pinned)
+        unresolved = [path for path in unmerged_paths(repository) if not resolve_text_conflict(repository, path)]
+        if not unresolved:
+            git(repository, *MERGE_IDENTITY, "commit", "--no-edit")
+            print("Merged workflow changes after resolving conflicts and applying local rules.", flush=True)
+            return
+    except (OSError, ValueError, subprocess.SubprocessError):
+        git(repository, "merge", "--abort")
+        raise
+    git(repository, "merge", "--abort")
+    raise MergeConflict(repository, target, unresolved, aborted=True)
 
 
 def current_branch(repository):
@@ -135,32 +226,6 @@ def fetch_upstream(repository, remote, source, tracking, original_head, branch, 
     return revision(repository, tracking)
 
 
-def update_project_workflow(home, template_branch):
-    from workprompts import edit_lock, registered_repository
-
-    repository = registered_repository(home)
-    if repository is None:
-        return None
-    kind = "project workflow"
-    with edit_lock(repository):
-        if not git(repository, "remote").stdout.strip():
-            print(f"Project workflow uses local Git at {repository}.", flush=True)
-            return None
-        require_clean(repository, kind=kind)
-        head, branch = revision(repository), current_branch(repository)
-        if not head or not branch:
-            raise ValueError(f"Switch the project workflow checkout to its tracking branch before updating: {repository}")
-        remote, source, tracking = tracked_upstream(repository, branch)
-        validate_upstream(repository, remote, source, tracking, kind)
-        upstream = fetch_upstream(repository, remote, source, tracking, head, branch, kind=kind)
-        merge(repository, upstream, kind=kind)
-        require_clean(repository, kind=kind)
-        updated = revision(repository)
-    print(f"Updated project workflow to {updated[:12]} on {branch}.", flush=True)
-    review_branch = "hermes-project/" + template_branch.removeprefix("hermes-local/")
-    return repository, upstream, updated, remote, source, review_branch
-
-
 def verify_runtime_capture(template, home):
     # The installer may be running under an updater from before package capture.
     baseline = revision(template, SOURCE_REF)
@@ -173,73 +238,106 @@ def verify_runtime_capture(template, home):
                              "updated template before refreshing Hermes.")
 
 
-def publish_pull_request(checkout, upstream, head, remote, source, branch, *, project=False):
-    label = "Project workflow" if project else "Workflow"
+def publication_tip(repository, upstream, head, keep_local):
+    """Build a publishable tree without including paths reserved for this installation."""
+    previous = revision(repository, PUBLICATION_REF)
+    pinned = ()
+    if keep_local:
+        changed = git(repository, "diff", "--name-only", "--no-renames", "-z", upstream, head).stdout
+        pinned = matching_paths(changed, keep_local)
+    if not pinned and (not previous or ancestor(repository, previous, head)):
+        return head
+    with tempfile.TemporaryDirectory(prefix="hermes-publication-") as directory:
+        index = Path(directory) / "index"
+        git(repository, "read-tree", head, index=index)
+        if pinned:
+            git(repository, "--literal-pathspecs", "restore", "--source=" + upstream, "--staged",
+                "--ignore-skip-worktree-bits", "--", *pinned, index=index)
+        tree = git(repository, "write-tree", index=index).stdout.strip()
+
+    if previous and ancestor(repository, upstream, previous):
+        old_tree = git(repository, "rev-parse", previous + "^{tree}").stdout.strip()
+        if old_tree == tree:
+            return previous
+    # Keep the installed branch out of the public ancestry as well as out of the patch.
+    parents = ["-p", upstream]
+    if previous and not ancestor(repository, previous, upstream):
+        parents.extend(("-p", previous))
+    return git(repository, "-c", "user.name=Hermes", "-c", "user.email=hermes@localhost",
+               "commit-tree", tree, *parents, "-m", "Prepare shared workflow changes for publication").stdout.strip()
+
+
+def publish_pull_request(checkout, upstream, head, remote, source, branch, describe):
     diff = git(checkout, "diff", "--quiet", "--no-ext-diff", "--no-textconv", upstream, head, "--", check=False)
     if diff.returncode == 0:
-        print(f"No local {label.lower()} changes to publish.")
         return
     if diff.returncode != 1:
         diff.check_returncode()
 
     fetch_url = git(checkout, "remote", "get-url", remote).stdout.strip()
     push_urls = git(checkout, "remote", "get-url", "--push", "--all", remote).stdout.splitlines()
-    urls = (fetch_url, *push_urls)
-    if not push_urls or any(not url.lower().startswith(("https://github.com/", "ssh://git@github.com/", "git@github.com:"))
-                            for url in urls):
-        raise ValueError(f"--create-pr requires a GitHub remote for the {label.lower()} checkout.")
-    repository = github_repo(fetch_url)
-    if any(github_repo(url) != repository for url in push_urls):
-        raise ValueError("--create-pr requires matching GitHub fetch and push repositories.")
+    repository = "milyin/hermes-kanban-workflow"
+    if not push_urls or any(github_repo(url) != repository for url in (fetch_url, *push_urls)):
+        raise ValueError(f"Field Service can publish only to {repository}. Set the workflow Git origin and retry.")
     if not shutil.which("gh"):
-        raise ValueError("Install and sign in to the GitHub CLI (gh) to use --create-pr.")
+        raise ValueError("Install and sign in to the GitHub CLI (gh) to publish Field Service pull requests.")
 
     base = source.removeprefix("refs/heads/")
     if base == branch:
-        raise ValueError("--create-pr requires a different upstream and installation branch.")
+        raise ValueError("Field Service must publish from the installation branch.")
     options = ["--repo", f"github.com/{repository}", "--head", branch, "--base", base]
     env = {**os.environ, "GH_PROMPT_DISABLED": "1"}
 
     def gh(*args, body=None):
         return subprocess.run(
-            ["gh", "pr", *args, *options], cwd=checkout, env=env, text=True,
-            capture_output=True, check=True, input=body,
+            ["gh", "pr", *args], cwd=checkout, env=env, text=True, capture_output=True,
+            check=True, input=body, timeout=90,
         ).stdout.strip()
 
     def find_open_pr():
-        pull_requests = json.loads(gh("list", "--state", "open", "--json",
-                                     "url,baseRefName,headRefName,isCrossRepository"))
-        return next((pr["url"] for pr in pull_requests
+        pull_requests = json.loads(gh("list", *options, "--state", "open", "--json",
+                                     "url,baseRefName,headRefName,headRefOid,isCrossRepository,body"))
+        return next((pr for pr in pull_requests
                      if pr["headRefName"] == branch and pr["baseRefName"] == base and not pr["isCrossRepository"]), None)
 
-    url = find_open_pr()
+    pr = find_open_pr()
+    receipt = f"<!-- hermes-field-service:{head} -->"
+    if pr and pr["headRefOid"] == head and receipt in (pr["body"] or ""):
+        git(checkout, "update-ref", PUBLICATION_REF, head)
+        print(f"Workflow pull request: {pr['url']}")
+        return
+    title, body = describe(checkout, upstream, head)
+    body = body.rstrip() + f"\n\n{receipt}\n"
     git(checkout, "push", "--no-follow-tags", "--", remote, f"{head}:refs/heads/{branch}")
-    if url is None:
+    git(checkout, "update-ref", PUBLICATION_REF, head)
+    if pr:
+        gh("edit", pr["url"], "--repo", f"github.com/{repository}", "--title", title, "--body-file", "-", body=body)
+    else:
         try:
-            if project:
-                title = "Publish local Hermes project workflow changes"
-                body = "Bring the locally committed project workflow changes into the configured project branch."
-            else:
-                title = "Backport local Hermes Kanban workflow changes"
-                body = "Bring the local managed workflow changes captured by ./update.sh into the shared template."
-            url = gh("create", "--title", title, "--body-file", "-", body=body)
+            url = gh("create", *options, "--draft", "--title", title, "--body-file", "-", body=body)
         except subprocess.CalledProcessError:
-            # GitHub may have created the PR before the CLI reported an error.
-            url = find_open_pr()
-            if url is None:
+            pr = find_open_pr()
+            if pr is None:
                 raise
-    print(f"{label} pull request: {url}")
+            url = pr["url"]
+        print(f"Workflow pull request: {url}")
+        return
+    print(f"Workflow pull request: {pr['url']}")
 
 
-def run_update(template, root, home, *, legacy_entry, create_pr=False):
+def run_update(template, root, home, *, downstream, describe=None, keep_local=()):
     from runtime_sources import capture_runtime
 
+    if downstream and (target := revision(template, "MERGE_HEAD")):
+        raise MergeConflict(template, target, unmerged_paths(template))
     require_clean(template)
     head = revision(template)
     checkout_branch = current_branch(template)
     if not head or not checkout_branch:
         raise ValueError("The template has a detached HEAD. Switch to its tracking branch before updating.")
-    settings = upstream_settings(template, checkout_branch, home.parent.name)
+    from project_branches import installation_id
+
+    settings = upstream_settings(template, checkout_branch, installation_id(home))
     remote, source, tracking, branch = (settings[key] for key in ("remote", "source", "tracking", "branch"))
     upstream = fetch_upstream(template, remote, source, tracking, head, checkout_branch)
 
@@ -247,7 +345,11 @@ def run_update(template, root, home, *, legacy_entry, create_pr=False):
     pending = revision(template, PENDING_REF)
     if pending and not saved:
         raise ValueError("The unfinished update is missing its runtime source checkpoint.")
-    baseline = saved or initial_baseline(template, head, legacy_entry)
+    baseline = saved or head
+    previously_installed = revision(template, INSTALLED_REF)
+    if not previously_installed:
+        previously_installed = baseline
+        git(template, "update-ref", INSTALLED_REF, previously_installed)
     captured = capture_runtime(template, home, baseline, also_installed=pending or None)
     if revision(template, captured) != captured:
         raise ValueError("Could not verify the captured runtime source commit.")
@@ -262,8 +364,16 @@ def run_update(template, root, home, *, legacy_entry, create_pr=False):
         if checkout_branch != branch:
             start = baseline if not saved else head
             git(template, "-c", "core.hooksPath=/dev/null", "switch", "--no-track", "-c", branch, start)
-        merge(template, captured)
-        merge(template, upstream)
+        merge(template, captured, keep_local=keep_local if downstream else None, pinned_from=captured)
+        merge(template, upstream, keep_local=keep_local if downstream else None, pinned_from=captured)
+        if downstream and keep_local:
+            # An upstream-only pass may have merged changes before these rules were configured.
+            changed = git(template, "diff", "--name-only", "--no-renames", "-z", captured, "HEAD").stdout
+            pinned = matching_paths(changed, keep_local)
+            if pinned:
+                git(template, "--literal-pathspecs", "restore", "--source=" + captured,
+                    "--staged", "--worktree", "--", *pinned)
+                git(template, *MERGE_IDENTITY, "commit", "-m", "Retain installation-specific workflow files")
         require_clean(template)
     finally:
         if guarded and not git_path(template, "MERGE_HEAD").exists():
@@ -271,42 +381,35 @@ def run_update(template, root, home, *, legacy_entry, create_pr=False):
     protect_if_deployed(template, root, home)
 
     if deployment_home(root) != home:
-        raise ValueError("The deployment binding changed during the update.")
-    project = update_project_workflow(home, branch)
-    installer = template / "install.sh"
-    if installer.is_symlink() or not installer.is_file():
-        raise ValueError("The updated template has no regular install.sh file.")
+        raise ValueError("The deployment changed during the update.")
     installed = revision(template)
-    git(template, "update-ref", PENDING_REF, installed)
-    result = subprocess.run(["bash", str(installer), "update"],
-                            env={**os.environ, UPDATE_ENV: installed})
-    if result.returncode:
-        return result.returncode
-    if revision(template) != installed:
-        raise ValueError("The template changed while the installed Hermes workflow was refreshing.")
-    git(template, "update-ref", "--stdin", data=f"update {SOURCE_REF} {installed}\ndelete {PENDING_REF} {installed}\n")
-    print(f"Installed template revision {installed[:12]} on {branch}.", flush=True)
-    if create_pr:
-        targets = [(False, (template, upstream, installed, remote, source, branch))]
-        if project is not None:
-            targets.append((True, project))
-        failed = False
-        for is_project, target in targets:
-            try:
-                publish_pull_request(*target, project=is_project)
-            except (OSError, ValueError, subprocess.CalledProcessError) as error:
-                detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) and error.stderr else str(error)
-                print(f"Pull request creation failed for {target[0]} after refreshing Hermes. {detail}", file=sys.stderr)
-                failed = True
-        return int(failed)
+    if downstream and (installed != previously_installed or pending):
+        installer = template / "install.sh"
+        if installer.is_symlink() or not installer.is_file():
+            raise ValueError("The updated workflow has no regular install.sh file.")
+        git(template, "update-ref", PENDING_REF, installed)
+        result = subprocess.run(["bash", str(installer), "update"],
+                                env={**os.environ, UPDATE_ENV: installed}, cwd=root)
+        if result.returncode:
+            return result.returncode
+        if revision(template) != installed:
+            raise ValueError("The workflow changed while the installed Hermes workflow was refreshing.")
+        git(template, "update-ref", "--stdin", data=(
+            f"update {SOURCE_REF} {installed}\nupdate {INSTALLED_REF} {installed}\n"
+            f"delete {PENDING_REF} {installed}\n"
+        ))
+        print(f"Installed workflow revision {installed[:12]}.", flush=True)
+    if describe is not None:
+        candidate = publication_tip(template, upstream, installed, keep_local)
+        publish_pull_request(template, upstream, candidate, remote, source, branch, describe)
     return 0
 
 
-def update(template, root, *, legacy_entry=False, create_pr=False):
+def update(template, root, *, downstream, describe=None, keep_local=(), on_conflict=None):
     template, root = Path(template).resolve(), Path(root).resolve()
     try:
-        if root != template.parent:
-            raise ValueError("The installation directory must contain the workflow checkout.")
+        if template != source_checkout(deployment_home(root)):
+            raise ValueError("Field Service requires the workflow source inside the Hermes runtime.")
         if Path(git(template, "rev-parse", "--show-toplevel").stdout.strip()).resolve() != template:
             raise ValueError(f"The template directory must be a Git checkout root: {template}")
         home = deployment_home(root)
@@ -315,20 +418,17 @@ def update(template, root, *, legacy_entry=False, create_pr=False):
         lock = git_path(template, "hermes-template-update.lock")
         with lock.open("a") as lease:
             fcntl.flock(lease, fcntl.LOCK_EX)
-            return run_update(template, root, home, legacy_entry=legacy_entry, create_pr=create_pr)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            try:
+                return run_update(template, root, home, downstream=downstream, describe=describe, keep_local=keep_local)
+            except MergeConflict as conflict:
+                print(f"Update paused: {conflict}", file=sys.stderr)
+                if downstream and on_conflict is not None:
+                    on_conflict(conflict)
+                return 1
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         if isinstance(error, subprocess.CalledProcessError) and error.stderr:
             detail = error.stderr.strip()
         else:
             detail = str(error)
         print(f"Update failed: {detail}", file=sys.stderr)
         return 1
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("template", type=Path)
-    parser.add_argument("root", type=Path)
-    parser.add_argument("--create-pr", action="store_true")
-    args = parser.parse_args()
-    raise SystemExit(update(args.template, args.root, create_pr=args.create_pr))

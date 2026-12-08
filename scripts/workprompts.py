@@ -186,6 +186,10 @@ def _check_targets(path, head, names):
 
 
 def _commit_prompts(path, head, changes, message):
+    from project_branches import project_branch, require_branch
+
+    if branch := project_branch(path):
+        require_branch(path, branch)
     # Build the commit from HEAD plus only the requested files. The user's index is independent.
     with tempfile.TemporaryDirectory(prefix="hermes-workprompts-") as directory:
         index = Path(directory) / "index"
@@ -239,10 +243,6 @@ def default_files(*, templates=None, sandbox_policy=None):
         defaults["codex-sandbox.yaml"] = _content_bytes(yaml.safe_dump(sandbox_policy, sort_keys=False))
         defaults["repositories.yaml"] = b"repositories: {}\n"
     return defaults
-
-
-def missing_defaults(path, revision, *, sandbox_policy):
-    return [name for name in default_files(sandbox_policy=sandbox_policy) if _entry(Path(path), revision, name) is None]
 
 
 def initialize(path, *, templates=None, sandbox_policy=None):
@@ -323,10 +323,13 @@ def edit_memory(path, profile, *, expected_commit, facts, escalations):
             _entry(path, head, name) != _entry(path, expected_commit, name) for name in updates
         ):
             raise ValueError("The profile memory or escalation changed. Read the current files and retry")
-        if not changes:
-            return head
-        _check_targets(path, head, changes)
-        return _commit_prompts(path, head, changes, f"Update {profile} project memory and escalations")
+        from project_branches import sync_project_branch
+
+        if changes:
+            _check_targets(path, head, changes)
+            head = _commit_prompts(path, head, changes, f"Update {profile} project memory and escalations")
+        sync_project_branch(path, pull=False)
+        return head
 
 
 def commit_github_app(path, settings, *, key_installation):
@@ -356,6 +359,9 @@ def commit_github_app(path, settings, *, key_installation):
                 path, head, {name: desired}, "Configure project GitHub App",
             )
             install_key()
+            from project_branches import sync_project_branch
+
+            sync_project_branch(path, pull=False)
             return revision
 
 

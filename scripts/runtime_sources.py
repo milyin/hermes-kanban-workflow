@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from profile_names import PROFILE_NAME
-from runtime_packages import (BUILTINS, CODE_ROOT, PROFILE_DISTRIBUTIONS, RETIRED_BUILTINS, RETIRED_SKILLS, SKILL_ROOTS,
+from runtime_packages import (BUILTINS, CODE_ROOT, PREVIOUSLY_UNPACKAGED, PROFILE_DISTRIBUTIONS, RETIRED_BUILTINS, RETIRED_SKILLS, SKILL_ROOTS,
                               distribution_yaml, ignored, managed_source, read_state)
 
 
@@ -111,8 +111,11 @@ def _directory_exists(root, directory):
 
 
 def _sources(root):
-    for profile in PROFILE_DISTRIBUTIONS:
+    for profile in (*PROFILE_DISTRIBUTIONS, "field_service"):
         # The installer regenerates its staging copy after capturing the active prompt.
+        if profile == "field_service" and _runtime_file(root,
+                "kanban-workflow/profiles/field_service/distribution.yaml") is None:
+            continue
         yield f"workflow/{profile}.md", (f"profiles/{profile}/SOUL.md",)
     locations = [Path()]
     with ExitStack() as stack:
@@ -137,9 +140,12 @@ def _sources(root):
 
 
 def _check_generated(root, home):
-    for profile in PROFILE_DISTRIBUTIONS:
+    for profile in (*PROFILE_DISTRIBUTIONS, "field_service"):
         name = f"kanban-workflow/profiles/{profile}/distribution.yaml"
-        if _runtime_file(root, name) != distribution_yaml(profile).encode():
+        current = _runtime_file(root, name)
+        if profile == "field_service" and current is None:
+            continue
+        if current != distribution_yaml(profile).encode():
             raise ValueError(f"Generated runtime file {name} has changed or is missing. "
                              "Save any local edits separately and restore the installed version before updating.")
     name = "scripts/hermes-kanban-proxy.sh"
@@ -214,7 +220,12 @@ def _capture_builtins(changes, template, root, entries, other_entries, state):
         if last and not linked and legacy is None:
             if name in RETIRED_BUILTINS and other_entries is not None and attempted is None and canonical is None:
                 continue
-            raise ValueError(f"Managed runtime file {flat} is missing. Restore or reconcile it before updating.")
+            previously_owned = (state or {}).get("files", {})
+            pending_owned = (state or {}).get("pending_files") or {}
+            first_deploy = (name in PREVIOUSLY_UNPACKAGED and code.as_posix() not in previously_owned
+                            and (canonical is None or code.as_posix() in pending_owned))
+            if not first_deploy:
+                raise ValueError(f"Managed runtime file {flat} is missing. Restore or reconcile it before updating.")
         expected = {(entry[0], _source_bytes(template, source, entry, text=False)) for entry in (last, attempted) if entry}
         legacy_expected = {data for _, data in expected}
         if source not in {"scripts/project.py", "scripts/project_policy.py"}:

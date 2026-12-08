@@ -27,27 +27,27 @@ Cards can include their repository, PR, branch, and dependency details as part o
 
 ## Adapt the roles for this project
 
-The installer places the **project workflow prompts** repository at `.hermes-kanban-project-workflow/` in the installation directory. The shared template lives beside it at `.hermes-kanban-workflow/`.
+The installer places the **project workflow** repository at `.hermes-kanban-project-workflow/` in the installation directory. The shared workflow is installed inside `.hermes-local/`.
 
 Setup checks for each shipped profile's `prompt.md` and for `codex-sandbox.yaml`. It commits any missing files together and pushes the commit if you chose a GitHub workflow repository. Existing files are preserved. For example, put the project's review criteria in `reviewer/prompt.md` and the Architect's project priorities in `architect/prompt.md`. Keep repository build instructions that apply to everyone in each source repository's usual `AGENTS.md`.
 
-Edit and commit the project prompts to change the profiles' instructions. From the installation directory, inspect their history with `git -C .hermes-kanban-project-workflow log -p -- reviewer/prompt.md`. With a tracked GitHub branch, use `./update.sh --create-pr` to share local project workflow commits through a pull request.
+Each installation uses its own `hermes-project/<installation-id>` branch. The branch you selected in setup supplies its initial files. Memory and GitHub App tools push each commit to the installation branch when a remote is configured. The schedule proxy commits direct edits to Markdown, YAML, and escalation logs every five minutes and synchronizes the branch. Run `./update.sh` to synchronize immediately. A workflow with local Git keeps the same history on disk. Inspect a prompt’s history with `git -C .hermes-kanban-project-workflow log -p -- reviewer/prompt.md`.
 
 Each role starts a fresh conversation for each scheduled pass or card run. It loads its committed `<profile>/prompt.md`, named facts from `<profile>/memory/<fact>.md`, and active escalation summaries from `<profile>/escalate/<fact>.md`. The matching `<fact>.log` records distinct occurrences. The tool creates these files when first needed.
 
 Installed profiles get the shared `hermes-kanban-role:project-memory` skill for saving durable lessons and logging new occurrences of open problems. The nightly review updates memory and escalations in one commit per changed profile. It opens an escalation for a recurring problem that calls for operator action and removes the summary and log when there is evidence of resolution. Git retains the history. Inspect Coordinator escalations with `git -C .hermes-kanban-project-workflow log -p -- coordinator/escalate/`.
 
-The base profiles, managed skills and card workflow belong to the template. The deployment makes its tracked source files and their directories read-only during normal use. The updater opens the checkout for Git operations and leaves conflicts editable for the operator. File modes protect against ordinary writes. Use the installation branch to review and publish changes to managed workflow files.
+The installed base profiles, skills and workflow code are managed by Field Service. The source checkout under `.hermes-local/kanban-workflow/source/` records the revisions used for capture and merging.
 
 ### Add a profile
 
-Create the profile with `hermes profile create PROFILE` from the installation shell. Run `./update.sh` to install the shared workflow plugin in the new profile. Set its base instructions in Hermes and commit any project guidance in `PROFILE/prompt.md` in the project workflow repository. This prompt is optional. Assign cards to the profile in Hermes, or name it in a `cron.yaml` element. Add a nightly element with `mode: memory` to schedule its memory review.
+Create the profile with `hermes profile create PROFILE` from the installation shell. Rerun the installer to add the shared workflow plugin to the new profile. Set its base instructions in Hermes and commit any project guidance in `PROFILE/prompt.md` in the project workflow repository. This prompt is optional. Assign cards to the profile in Hermes, or name it in a `cron.yaml` element. Add a nightly element with `mode: memory` to schedule its memory review.
 
 Set `review_profile: PROFILE` in the project workflow's `board.yaml` to choose the default review destination for new cards. A card can specify a different reviewer, and rework can use the reviewer recorded on the card. The same file can set `model_override_comment_authors` to the list of Kanban comment authors whose model override comments the launcher should read.
 
 ### Edit project settings
 
-Edit `codex-sandbox.yaml` or `github-app.yaml` at the root of the installed `.hermes-kanban-project-workflow/` checkout. Save the file to make the new settings available to Hermes. Commit the changes to record them in Git. From the project shell, you can also use `hermes -p default chat` and explicitly ask Hermes to update the relevant file and commit the edit. If you make changes in a separate clone, bring them into the installed checkout. Use `git -C .hermes-kanban-project-workflow pull --ff-only` from the installation directory when the workflow branch can fast-forward. Reconcile local commits in Git if the branches diverge.
+Edit `codex-sandbox.yaml` or `github-app.yaml` at the root of the installed `.hermes-kanban-project-workflow/` checkout. Save the file to make the new settings available to Hermes. The schedule proxy will commit and push the edit. From the project shell, you can also use `hermes -p default chat` and explicitly ask Hermes to update the relevant file and commit the edit. If you make changes in a separate clone, push them to the installation branch. The schedule proxy fast-forwards that branch when possible. Reconcile the histories in Git if both sides have new commits.
 
 New project sandbox policies allow workspace edits and limited outbound network access to GitHub, Cargo, and Gradle plugin hosts. The project file supports a read-only or writable workspace, network enablement, limited, full, or direct network mode, local socket binding, and hostname allow/deny rules. A project that needs to download a package can use these settings.
 
@@ -91,40 +91,29 @@ The board uses the slug set by `board` in the workflow checkout's `board.yaml`, 
 
 Run `./session.sh CARD_ID` from the installation directory to attach to a live developer session or resume a saved thread. If Hermes cleaned up the card directory, the saved conversation opens read-only.
 
-## Update managed files
+## Maintain the installed workflow
 
-From the installation root, run:
+Setup asks whether to enable each Field Service direction. Both default to off. If either is enabled, setup installs the `field_service` profile. The schedule proxy runs maintenance every five minutes. Run `./update.sh` from the installation directory to run the enabled operations and synchronize the project branch immediately.
 
-```sh
-./update.sh
+- **Upstream** captures edits to managed profile prompts, skill packages, plugins, and shared code. Field Service reviews the changes and writes a title and description. The script opens or updates a draft PR in `milyin/hermes-kanban-workflow` using the host’s Git and GitHub CLI credentials. Sign in with an account that can push a branch and open a PR on the repository.
+- **Downstream** merges the upstream branch and local managed edits, then installs the result. If Git reports a conflict, Field Service tries to combine independent text edits. If changes overlap or Git cannot safely combine the files, Field Service leaves the active workflow in place and creates a Needs You card on the project board. Retries reuse that card for the same pair of commits. Restart the gateway after active runs finish if the refresh calls for it.
+
+To change directions, rerun `.hermes-local/kanban-workflow/source/install.sh init` from the installation directory. Once the profile is installed, you can also set `upstream` and `downstream` to `true` or `false` in `.hermes-local/kanban-workflow/field-service.yaml`.
+
+The decision card gives three ways to proceed. Reconcile the edits and retry `./update.sh`, add a rule in the project workflow prompt to retain selected local files, or turn off both Field Service directions. To retain local files for future merges, put their source paths or glob patterns in the front matter of `.hermes-kanban-project-workflow/field_service/prompt.md`.
+
+```yaml
+---
+keep_local:
+  - workflow/code/cron-prompts/flow.md
+---
 ```
 
-The updater captures local changes to managed workflow code, profile instructions, skill packages and role plugins on a `hermes-local/<installation-name>` branch in `.hermes-kanban-workflow/`. It fetches the original upstream branch, merges it into the installation branch and installs the resulting commit. The installation branch stays checked out so you can review and push its commits.
+These files keep their local versions when upstream changes them. Field Service excludes the pinned differences from upstream PRs. Any prose after the closing `---` remains the project prompt for the profile. Run `./update.sh` to commit a direct edit to this file and retry the merge.
 
-If `.hermes-kanban-project-workflow/` has a remote, the updater fetches its tracked branch and merges it into that checkout before refreshing Hermes. A workflow repository that uses local Git alone needs no fetch. Local commits, including prompts, memory and project settings, stay on the same local branch. Commit or stash any uncommitted project workflow edits before updating.
+Shared workflow code is installed under `.hermes-local/kanban-workflow/code/`. Field Service captures changes there, including new shared helpers. Each installed managed skill is a complete directory under its Hermes profile. Add scripts, references, or assets inside the skill directory to carry them through updates. The capture excludes credentials, job state, project overrides, and generated bytecode.
 
-After a successful refresh, restart a running gateway with `hermes gateway restart` from the project shell once active runs finish.
-
-Each `workflow/skills/<role>/` directory is installed as a complete Hermes skill under `.hermes-local/profiles/<role>/skills/hermes-kanban-<role>/`. Add scripts, references or assets inside the skill directory to carry them through the next update. The updater captures additions, edits and deletions within these packages.
-
-Shared workflow code is installed under `.hermes-local/kanban-workflow/code/`. A new shared helper there maps to `workflow/code/` in the template. Existing modules keep their source paths, and previously issued commands can still use the corresponding paths under `.hermes-local/kanban-workflow/`. Keep credentials, job state and project memory in their runtime locations outside the managed packages. Generated Python bytecode stays local.
-
-If the first upgrade reports uncaptured package files, rerun `./update.sh`. The updated template captures those files before refreshing the runtime.
-
-If Git reports conflicts, the updater stops before refreshing the runtime. Use `git status` in the checkout named in the error to identify the conflicting files, resolve them, stage the resolutions and commit the merge. Then run `./update.sh` again from the installation directory.
-
-Run `./update.sh --create-pr` from the installation directory to publish local changes after a successful refresh. Each repository with a diff gets its own PR against its tracked upstream branch. The template uses `hermes-local/<installation-name>` as its PR head. The project workflow pushes to `hermes-project/<installation-name>` and keeps its current checkout branch. The updater reuses and prints any open PR for the same head and base. It uses your Git credentials to push and requires a signed-in GitHub CLI (`gh`).
-
-To review and publish the branch separately, use Git from the installation directory. The example uses the standard `origin` remote.
-
-```sh
-git -C .hermes-kanban-workflow branch --show-current
-git -C .hermes-kanban-workflow push origin HEAD
-```
-
-`update` refreshes the installed workflow and distribution-owned role files. It preserves profile memory, local settings, credentials, and card history. Use `init` to create missing profiles.
-
-On Hermes versions with `curator lock`, the installer locks the template skill `hermes-kanban-reviewer` in the Reviewer profile. Hermes keeps the skill readable while preventing agent edits and curator archival. The installer can refresh it and preserves its usage records. On older Hermes versions, installation completes with a message. Upgrade Hermes and rerun the installer to enable the locks.
+To migrate an older installation with a separate shared workflow checkout, run the bootstrap again and select the existing installation directory. The bootstrap preserves the existing checkout history while moving it into the runtime. Future setup runs reuse the checkout. Field Service handles subsequent updates.
 
 ### Switch an existing board to scratch cards
 

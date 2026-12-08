@@ -18,7 +18,8 @@ ORIGIN = "https://github.com/milyin/hermes-kanban-workflow.git"
 OLD_ORIGIN = "git@github.com:milyin/HERMES_KANBAN_TEMPLATE.git"
 CURRENT = "main"
 ALTERNATE = "project-aware-kanban"
-TEMPLATE = ".hermes-kanban-workflow"
+TEMPLATE = ".hermes-local/kanban-workflow/source"
+LEGACY_TEMPLATE = ".hermes-kanban-workflow"
 OLD_TEMPLATE = "HERMES_KANBAN_TEMPLATE"
 
 
@@ -120,7 +121,7 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertIn("The directory you choose will be the root of this local Hermes instance.", output)
         self.assertIn(".hermes-local/ directory stores the runtime and state", output)
-        self.assertIn(".hermes-kanban-workflow/ holds the workflow managed by the installer.", output)
+        self.assertIn("The shared workflow is installed inside .hermes-local/.", output)
         self.assertIn("The project workflow supplies repository settings, role prompts, and memory in .hermes-kanban-project-workflow/", output)
         self.assertIn("Hermes creates a scratch directory for each card", output)
         self.assertIn("press Enter to start with local Git", output)
@@ -169,7 +170,7 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(self.receipt.read_text().splitlines()[:2], [str(chosen), str(chosen)])
         self.assertFalse((fake_home / TEMPLATE).exists())
 
-    def test_fast_forward_preserves_deployment_and_refuses_local_changes(self):
+    def test_reuses_original_checkout_and_refuses_uncommitted_source_edits(self):
         parent = self.area / "existing"
         code, output = self.run_bootstrap("--parent", parent)
         self.assertEqual(code, 0, output)
@@ -181,7 +182,7 @@ class BootstrapTest(unittest.TestCase):
         self.commit("Second release")
         code, output = self.run_bootstrap("--parent", parent)
         self.assertEqual(code, 0, output)
-        self.assertEqual((checkout / "version").read_text(), "second\n")
+        self.assertEqual((checkout / "version").read_text(), "first\n")
         self.assertEqual((state / "memory").read_bytes(), b"existing state")
 
         self.receipt.unlink()
@@ -194,12 +195,12 @@ class BootstrapTest(unittest.TestCase):
 
     def bind_project(self, parent, *, manifest=False):
         settings = parent / ".hermes-local" / "kanban-workflow"
-        settings.mkdir(parents=True)
+        settings.mkdir(parents=True, exist_ok=True)
         (settings / "workprompts-root").write_text(f"{parent}/.hermes-kanban-project-workflow\n")
         (settings / "kanban.py").touch()
         return settings
 
-    def test_completed_managed_branch_uses_saved_upstream_before_the_installer(self):
+    def test_existing_managed_branch_is_reused_without_fetching(self):
         parent = self.area / "completed managed deployment"
         code, output = self.run_bootstrap("--parent", parent)
         self.assertEqual(0, code, output)
@@ -220,25 +221,37 @@ class BootstrapTest(unittest.TestCase):
         self.receipt.unlink()
         code, output = self.run_bootstrap("--parent", parent)
         self.assertEqual(0, code, output)
-        self.assertEqual(["0", "--deployment-root", str(parent)], self.update_receipt.read_text().splitlines())
+        self.assertFalse(self.update_receipt.exists())
         self.assertEqual([str(parent), str(parent), "1"], self.receipt.read_text().splitlines())
         self.assertEqual(head, self.git(checkout, "rev-parse", "HEAD"))
 
-        self.receipt.unlink()
-        self.update_receipt.unlink()
-        code, output = self.run_bootstrap("--parent", parent, "--ref", ALTERNATE)
-        self.assertNotEqual(0, code, output)
-        self.assertIn(f"The existing template follows {CURRENT}", output)
-        self.assertFalse(self.update_receipt.exists())
-        self.assertFalse(self.receipt.exists())
+
+    def test_legacy_checkout_is_moved_with_its_git_history(self):
+        parent = self.area / "legacy installation"
+        parent.mkdir()
+        legacy = parent / LEGACY_TEMPLATE
+        self.git(parent, "clone", "--branch", CURRENT, "--", ORIGIN, str(legacy))
+        self.bind_project(parent)
+        previous = self.git(legacy, "rev-parse", "HEAD")
 
         self.env["BOOTSTRAP_UPDATE_STATUS"] = "17"
         code, output = self.run_bootstrap("--parent", parent)
         self.assertEqual(17, code, output)
-        self.assertTrue(self.update_receipt.is_file())
-        self.assertFalse(self.receipt.exists())
+        self.assertTrue(legacy.is_dir())
+        self.assertFalse((parent / TEMPLATE).exists())
 
-    def test_completed_tracking_branch_delegates_but_pending_setup_fast_forwards(self):
+        self.env["BOOTSTRAP_UPDATE_STATUS"] = "0"
+        legacy.chmod(0o500)
+        code, output = self.run_bootstrap("--parent", parent)
+        self.assertEqual(0, code, output)
+        self.assertEqual(["0", "--deployment-root", str(parent)], self.update_receipt.read_text().splitlines())
+        self.assertFalse(legacy.exists())
+        migrated = parent / TEMPLATE
+        self.addCleanup(migrated.chmod, 0o700)
+        self.assertEqual(0, migrated.stat().st_mode & 0o200)
+        self.assertEqual(previous, self.git(migrated, "rev-parse", "HEAD"))
+
+    def test_completed_and_interrupted_setup_reuse_installed_sources(self):
         parent = self.area / "bound tracking branch"
         code, output = self.run_bootstrap("--parent", parent)
         self.assertEqual(0, code, output)
@@ -248,15 +261,14 @@ class BootstrapTest(unittest.TestCase):
         checkout = parent / TEMPLATE
         code, output = self.run_bootstrap("--parent", parent)
         self.assertEqual(0, code, output)
-        self.assertEqual(["0", "--deployment-root", str(parent)], self.update_receipt.read_text().splitlines())
+        self.assertFalse(self.update_receipt.exists())
         self.assertEqual("first\n", (checkout / "version").read_text())
 
-        self.update_receipt.unlink()
         (settings / "fresh-install-pending").write_text("pending\n")
         code, output = self.run_bootstrap("--parent", parent)
         self.assertEqual(0, code, output)
         self.assertFalse(self.update_receipt.exists())
-        self.assertEqual("second\n", (checkout / "version").read_text())
+        self.assertEqual("first\n", (checkout / "version").read_text())
 
     def test_fresh_bootstrap_leaves_the_previous_checkout_in_place(self):
         parent = self.area / "previous installation"
@@ -281,13 +293,11 @@ class BootstrapTest(unittest.TestCase):
 
     def test_bound_old_installation_does_not_mix_with_the_hidden_layout(self):
         parent = self.area / "bound old installation"
-        binding = parent / ".hermes-local" / "kanban-workflow" / "workspace-root"
-        binding.parent.mkdir(parents=True)
-        binding.write_text(f"{parent / 'existing source'}\n")
+        binding = self.bind_project(parent) / "workprompts-root"
         original = binding.read_bytes()
         code, output = self.run_bootstrap("--parent", parent)
         self.assertNotEqual(code, 0, output)
-        self.assertIn("An existing Hermes deployment is bound here", output)
+        self.assertIn("already bound to another workflow checkout", output)
         self.assertEqual(original, binding.read_bytes())
         self.assertFalse((parent / TEMPLATE).exists())
         self.assertFalse(self.receipt.exists())
@@ -304,7 +314,7 @@ class BootstrapTest(unittest.TestCase):
         self.assertTrue((previous / "keep").is_file())
         self.assertEqual(ORIGIN, self.git(parent / TEMPLATE, "config", "--local", "--get", "remote.origin.url"))
 
-    def test_refuses_local_commits_and_merge_over_ignored_files(self):
+    def test_reuses_committed_and_ignored_local_files(self):
         ahead = self.area / "ahead"
         code, output = self.run_bootstrap("--parent", ahead)
         self.assertEqual(code, 0, output)
@@ -312,8 +322,7 @@ class BootstrapTest(unittest.TestCase):
         self.git(ahead_checkout, "commit", "--allow-empty", "-m", "Local commit")
         revision = self.git(ahead_checkout, "rev-parse", "HEAD")
         code, output = self.run_bootstrap("--parent", ahead)
-        self.assertNotEqual(code, 0, output)
-        self.assertIn("local commits absent", output)
+        self.assertEqual(code, 0, output)
         self.assertEqual(self.git(ahead_checkout, "rev-parse", "HEAD"), revision)
 
         collision = self.area / "collision"
@@ -329,7 +338,7 @@ class BootstrapTest(unittest.TestCase):
         self.git(self.remote, "add", "-f", ".hermes-local/memory")
         self.commit("Accidentally track a previously ignored file")
         code, output = self.run_bootstrap("--parent", collision)
-        self.assertNotEqual(code, 0, output)
+        self.assertEqual(code, 0, output)
         self.assertEqual((state / "memory").read_bytes(), b"existing state")
 
     def test_existing_unrelated_path_and_failed_download_are_preserved(self):
@@ -345,11 +354,12 @@ class BootstrapTest(unittest.TestCase):
         code, output = self.run_bootstrap("--parent", missing, "--ref", "nonexistent")
         self.assertNotEqual(code, 0, output)
         self.assertFalse((missing / TEMPLATE).exists())
-        self.assertEqual(list(missing.iterdir()), [])
+        self.assertFalse(list(missing.glob(".hermes-template.*")))
 
     def test_explicit_workflow_repository_and_branch_are_forwarded(self):
         parent = self.area / "with governing project"
-        options = ["--workflow-repo", "org/prompts", "--workflow-branch", "release"]
+        options = ["--workflow-repo", "org/prompts", "--workflow-branch", "release",
+                   "--enable-field-service-upstream", "--enable-field-service-downstream"]
         code, output = self.run_bootstrap("--parent", parent, *options)
         self.assertEqual(code, 0, output)
         self.assertEqual([str(parent), str(parent), "1", *options], self.receipt.read_text().splitlines())

@@ -75,9 +75,9 @@ class InstallerWizardTest(unittest.TestCase):
         with patch.object(install, "check_prerequisites", return_value=env), \
                 patch.object(install, "initialize_workflow") as initialize, \
                 patch.object(install, "check_hermes_features", side_effect=check_features) as check, \
-                patch.object(install, "publish_workprompts", side_effect=RuntimeError("stop after feature checks")):
+                patch.object(install, "configure_workprompts", side_effect=RuntimeError("stop after feature checks")):
             with self.assertRaisesRegex(RuntimeError, "stop after feature checks"):
-                install.install(self.root, "init", True, workprompts=workflow, workflow_branch="main")
+                install.install(self.root, "init", True, workprompts=workflow)
         check.assert_called_once_with(env)
 
     def test_workspace_flags_are_rejected(self):
@@ -253,7 +253,7 @@ class InstallRootLauncherTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve() / "Install Root"
-        self.template = self.root / ".hermes-kanban-workflow"
+        self.template = self.root / ".hermes-local/kanban-workflow"
         self.workspace = self.root / "Project Workspace"
         self.home = self.root / deployment.HOME_NAME
         self.launcher = self.root / "env.sh"
@@ -268,8 +268,7 @@ class InstallRootLauncherTest(unittest.TestCase):
         template_update = self.template / "update.sh"
         template_update.write_text("#!/usr/bin/env bash\nprintf '%s\\n' 'template update' \"$@\"\n")
         template_update.chmod(0o755)
-        template_session = self.template / "workflow" / "session.sh"
-        template_session.parent.mkdir()
+        template_session = self.template / "session.sh"
         template_session.write_text("#!/usr/bin/env bash\nprintf '%s\\n' 'template session' \"$@\"\n")
         template_session.chmod(0o755)
         template_patch = patch.object(install, "TEMPLATE", self.template)
@@ -279,7 +278,7 @@ class InstallRootLauncherTest(unittest.TestCase):
     def test_launcher_dispatches_root_mode_and_is_idempotent(self):
         self.assertEqual(self.launcher, install.install_root_launcher(self.home))
         before = self.launcher.stat()
-        self.assertIn(b'"$root"/.hermes-kanban-workflow/env.sh', self.launcher.read_bytes())
+        self.assertIn(b'"$root"/.hermes-local/kanban-workflow/env.sh', self.launcher.read_bytes())
         self.assertEqual(b"", self.launcher.read_bytes().splitlines()[3])
         self.assertEqual(self.launcher, install.install_root_launcher(self.home))
         self.assertEqual(before.st_ino, self.launcher.stat().st_ino)
@@ -289,7 +288,7 @@ class InstallRootLauncherTest(unittest.TestCase):
     def test_update_launcher_dispatches_to_template_and_forwards_arguments(self):
         self.assertEqual(self.update_launcher, install.install_root_launcher(self.home, script="update.sh"))
         before = self.update_launcher.stat()
-        self.assertIn(b'"$root"/.hermes-kanban-workflow/update.sh', self.update_launcher.read_bytes())
+        self.assertIn(b'"$root"/.hermes-local/kanban-workflow/update.sh', self.update_launcher.read_bytes())
         self.assertEqual(b"", self.update_launcher.read_bytes().splitlines()[3])
         self.assertEqual(self.update_launcher, install.install_root_launcher(self.home, script="update.sh"))
         self.assertEqual(before.st_ino, self.update_launcher.stat().st_ino)
@@ -306,7 +305,7 @@ class InstallRootLauncherTest(unittest.TestCase):
                          install.install_root_launcher(self.home, script="session.sh"))
         contents = self.session_launcher.read_bytes()
         self.assertEqual(b"# Hermes Kanban session launcher.", contents.splitlines()[3])
-        self.assertIn(b'"$root"/.hermes-kanban-workflow/workflow/session.sh', contents)
+        self.assertIn(b'"$root"/.hermes-local/kanban-workflow/session.sh', contents)
         before = self.session_launcher.stat()
         self.assertEqual(self.session_launcher,
                          install.install_root_launcher(self.home, script="session.sh"))
@@ -342,9 +341,8 @@ class InstallRootLauncherTest(unittest.TestCase):
         self.assertEqual("local update command\n", self.update_launcher.read_text())
         self.assertEqual(self.launcher, install.install_root_launcher(self.home))
 
-    def test_launcher_dispatches_to_a_template_in_a_separate_directory(self):
+    def test_launcher_does_not_depend_on_the_source_checkout(self):
         external_template = self.root.parent / "Separate Template"
-        self.template.rename(external_template)
         with patch.object(install, "TEMPLATE", external_template):
             self.assertEqual(self.launcher, install.install_root_launcher(self.home))
         result = subprocess.run([str(self.launcher)], cwd=self.root, capture_output=True, text=True, check=True)
@@ -422,5 +420,5 @@ class ModelSettingsTest(unittest.TestCase):
             models, codex = install.model_settings(self.home, {}, True)
         prompt.assert_not_called()
         self.assertEqual("", output.getvalue())
-        self.assertEqual({name: distribution.model for name, distribution in install.PROFILE_DISTRIBUTIONS.items()}, models)
+        self.assertEqual({name: distribution.model for name, distribution in install.profile_distributions(self.home).items()}, models)
         self.assertEqual("gpt-6.2-sol", codex)

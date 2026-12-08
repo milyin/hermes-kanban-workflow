@@ -14,9 +14,9 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
+from deployment import environment
 import install
 import kanban
-from deployment import environment
 from runtime_packages import PROJECT_FILES, WORKFLOW_FILES, distribution_yaml
 
 
@@ -114,12 +114,10 @@ class InstallRefreshTest(unittest.TestCase):
                     patch.object(kanban.os, "umask"):
                 self.assertEqual(0, kanban.main())
 
-        env = {**environment(workspace), "HERMES_TEMPLATE_UPDATE_COMMIT": "a" * 40}
         preflight = Mock()
         with ExitStack() as context:
-            context.enter_context(patch.object(install, "check_prerequisites", return_value=env))
+            context.enter_context(patch.dict("os.environ", {"HERMES_TEMPLATE_UPDATE_COMMIT": "a" * 40}))
             context.enter_context(patch.dict(sys.modules, {"template_update": SimpleNamespace(verify_runtime_capture=preflight)}))
-            context.enter_context(patch.object(install, "check_hermes_features"))
             context.enter_context(patch.object(install, "configure_workprompts"))
             context.enter_context(patch.object(install, "prepare_board", return_value="example"))
             context.enter_context(patch.object(install, "ensure_default_jobs"))

@@ -9,13 +9,23 @@ import stat
 import tempfile
 import unicodedata
 
+from field_service_settings import PROFILE, directions
+
 
 WORKFLOW_FILES = (
     "codex_runner.py", "codex_session.py", "repository.py", "kanban.py", "github_app.py", "roles.py", "role_evidence.py",
     "publication.py", "references.py", "components.py", "worker_sandbox.py", "worker_github.py", "evidence_only.py",
     "board_settings.py",
 )
-PROJECT_FILES = ("deployment.py", "profile_names.py", "project.py", "project_policy.py", "workprompts.py")
+PROJECT_FILES = (
+    "deployment.py", "field_service.py", "field_service_settings.py", "hermes_dashboard.py", "profile_names.py",
+    "project.py", "project_branches.py", "project_policy.py", "runtime_packages.py", "runtime_sources.py",
+    "template_guard.py", "template_update.py", "workprompts.py",
+)
+LAUNCHER_FILES = {name: name for name in ("env.sh", ".hermes-env.sh", "update.sh", "quota.sh")}
+LAUNCHER_FILES.update({name: f"workflow/{name}" for name in ("session.sh", "create-issue-task.sh")})
+PREVIOUSLY_UNPACKAGED = {*LAUNCHER_FILES, "hermes_dashboard.py", "runtime_packages.py", "runtime_sources.py",
+                         "template_guard.py", "template_update.py"}
 RETIRED_BUILTINS = {"wiki_reports.py": "workflow/wiki_reports.py"}
 
 
@@ -32,10 +42,20 @@ PROFILE_DISTRIBUTIONS = {
     "coordinator": ProfileDistribution("Coordinates the existing project backlog and releases.", "gpt-6.2-sol"),
     "architect": ProfileDistribution("Sets technical direction and reports to the operator.", "gpt-6.2-sol"),
 }
+FIELD_SERVICE_DISTRIBUTION = ProfileDistribution("Maintains the installed Hermes Kanban workflow.", "gpt-6.2-sol")
+
+
+def profile_distributions(home):
+    enabled = directions(home)
+    if any(enabled.values()):
+        return {**PROFILE_DISTRIBUTIONS, PROFILE: FIELD_SERVICE_DISTRIBUTION}
+    return PROFILE_DISTRIBUTIONS
+
+
 CODE_ROOT = Path("kanban-workflow/code")
 OWNERSHIP_FILE = Path("kanban-workflow/runtime-packages.json")
 BUILTINS = {**{name: f"workflow/{name}" for name in WORKFLOW_FILES},
-            **{name: f"scripts/{name}" for name in PROJECT_FILES}, **RETIRED_BUILTINS}
+            **{name: f"scripts/{name}" for name in PROJECT_FILES}, **LAUNCHER_FILES, **RETIRED_BUILTINS}
 SKILL_ROOTS = {role: Path(f"profiles/{role}/skills/hermes-kanban-{role}") for role in PROFILE_DISTRIBUTIONS}
 RETIRED_SKILLS = {"architect", "coordinator", "developer"}
 
@@ -131,7 +151,8 @@ def read_ownership(home):
 
 
 def distribution_yaml(profile):
-    return (f"name: {profile}\nversion: 1.0.0\ndescription: {PROFILE_DISTRIBUTIONS[profile].description}\n"
+    distribution = FIELD_SERVICE_DISTRIBUTION if profile == PROFILE else PROFILE_DISTRIBUTIONS[profile]
+    return (f"name: {profile}\nversion: 1.0.0\ndescription: {distribution.description}\n"
             "distribution_owned:\n  - SOUL.md\n")
 
 

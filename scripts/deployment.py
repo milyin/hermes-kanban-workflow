@@ -28,6 +28,17 @@ def deployment_home(root):
     return home
 
 
+def source_checkout(home):
+    return home / "kanban-workflow" / "source"
+
+
+def installation_root(template):
+    if (template.name == "source" and template.parent.name == "kanban-workflow"
+            and template.parent.parent.name == HOME_NAME):
+        return template.parents[2]
+    return template.parent
+
+
 def environment(root, *, home=None):
     home = deployment_home(root) if home is None else Path(home)
     env = os.environ.copy()

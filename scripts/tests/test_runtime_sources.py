@@ -93,6 +93,16 @@ class RuntimeSourcesTest(unittest.TestCase):
             write(self.home, name, "host state")
         self.assertEqual(self.baseline, self.capture())
 
+    def test_newly_managed_launchers_do_not_require_previous_runtime_copies(self):
+        self.commit_baseline({"env.sh": "operator shell\n", "scripts/hermes_dashboard.py": "dashboard\n"})
+        files = self.managed_layout()
+        self.assertEqual(self.baseline, self.capture())
+
+        files[(CODE_ROOT / "env.sh").as_posix()] = "env.sh"
+        save_state(self.home, files, ())
+        with self.assertRaisesRegex(ValueError, "env.sh is missing"):
+            self.capture()
+
     def test_retired_builtin_captures_local_edits_and_allows_refresh_retry(self):
         name, source = next(iter(RETIRED_BUILTINS.items()))
         self.commit_baseline({source: "old module\n"})
