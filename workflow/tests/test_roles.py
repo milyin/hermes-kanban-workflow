@@ -416,6 +416,8 @@ class RolesTest(unittest.TestCase):
 
         def api(endpoint, token, payload=None, *, method=None):
             nonlocal remote_base
+            if endpoint.endswith("/git/ref/heads/develop"):
+                return {"ref": "refs/heads/develop", "object": {"type": "commit", "sha": HEAD}}
             if "/compare/" in endpoint:
                 return {"status": comparison}
             if method == "PATCH":
@@ -429,9 +431,8 @@ class RolesTest(unittest.TestCase):
 
         app = SimpleNamespace(load_config=lambda: {"slug": "example-app"},
                               installation_token=lambda *a, **k: "test", api=api)
-        publisher = SimpleNamespace(branch_sha=lambda *a: HEAD)
         args = roles.parser().parse_args(["retarget", "t_a", URL])
-        with patch.dict(sys.modules, {"github_app": app, "publication": publisher}), \
+        with patch.dict(sys.modules, {"github_app": app}), \
                 patch("kanban.verified_stack_base", return_value={**parent, "merge_sha": OLD_HEAD}), \
                 patch.object(roles, "policy", return_value=MANIFEST), \
                 patch.object(roles, "show", return_value=card), \

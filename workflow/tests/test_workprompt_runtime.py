@@ -25,25 +25,6 @@ import workprompts
 
 @unittest.skipUnless(os.environ.get("TEST_HERMES_PROJECT_CLI") == "1", "requires native Hermes")
 class KanbanConflictReopenTest(unittest.TestCase):
-    def test_repaired_publication_reaches_native_review_from_triage(self):
-        from hermes_cli import kanban_db as board, kanban_db_connect
-
-        with tempfile.TemporaryDirectory() as area, patch.dict(os.environ, {"HERMES_HOME": area}):
-            path = Path(area) / "kanban.db"
-            with kanban_db_connect.connect_closing(db_path=path) as connection:
-                card = board.create_task(connection, title="Published draft", assignee="build-local")
-                run = board.claim_task(connection, card).current_run_id
-                self.assertTrue(board.block_task(connection, card, kind="capability", expected_run_id=run))
-                connection.execute("UPDATE tasks SET status = 'triage' WHERE id = ?", (card,))
-                pull = {"pr_url": "https://github.com/example/project/pull/42", "head_sha": "a" * 40}
-                verification = {"card": card, "run_id": run, "database": str(path), "summary": "Repaired receipts",
-                                "profile": "build-local", "reviewer": "review-local",
-                                "metadata": {"publication_repair_run": run, "pull_requests": [pull]}}
-                self.assertEqual("review", role_plugin.review_repaired_publication(verification)["status"])
-                task = board.get_task(connection, card)
-                self.assertEqual(("review", "review-local"), (task.status, task.assignee))
-                self.assertEqual("review_requested", board.latest_run(connection, card).outcome)
-
     def test_evidence_dispatch_cli_uses_the_deployment_home(self):
         with tempfile.TemporaryDirectory() as area:
             env = {**os.environ, "HERMES_HOME": area, "HERMES_KANBAN_HOME": area,
@@ -215,6 +196,15 @@ class WorkpromptRuntimeTest(unittest.TestCase):
             run.return_value.stdout = '{"references_writeback":{"status":"verified"}}'
             self.assertIsNone(before_review(tool_name="kanban_request_review", args={}))
             self.assertEqual(["references", "t_a", "2", "--board", "default"], run.call_args.args[0][-5:])
+            run.reset_mock()
+            kanban.save(result_path, {"status": "ready", "references_writeback": {
+                "status": "failed", "reason": "Card moved",
+            }})
+            self.assertIn("Card moved", before_review(tool_name="kanban_request_review", args={})["message"])
+            kanban.save(result_path, {"status": "blocked", "reason": "git push: permission denied"})
+            self.assertEqual({"action": "block", "message": "git push: permission denied"},
+                             before_review(tool_name="kanban_request_review", args={}))
+            run.assert_not_called()
 
     def test_evidence_handoff_requires_pinned_receipts_and_no_publication_metadata(self):
         before_review = self.plugin("developer").hooks["pre_tool_call"]

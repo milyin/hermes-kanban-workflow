@@ -4,6 +4,8 @@ Move existing cards forward. When a card stalls or changes lanes, read the lates
 
 Try the smallest safe fix and retry the step it addresses. Escalate when the owning profile needs operator input or authority to proceed. State the specific action and verify that the card shows `NEEDS YOU:`. Clear the marker when the operator action is resolved.
 
+For a failed push or draft update, use the card’s exact error to fix the cause or escalate it. Return publishing to the Developer so Codex can finish from its checkout.
+
 Check the default profile’s `kanban.dispatch_in_gateway` setting. If enabled, leave eligible cards to the gateway. Otherwise use `roles.py dispatch` with the configured worker limit.
 
 Return a stacked draft blocked after interim review to its recorded implementer once its predecessor PR has merged, so the draft can be retargeted.

@@ -21,7 +21,6 @@ import kanban
 import repository
 import roles
 import workprompts
-from test_publication import DraftRemote
 
 
 CARD = "t_a123"
@@ -165,7 +164,7 @@ class ProjectHandoffTest(unittest.TestCase):
 
     def run_candidate(self, *, write_names=("client", "server"), pins=(), dirty_pin=False,
                       overrides=None, merge_final=False, merge_current_base=False, reported_urls=None,
-                      merged_components=(), publish=False, legacy=False, excerpt="Exercise every component",
+                      merged_components=(), publish=True, failure=None, excerpt="Exercise every component",
                       terminal=False, resume_error=None, reuse_plan=False):
         previous = kanban.saved_thread(self.directory)
         if reuse_plan:
@@ -206,13 +205,15 @@ class ProjectHandoffTest(unittest.TestCase):
                 (self.workspace / "repos" / pins[0] / "changed").touch()
             (self.workspace / "tests.log").write_text("test evidence")
             urls = dict(reported_urls or {})
-            if publish:
+            if publish and not failure:
                 for name in write_names:
+                    if name in merged_components:
+                        continue
                     checkout = self.workspace / "repos" / name
                     head = self.git(checkout, "rev-parse", "HEAD")
                     urls[name] = self.codex_publish(checkout, f"example/{name}", head)
             client.messages["turn"] = json.dumps(dict(
-                status="ready", summary="Changes ready", verification="Tests run",
+                status="blocked" if failure else "ready", summary=failure or "Changes ready", verification="Tests run",
                 pr_url=None, verification_checkout=None, artifacts=["tests.log"],
                 pull_requests=[dict(component=f"example/{name}", pr_url=urls.get(name), verification_checkout=None)
                                for name in write_names],
@@ -245,21 +246,21 @@ class ProjectHandoffTest(unittest.TestCase):
                 client.open_thread.assert_called_once()
                 client.resume_thread.assert_not_called()
         self.last_instruction = client.start_turn.call_args.args[2] if client.start_turn.called else None
-        if legacy:
-            self.assertEqual("blocked", result["status"])
-            self.assertRegex(result["reason"], "No unique open PR found|different base or head branch")
-            result.update(status="awaiting_publication", summary="Saved candidate", verification="Tests run")
-            result.pop("reason")
-            kanban.save(self.run_dir / "result.json", result)
         return result
 
-    def publish(self, candidate, name, number, *, base="main"):
-        repo = f"example/{name}"
-        entry = next(item for item in candidate["metadata"]["components"] if item["target"] == repo)
-        self.published[repo] = dict(url=f"https://github.com/{repo}/pull/{number}", state="OPEN",
-                                    headRefName=f"kanban/{CARD}", baseRefName=base, isDraft=True,
-                                    headRefOid=entry["head_sha"], headRepository={"nameWithOwner": repo},
+    def codex_publish(self, checkout, repo, head):
+        name = repo.split("/")[1]
+        work = kanban.load(self.directory / "work.json")
+        component = next(item for item in work["components"] if item["target"] == repo)
+        branch = component["push_branch"]
+        self.git(self.remotes[name], "fetch", str(checkout), f"{head}:refs/heads/{branch}")
+        number = {"client": 11, "server": 12}[name]
+        previous = self.published.get(repo, {})
+        url = previous.get("url", f"https://github.com/{repo}/pull/{number}")
+        self.published[repo] = dict(url=url, state="OPEN", headRefName=branch, baseRefName=component["base_branch"],
+                                    isDraft=True, headRefOid=head, headRepository={"nameWithOwner": repo},
                                     mergeable="MERGEABLE", statusCheckRollup=[])
+        return url
 
     def stack(self, repository="client", *, linked=True):
         remote = self.remotes[repository]
@@ -292,16 +293,14 @@ class ProjectHandoffTest(unittest.TestCase):
             db.execute("UPDATE task_runs SET status = 'blocked' WHERE task_id = ?", (CARD,))
             db.execute("INSERT INTO task_runs VALUES (?, ?, 'running', 'developer')", (int(self.run_id), CARD))
 
-    def run_stack(self, *, legacy=False):
+    def run_stack(self):
         return self.run_candidate(write_names=("client",), pins=(),
-                                  overrides={"client": {"stack_parent": PARENT}}, legacy=legacy)
+                                  overrides={"client": {"stack_parent": PARENT}})
 
     def retargeted_intake(self, *, valid_merge):
         predecessor = self.stack()
-        candidate = self.run_stack(legacy=True)
-        self.assertEqual(candidate["status"], "awaiting_publication")
-        self.publish(candidate, "client", 11, base=f"kanban/{PARENT}")
-        self.assertEqual(self.invoke("handoff")[1]["status"], "ready")
+        candidate = self.run_stack()
+        self.assertEqual(candidate["status"], "ready")
         remote = self.remotes["client"]
         self.git(remote, "switch", "-c", "release")
         self.git(remote, "merge", "--no-ff", f"kanban/{PARENT}", "-m", "Merged predecessor")
@@ -315,37 +314,45 @@ class ProjectHandoffTest(unittest.TestCase):
         self.next_run()
         return candidate, checkout, {"client": {"pr": published["url"], "branch": None}}
 
-    def test_multiple_candidates_publish_independently_and_all_links_are_written_once(self):
-        candidate = self.run_candidate(legacy=True)
-        self.assertEqual(candidate["status"], "awaiting_publication")
-        self.assertEqual(candidate["metadata"]["title"], "Two component changes")
-        by_name = {item["name"]: item for item in candidate["metadata"]["components"]}
+    def test_codex_publishes_all_components_and_records_verified_links_once(self):
+        ready = self.run_candidate()
+        self.assertEqual(ready["status"], "ready")
+        self.assertEqual(ready["metadata"]["title"], "Two component changes")
+        by_name = {item["name"]: item for item in ready["metadata"]["components"]}
         self.assertEqual(by_name["example/client"]["base_sha"], self.revisions["client"])
         self.assertNotEqual(by_name["example/client"]["base_sha"], self.revisions["upstream"])
         self.assertEqual({"example/client", "example/server"}, set(by_name))
         self.assertFalse((self.workspace / "repos/shared").exists())
-        self.assertEqual(candidate["artifacts"], [str(self.workspace / "tests.log")])
-        self.assertNotIn("References", self.card()["body"])
-        self.publish(candidate, "client", 11)
-        _, incomplete = self.invoke("handoff")
-        self.assertEqual(incomplete["status"], "awaiting_publication")
-        self.assertIn("example/server", incomplete["publication_problem"])
-        self.assertNotIn("References", self.card()["body"])
-        self.publish(candidate, "server", 12)
-        _, ready = self.invoke("handoff")
-        self.assertEqual(ready["status"], "ready")
+        self.assertEqual(ready["artifacts"], [str(self.workspace / "tests.log")])
         self.assertEqual(ready["references_writeback"]["status"], "verified")
         self.assertEqual(len(ready["metadata"]["pull_requests"]), 2)
         self.assertNotIn("pr_url", ready["metadata"])
-        self.assertEqual(ready["artifacts"], candidate["artifacts"])
         body = self.card()["body"]
         self.assertIn("<https://github.com/example/client/pull/11>", body)
         self.assertIn("<https://github.com/example/server/pull/12>", body)
-        _, retried = self.invoke("handoff")
-        self.assertEqual(retried, ready)
+        _, linked = self.invoke("references")
+        self.assertEqual(ready, linked)
         self.assertEqual(self.card()["body"], body)
         _, inspected = self.invoke("inspect", with_run=False)
         self.assertEqual(inspected["pull_requests"], ready["metadata"]["pull_requests"])
+
+    def test_missing_pr_url_blocks_review_even_when_a_draft_exists(self):
+        first = self.run_candidate(write_names=("client",))
+        self.assertEqual("ready", first["status"])
+        self.next_run()
+        result = self.run_candidate(write_names=("client",), publish=False)
+        self.assertEqual("blocked", result["status"])
+        self.assertIn("did not report a published PR URL for example/client", result["reason"])
+        self.assertNotIn("references_writeback", result)
+
+    def test_git_push_failure_is_reported_without_host_publication(self):
+        failure = "git push origin HEAD: remote rejected the push"
+        with patch.object(github_app, "api") as host_api:
+            result = self.run_candidate(write_names=("client",), failure=failure)
+        self.assertEqual(("blocked", failure), (result["status"], result["reason"]))
+        self.assertEqual({}, self.published)
+        self.assertNotIn("references_writeback", result)
+        host_api.assert_not_called()
 
     def test_reported_links_publish_without_a_prepared_component_plan(self):
         task_file = self.run_dir / "task.md"
@@ -416,69 +423,23 @@ class ProjectHandoffTest(unittest.TestCase):
             with self.assertRaisesRegex(kanban.WorkflowError, "does not include the verified predecessor"):
                 kanban.reported_pr_links(args, work, [url])
 
-    def test_single_candidate_in_an_unrelated_workspace_keeps_legacy_metadata(self):
-        candidate = self.run_candidate(write_names=("client",), pins=(), legacy=True)
-        self.assertEqual(candidate["status"], "awaiting_publication")
-        self.publish(candidate, "client", 11)
-        _, ready = self.invoke("handoff")
+    def test_single_published_component_keeps_pr_and_checkout_metadata(self):
+        ready = self.run_candidate(write_names=("client",))
         self.assertEqual(ready["status"], "ready")
         self.assertEqual(ready["metadata"]["pr_url"], "https://github.com/example/client/pull/11")
         self.assertEqual(ready["metadata"]["verification_checkout"], str(self.workspace / "repos/client"))
 
-    def test_candidate_accepts_only_the_authoritative_saved_pr(self):
-        self.run_candidate(write_names=("client",), pins=())
-        work = kanban.load(self.directory / "work.json")
-        (component,) = work["components"]
-        draft = "https://github.com/example/client/pull/7"
-        older = "https://github.com/example/client/pull/8"
-        unrelated = "https://github.com/example/other/pull/7"
-        for description, initial, verified, reported, allowed in [
-            ("first publication", None, None, None, True),
-            ("invented PR", None, None, draft, False),
-            ("empty PR string", None, None, "", False),
-            ("rework with verified draft", None, draft, draft, True),
-            ("rework with null", None, draft, None, True),
-            ("unrelated PR", None, draft, unrelated, False),
-            ("superseded intake PR", older, draft, older, False),
-            ("adopted existing PR", draft, None, draft, True),
-        ]:
-            with self.subTest(description=description):
-                saved = {**work, "components": [{**component, "initial_pr": initial, "verified_pr": verified}]}
-                declaration = {"example/client": {"pr_url": reported, "verification_checkout": None}}
-                if allowed:
-                    (evidence,) = kanban.check_components(saved, declaration)
-                    self.assertEqual(verified or initial, evidence["pr_url"])
-                    self.assertNotIn("published_head_sha", evidence)
-                else:
-                    with self.assertRaisesRegex(kanban.WorkflowError, "unexpected PR"):
-                        kanban.check_components(saved, declaration)
+    def test_component_requires_the_saved_pr_url_on_rework(self):
+        ready = self.run_candidate(write_names=("client",))
+        self.assertEqual(ready["status"], "ready")
+        self.next_run()
+        result = self.run_candidate(write_names=("client",), publish=False,
+                                    reported_urls={"client": "https://github.com/example/client/pull/8"})
+        self.assertEqual("blocked", result["status"])
+        self.assertIn("different PR from its saved draft", result["reason"])
 
     def test_codex_creates_and_updates_the_same_draft_during_its_run(self):
-        remote = DraftRemote(self.revisions["client"], "example/client", branch=f"kanban/{CARD}")
-
-        def github_request(path, token, body=None, *, method=None):
-            value = remote.request(path, token, body, method=method)
-            if remote.pr:
-                self.published["example/client"] = dict(
-                    url=remote.pr["html_url"], state="OPEN", headRefName=remote.branch, baseRefName="main",
-                    isDraft=True, headRefOid=remote.head, headRepository={"nameWithOwner": "example/client"},
-                    mergeable="MERGEABLE", statusCheckRollup=[],
-                )
-            return value
-
-        def codex_publish(checkout, repo, head):
-            remote.push(checkout, repo, head, remote.branch, "fixture")
-            if not remote.pr:
-                github_request(f"/repos/{repo}/pulls", "fixture", {"body": "Codex description", "draft": True})
-            else:
-                github_request(f"/repos/{repo}/pulls/7", "fixture")
-            return remote.pr["html_url"]
-
-        self.codex_publish = codex_publish
-        with patch.object(github_app, "load_config", return_value={"slug": "example-app"}), \
-                patch.object(github_app, "installation_token", return_value="token"), \
-                patch.object(github_app, "api", side_effect=github_request), \
-                patch.object(github_app, "push_candidate") as host_push:
+        with patch.object(github_app, "api") as host_api:
             first = self.run_candidate(write_names=("client",), pins=(), publish=True, terminal=True)
             self.assertEqual("ready", first["status"])
             self.assertEqual("pending", first["references_writeback"]["status"])
@@ -490,8 +451,6 @@ class ProjectHandoffTest(unittest.TestCase):
                 code, linked = self.invoke("references")
             self.assertEqual((0, "verified"), (code, linked["references_writeback"]["status"]))
             self.assertIn(initial["pr_url"], self.card()["body"])
-            self.assertIn("Codex description", remote.pr["body"])
-            self.assertIn("Tests run", remote.pr["body"])
             saved = kanban.load(self.directory / "work.json")
             self.assertIsNone(saved["components"][0]["initial_pr"])
             first_intake = self.run_dir / "intake.json"
@@ -529,31 +488,7 @@ class ProjectHandoffTest(unittest.TestCase):
                 _, linked = self.invoke("references")
             self.assertEqual("verified", linked["references_writeback"]["status"])
 
-            self.next_run()
-            remote.ignore_evidence_update = True
-            failed = self.run_candidate(write_names=("client",), pins=(), publish=True, terminal=True)
-            self.assertEqual("blocked", failed["status"])
-            self.assertIn("did not confirm the requested test evidence", failed["reason"])
-            scope = {"task": {**self.card(), "status": "triage", "current_run_id": None}, "runs": [
-                {"id": int(self.run_id), "profile": "developer", "outcome": "blocked", "ended_at": 1},
-            ]}
-            args = roles.parser().parse_args(["--role", "coordinator", "repair-publication", CARD, self.run_id])
-            remote.ignore_evidence_update = False
-            with patch.object(roles, "policy", return_value=self.manifest), patch.object(roles, "show", return_value=scope), \
-                    patch.object(roles, "preserve_artifacts", return_value=[]) as preserve:
-                repaired = roles.perform(args)
-            self.assertEqual([str(self.workspace / "tests.log")], preserve.call_args.args[4])
-            self.assertEqual("repair_review_pending", repaired["status"])
-            self.assertEqual(remote.head, repaired["metadata"]["pull_requests"][0]["head_sha"])
-            self.assertEqual(initial["pr_url"], repaired["metadata"]["pull_requests"][0]["pr_url"])
-            self.assertEqual("ready", kanban.load(self.run_dir / "result.json")["status"])
-
-        host_push.assert_not_called()
-        self.assertEqual(["push", "draft", "evidence", "push", "evidence", "push", "evidence", "push", "evidence", "evidence"],
-                         [action for action, _ in remote.writes])
-        self.assertEqual(("push", initial["head_sha"]), remote.writes[0])
-        self.assertEqual(("push", updated["head_sha"]), remote.writes[3])
-        self.assertEqual(("push", published["head_sha"]), remote.writes[5])
+        host_api.assert_not_called()
         self.assertEqual("running", self.card()["status"])
 
     def test_coordinator_recovers_an_unreadable_session_without_a_publication_requirement(self):
@@ -658,17 +593,15 @@ class ProjectHandoffTest(unittest.TestCase):
         self.assertIn("no longer matches", self.invoke("inspect", with_run=False)[1]["pr_problem"])
 
     def test_merge_conflict_rework_restores_cleaned_checkout_and_fetches_current_base(self):
-        first = self.run_candidate(pins=(), legacy=True)
-        self.publish(first, "client", 7)
-        self.publish(first, "server", 8)
-        self.assertEqual("ready", self.invoke("handoff")[1]["status"])
+        first = self.run_candidate(pins=())
+        self.assertEqual("ready", first["status"])
         checkout = self.workspace / "repos/client"
         merged_checkout = self.workspace / "repos/server"
         remote = self.remotes["client"]
         self.git(remote, "fetch", str(checkout), f"HEAD:refs/heads/kanban/{CARD}")
         old_head = self.git(checkout, "rev-parse", "HEAD")
         merged_head = self.git(merged_checkout, "rev-parse", "HEAD")
-        self.git(self.remotes["server"], "fetch", str(merged_checkout), "HEAD:refs/pull/8/head")
+        self.git(self.remotes["server"], "fetch", str(merged_checkout), "HEAD:refs/pull/12/head")
         self.published["example/server"]["state"] = "MERGED"
         self.git(remote, "commit", "--allow-empty", "-m", "Advance the target base")
         base = self.git(remote, "rev-parse", "HEAD")
@@ -678,12 +611,10 @@ class ProjectHandoffTest(unittest.TestCase):
 
         updated = self.run_candidate(pins=(), merge_current_base=True, merged_components=("server",))
 
-        self.assertEqual("blocked", updated["status"])
-        self.assertIn("Published PR head", updated["reason"])
+        self.assertEqual("ready", updated["status"])
         candidate, merged = updated["metadata"]["components"]
         self.assertEqual(base, candidate["base_sha"])
         self.assertEqual(self.published["example/client"]["url"], candidate["pr_url"])
-        self.assertEqual(old_head, kanban.load(self.directory / "work.json")["components"][0]["verified_head_sha"])
         self.assertEqual(old_head, self.git(checkout, "merge-base", "HEAD", old_head))
         self.assertTrue(merged["already_merged"])
         self.assertEqual(merged_head, merged["head_sha"])
@@ -723,17 +654,15 @@ class ProjectHandoffTest(unittest.TestCase):
 
     def test_stack_uses_same_repo_exact_direct_parent_approval(self):
         predecessor = self.stack()
-        result = self.run_stack(legacy=True)
-        self.assertEqual(result["status"], "awaiting_publication")
+        result = self.run_stack()
+        self.assertEqual(result["status"], "ready")
         component = result["metadata"]["components"][0]
         self.assertEqual(component["base_sha"], predecessor["headRefOid"])
         self.assertEqual(component["stack_parent"], PARENT)
         self.assertEqual(component["stack_base"]["head_sha"], predecessor["headRefOid"])
-        self.publish(result, "client", 11, base=f"kanban/{PARENT}")
         predecessor["headRefOid"] = "d" * 40
-        handoff = self.invoke("handoff")[1]
-        self.assertEqual(handoff["status"], "awaiting_publication")
-        self.assertIn("approved head", handoff["publication_problem"])
+        inspected = self.invoke("inspect", with_run=False)[1]
+        self.assertIn("approved head", inspected["pr_problem"])
 
     def test_stack_refuses_a_non_parent(self):
         self.stack(linked=False)
@@ -758,18 +687,16 @@ class ProjectHandoffTest(unittest.TestCase):
         first, checkout, overrides = self.retargeted_intake(valid_merge=True)
         self.published["example/client"]["baseRefName"] = f"kanban/{PARENT}"
         original_thread = kanban.load(self.directory / "thread.json")
-        retargeted = self.run_candidate(write_names=("client",), pins=(), overrides=overrides, merge_final=True, legacy=True)
-        self.assertEqual(retargeted["status"], "awaiting_publication")
+        retargeted = self.run_candidate(write_names=("client",), pins=(), overrides=overrides, merge_final=True)
+        self.assertEqual(retargeted["status"], "ready")
         evidence = retargeted["metadata"]["components"][0]
         self.assertEqual(evidence["checkout"], str(checkout))
         self.assertTrue(evidence["stack_retargeted"])
         self.assertEqual(evidence["base_branch"], "release")
-        self.assertEqual(f"kanban/{PARENT}", self.published["example/client"]["baseRefName"])
+        self.assertEqual("release", self.published["example/client"]["baseRefName"])
         self.assertEqual(evidence["base_sha"], self.git(self.remotes["client"], "rev-parse", "release"))
         self.assertNotEqual(evidence["head_sha"], first["metadata"]["components"][0]["head_sha"])
         self.assertEqual(original_thread["thread_id"], kanban.load(self.directory / "thread.json")["thread_id"])
-        self.publish(retargeted, "client", 11, base="release")
-        self.assertEqual(self.invoke("handoff")[1]["status"], "ready")
 
     def test_retarget_rejects_a_merged_predecessor_absent_from_final(self):
         first, checkout, overrides = self.retargeted_intake(valid_merge=False)

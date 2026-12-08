@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Authenticate the workflow as a GitHub App and publish verified Git candidates."""
+"""Authenticate the workflow as a GitHub App."""
 # Copyright (c) 2026
 
 import base64
@@ -11,15 +11,12 @@ from pathlib import Path
 import re
 import stat
 import subprocess
-import tempfile
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+")
-COMMIT = re.compile(r"[0-9a-f]{40}")
-TASK_BRANCH = re.compile(r"kanban/t_[0-9a-f]+")
 APP_SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
 APP_ID = re.compile(r"[1-9][0-9]*|Iv[0-9A-Za-z.]+")
 PROJECT_KEY = Path("kanban-workflow/credentials/github-app.pem")
@@ -293,7 +290,11 @@ def run(args, *, env, capture=False, cwd=None):
     except (OSError, subprocess.SubprocessError):
         raise ValueError(f"Could not run the GitHub App {args[0]} command") from None
     if result.returncode:
-        raise ValueError(f"GitHub App {args[0]} command failed (status {result.returncode})")
+        diagnostic = (result.stderr or result.stdout).strip()
+        if token := env.get("GH_TOKEN"):
+            diagnostic = diagnostic.replace(token, "[redacted]")
+        detail = f"\n{diagnostic[-1600:]}" if diagnostic else ""
+        raise ValueError(f"GitHub App {args[0]} command failed (status {result.returncode}){detail}")
     return result.stdout.strip() if capture else None
 
 
@@ -335,29 +336,3 @@ def host_git_status(checkout):
         if host_git_status(submodule):
             changes.append(f" M {relative}")
     return changes
-
-
-def push_candidate(checkout, repository, sha, branch, token):
-    host_only()
-    if not valid_repo(repository) or not COMMIT.fullmatch(sha) or not TASK_BRANCH.fullmatch(branch):
-        raise ValueError("GitHub App push requires a repository, a full commit SHA and its Kanban task branch")
-    checkout = Path(checkout)
-    env = git_env()
-    # Read objects from the candidate while keeping its Git configuration, hooks and
-    # network settings out of the credential-bearing process.
-    common = Path(run(
-        ["git", "-C", str(checkout), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        env=env, capture=True,
-    ))
-    objects = common / "objects"
-    if not objects.is_dir() or os.pathsep in str(objects):
-        raise ValueError("The Git candidate object store is unavailable")
-    url = f"https://github.com/{repository}.git"
-    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-    with tempfile.TemporaryDirectory(prefix="hermes-push-") as bare:
-        run(["git", "init", "--bare", "--template=", bare], env=env)
-        run(["git", "-C", bare, "-c", "credential.helper=", "-c", "http.followRedirects=false",
-             "--config-env=http.extraHeader=HERMES_APP_GIT_HEADER", "push", "--no-verify", "--",
-             url, f"{sha}:refs/heads/{branch}"],
-            env={**env, "GIT_ALLOW_PROTOCOL": "https", "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(objects),
-                 "HERMES_APP_GIT_HEADER": f"Authorization: Basic {basic}"})

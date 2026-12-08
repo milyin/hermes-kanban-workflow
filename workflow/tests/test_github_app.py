@@ -228,22 +228,8 @@ class GitHubAppTest(unittest.TestCase):
             self.assertEqual("sample", github_app.run(["git"], env={}, capture=True))
             self.assertIsNone(github_app.run(["git"], env={}))
 
-    def test_push_is_exact_nonforced_and_isolated_from_candidate_config(self):
-        candidate = "a" * 40
-        with tempfile.TemporaryDirectory() as temp:
-            checkout = Path(temp)
-            common = checkout / ".git"
-            (common / "objects").mkdir(parents=True)
-            with patch.dict(os.environ, {"GIT_TRACE_CURL": "1", "GIT_CONFIG_COUNT": "2",
-                                         "HTTPS_PROXY": "http://proxy.test", "GH_TOKEN": "personal"}), \
-                    patch.object(github_app, "run", side_effect=[str(common), "", ""]) as run:
-                github_app.push_candidate(checkout, REPO, candidate, "kanban/t_a", "app-token")
-            args = run.call_args.args[0]
-            env = run.call_args.kwargs["env"]
-            self.assertEqual(["--", f"https://github.com/{REPO}.git", f"{candidate}:refs/heads/kanban/t_a"], args[-3:])
-            self.assertTrue(all("force" not in arg and "app-token" not in arg for arg in args))
-            self.assertNotEqual(str(checkout), args[2])
-            self.assertEqual(str(common / "objects"), env["GIT_ALTERNATE_OBJECT_DIRECTORIES"])
-            self.assertTrue(env["HERMES_APP_GIT_HEADER"].startswith("Authorization: Basic "))
-            for key in ("GIT_TRACE_CURL", "GIT_CONFIG_COUNT", "HTTPS_PROXY", "GH_TOKEN"):
-                self.assertNotIn(key, env)
+    def test_run_preserves_the_failure_diagnostic_and_redacts_the_token(self):
+        result = subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="Merge blocked by required checks (app-token)")
+        with patch.object(github_app.subprocess, "run", return_value=result):
+            with self.assertRaisesRegex(ValueError, r"Merge blocked by required checks \(\[redacted\]\)"):
+                github_app.run(["gh"], env={"GH_TOKEN": "app-token"})

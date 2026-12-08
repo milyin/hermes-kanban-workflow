@@ -51,7 +51,9 @@ In a project deployment, Codex uses ordinary `git` and `gh` commands to open or 
 
 A coordinator merge requires authorization for the repository and final branch, current human approval for the exact reviewed head, mergeability and passing checks. A verified merge conflict on a Done card can be returned to its Developer with `rework-conflict`. After merge, the Coordinator verifies that each accepted PR landed on its intended final branch before archiving the card. An operator merge follows the same archive reconciliation. Genuinely local deliverables can finish at review with their evidence attached.
 
-If publication succeeds but References writeback fails, retry the native review handoff using the saved result. The operator’s `references` command can also restore the links from that result. Preserve the existing card body, operator edits, and run evidence.
+If publishing fails, Codex reports the command and error. The Coordinator fixes the cause or escalates it, records what was learned, and returns the card to the Developer so Codex can publish from its checkout. If only the card’s References writeback fails, address that error before using the `references` command to record the already verified links.
+
+For older runs that saved a tested commit without publishing it, return the card to the Developer with the saved checkout and test evidence. Codex verifies the commit and finishes the draft.
 
 Summarize the result in `kanban_request_review`. Use the card’s review destination or the default in the project workflow’s `board.yaml`. For rework, use the reviewer already recorded on the card. Include the PR links or the local deliverable. If the requested result is missing, block with a concrete reason.
 

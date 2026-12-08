@@ -19,7 +19,7 @@ slug: example-project-app
 repositories: [example/service, example/component]
 ```
 
-The runtime reads the current `github-app.yaml` when it authenticates. Commit edits to record them in Git. Ordinary commands use the installation’s full GitHub permissions and repository access. Set the optional numeric `installation_id` to select the deployment’s installation explicitly. Older configurations use the installation for the first repository in the alphabetically sorted list. The `repositories` list also scopes the workflow’s managed publication and merge tools, which keep their project delivery checks. [Project settings](PROJECT.md#edit-project-settings)
+The runtime reads the current `github-app.yaml` when it authenticates. Commit edits to record them in Git. Ordinary commands use the installation’s full GitHub permissions and repository access. Set the optional numeric `installation_id` to select the deployment’s installation explicitly. Older configurations use the installation for the first repository in the alphabetically sorted list. The `repositories` list also scopes the workflow’s review handoff and managed merge checks. [Project settings](PROJECT.md#edit-project-settings)
 
 If you deferred the key, rerun interactive `init` and choose `import`. You can also provision it manually from a local PEM in the project shell. The installer stores imported keys in the same private host directory (mode `0700`) with file mode `0600`.
 
@@ -57,4 +57,4 @@ Run a scheduled Architect test that clones the disposable Wiki over HTTPS, commi
 
 Allow `github.com` and `api.github.com` in the project’s Codex network policy so `git` and `gh` can publish. Codex reports the draft links in its result. The Developer passes those links to the Reviewer, who opens each PR on GitHub and records the head reviewed.
 
-If a push succeeds but draft creation is interrupted, Codex can resume the same checkout and finish the draft. If draft evidence needs repair, the Coordinator can return the card through Kanban so the Developer can verify the published head and update the draft. Review completion makes accepted heads ready for the human operator.
+If a push or draft update fails, Codex reports the exact error on the card. The Coordinator fixes the cause or escalates it and returns the card to the Developer. Codex can resume the same checkout and finish publishing the draft and its test evidence. Review completion makes accepted heads ready for the human operator.

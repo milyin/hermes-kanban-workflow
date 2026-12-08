@@ -17,8 +17,7 @@ import tempfile
 from websockets.exceptions import WebSocketException
 
 from codex_session import WorkflowError
-from components import (COMMIT, check_component_stack, check_components, component_plans, intake_components,
-                        project_final, save_verified_components)
+from components import (COMMIT, check_component_stack, check_components, intake_components, project_final)
 from evidence_only import check_draft, load_request
 from references import reference_url, write_references
 from repository import (PR_PATTERN, command, git_evidence, github_repo, head_repository, read_pr,
@@ -28,7 +27,6 @@ from repository import (PR_PATTERN, command, git_evidence, github_repo, head_rep
 SOURCE = Path(__file__).resolve().parent
 CODEX_MODEL_FILE = "default-codex-model"
 SESSION_RESTART = "session-restart.json"
-PUBLICATION_EVIDENCE = "publication-evidence.json"
 CARD_PATTERN = re.compile(r"t_[0-9a-f]+")
 BOARD_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]*")
 def hermes_home():
@@ -553,55 +551,6 @@ def collect_verified_prs(evidence):
             evidence[key] = pulls[0][key]
 
 
-def publication_work(args, directory, result):
-    work = load(directory / "work.json")
-    manifest = project_manifest(args)
-    if not manifest or not work or not work.get("host_publication"):
-        raise WorkflowError("The approved project work for this run is unavailable")
-    if work["cwd"] != result["metadata"]["workspace"] or work.get("run_id") != args.run_id:
-        raise WorkflowError("The saved candidate belongs to a different Kanban run")
-    intake = read_intake(directory / "runs" / str(args.run_id) / "intake.json")
-    if component_plans(component_specs(intake, manifest), manifest) != work["component_plans"]:
-        raise WorkflowError("The approved project component policy changed since this run")
-    for component in work["components"]:
-        check_component_stack(component, lambda *pos, **kw: verified_stack_base(args, *pos, **kw))
-    return work
-
-
-def cmd_handoff(args):
-    if os.environ.get("HERMES_KANBAN_TASK") or os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT"):
-        raise WorkflowError("Only the project host may verify App publication")
-    directory = card_dir(args)
-    with lock(directory / "run.lock", blocking=False) as lease:
-        if lease is None:
-            raise WorkflowError("Retry after the card launcher finishes")
-        path = directory / "runs" / str(args.run_id) / "result.json"
-        result = load(path)
-        if not result or result["status"] not in ("awaiting_publication", "ready"):
-            raise WorkflowError("This run has no component publication handoff")
-        if result["status"] == "awaiting_publication":
-            evidence = result["metadata"]
-            try:
-                work = publication_work(args, directory, result)
-                components = check_components(work, {}, expected=evidence["components"])
-            except (WorkflowError, OSError, ValueError, RuntimeError) as exc:
-                result = {**result, "publication_problem": str(exc)}
-                save(path, result)
-                emit(result)
-                return
-            save(directory / "work.json", save_verified_components(work, components))
-            evidence = {**evidence, "components": components}
-            collect_verified_prs(evidence)
-            result = {**result, "status": "ready", "metadata": evidence}
-            result.pop("publication_problem", None)
-            save(path, result)
-        result = writeback_references(args, result, initial=False)
-        if result.get("references_writeback", {}).get("status") == "verified":
-            result.pop("publication_problem", None)
-        save(path, result)
-        emit(result)
-
-
 def cmd_inspect(args):
     directory = card_dir(args)
     work = load(directory / "work.json")
@@ -631,11 +580,7 @@ def cmd_inspect(args):
                 check_draft(draft)
             for component in work["components"]:
                 check_component_stack(component, lambda *pos, **kw: verified_stack_base(args, *pos, **kw))
-            verify_published = not work["host_publication"] or any(
-                item.get("verified_pr") for item in work["components"]
-            )
-            inspect_work = {**work, "host_publication": not verify_published}
-            evidence["components"] = check_components(inspect_work, declarations)
+            evidence["components"] = check_components(work, declarations)
             collect_verified_prs(evidence)
         except (WorkflowError, OSError, ValueError, RuntimeError) as exc:
             evidence["pr_problem"] = str(exc)
@@ -661,10 +606,10 @@ def main():
     install.add_argument("--codex-model", help="default Codex model for workflow jobs")
     install.add_argument("--refresh", action="store_true", help="refresh managed files and preserve model settings")
     install.set_defaults(handler=cmd_install)
-    for name, handler in (("inspect", cmd_inspect), ("references", cmd_references), ("handoff", cmd_handoff)):
+    for name, handler in (("inspect", cmd_inspect), ("references", cmd_references)):
         sub = subcommands.add_parser(name)
         sub.add_argument("card")
-        if name in ("references", "handoff"):
+        if name == "references":
             sub.add_argument("run_id", type=int)
         sub.add_argument("--board", default=os.environ.get("HERMES_KANBAN_BOARD") or "default")
         sub.set_defaults(handler=handler)

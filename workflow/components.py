@@ -238,11 +238,10 @@ def retarget_component(checkout, plan, component, manifest, merged_stack):
     pr = read_pr(url, target)
     if not PR_PATTERN.fullmatch(pr["url"]) or pr["url"].rstrip("/").lower() != url.rstrip("/").lower():
         raise WorkflowError("GitHub did not return the same child pull request")
-    known_heads = {component.get("verified_head_sha"), component.get("candidate_head_sha")} - {None}
     if (pr["state"] != "OPEN" or pr.get("isDraft") is not True
             or pr["baseRefName"] not in {previous_stack["branch"], final}
             or pr["headRefName"] != component["push_branch"] or head_repository(pr).lower() != target
-            or pr["headRefOid"] not in known_heads):
+            or pr["headRefOid"] != component.get("verified_head_sha")):
         raise WorkflowError(f"Retargeting to {final} requires the same child draft at its saved head")
     base = fetch_base(checkout, final)
     verify_merge_in_base(checkout, final, base, merged_stack)
@@ -281,8 +280,7 @@ def prepare_components(workspace, card_id, specs, previous, manifest, save_progr
     plans = component_plans(specs, manifest)
     retargeted = set()
     if previous:
-        if ("component_plans" not in previous or previous["cwd"] != str(workspace)
-                or previous.get("host_publication") != bool(manifest)):
+        if "component_plans" not in previous or previous["cwd"] != str(workspace):
             raise WorkflowError("The saved session uses a different workspace or component plan")
         work = previous
         if previous["component_plans"] != plans:
@@ -290,8 +288,7 @@ def prepare_components(workspace, card_id, specs, previous, manifest, save_progr
             retargeted = {new["name"] for old, new in zip(previous["component_plans"], plans) if old != new}
             save_progress(work)
     else:
-        work = dict(cwd=str(workspace), repository=None, target=None, components=[], component_plans=plans,
-                    host_publication=bool(manifest))
+        work = dict(cwd=str(workspace), repository=None, target=None, components=[], component_plans=plans)
         save_progress(work)
     existing = {component["name"]: component for component in work["components"]}
     for plan in plans:
@@ -368,7 +365,7 @@ def prepare_components(workspace, card_id, specs, previous, manifest, save_progr
     return work
 
 
-def checked_component(workspace, component, declaration, *, host_publication, expected=None):
+def checked_component(workspace, component, declaration):
     name = component["name"]
     primary = Path(component["cwd"])
     if component_checkout(workspace, primary.relative_to(workspace)) != primary:
@@ -380,11 +377,10 @@ def checked_component(workspace, component, declaration, *, host_publication, ex
     if component["mode"] == "read_only":
         if local["local_changes"]:
             raise WorkflowError(f"Read-only component {name} at {primary} must remain clean")
-        evidence_head = expected["head_sha"] if expected is not None else None
-        for required_head in (component["revision"], evidence_head):
-            if required_head and local["head_sha"] != required_head:
-                raise WorkflowError(f"Read-only component {name} at {primary} must be at {required_head}; "
-                                    f"found {local['head_sha']}")
+        required_head = component["revision"]
+        if required_head and local["head_sha"] != required_head:
+            raise WorkflowError(f"Read-only component {name} at {primary} must be at {required_head}; "
+                                f"found {local['head_sha']}")
         return evidence
 
     declared = declaration.get("verification_checkout", component.get("verification_checkout"))
@@ -396,58 +392,27 @@ def checked_component(workspace, component, declaration, *, host_publication, ex
         for key in ("stack_parent", "stack_base", "stack_retargeted"):
             if key in component:
                 evidence[key] = component[key]
-    if expected is not None:
-        declared = Path(expected["checkout"]).relative_to(primary).as_posix()
-        proposed = expected.get("pr_url")
+    if proposed is not None and known_pr and proposed.rstrip("/").lower() != known_pr.rstrip("/").lower():
+        raise WorkflowError(f"Component {name} reports a different PR from its saved draft")
     if component.get("merged_pr"):
-        if proposed is not None and (not known_pr or proposed.rstrip("/") != known_pr.rstrip("/")):
-            raise WorkflowError(f"Component {name} reports a different PR from the merged deliverable")
         verify_pr_checkout(component, evidence, known_pr, declared, merged=True)
         if (evidence["head_sha"] != component["verified_head_sha"]
                 or evidence["pr_url"].rstrip("/") != known_pr.rstrip("/")):
             raise WorkflowError(f"The merged component {name} must remain at its verified head")
         return {**evidence, "checkout": evidence["verification_checkout"], "already_merged": True}
-    if host_publication and expected is None:
-        checkout = component_checkout(workspace, (primary / (declared or ".")).relative_to(workspace))
-        if declared and (Path(declared).is_absolute() or not checkout.is_relative_to(primary)):
-            raise WorkflowError(f"Verification checkout for component {name} must be relative to {primary}")
-        verify_component_origin(checkout, component["repository"])
-        tested = git_evidence(checkout) if checkout != primary else local
-        if local["local_changes"] or tested["local_changes"]:
-            raise WorkflowError(f"Component {name} must be clean at both {primary} and {checkout}")
-        for ancestor in {component["start_sha"], component["base_sha"], local["head_sha"]}:
-            try:
-                git(checkout, "merge-base", "--is-ancestor", ancestor, tested["head_sha"])
-            except WorkflowError as error:
-                raise WorkflowError(f"Component {name} tested commit {tested['head_sha']} does not include {ancestor}") from error
-        if tested["head_sha"] == component["base_sha"]:
-            raise WorkflowError(f"Component {name} has no commit to publish relative to its approved base")
-        if proposed is not None and (not known_pr or proposed.rstrip("/") != known_pr.rstrip("/")):
-            raise WorkflowError(f"Component {name} reports an unexpected PR; use the host publisher")
-        evidence.update(tested, checkout=str(checkout), verification_checkout=str(checkout))
-    else:
-        verify_pr_checkout(component, evidence, proposed, declared)
-        evidence["checkout"] = evidence["verification_checkout"]
-        if expected and evidence["head_sha"] != expected["head_sha"]:
-            raise WorkflowError(f"Component {name} changed after verification: expected {expected['head_sha']}, "
-                                f"published {evidence['head_sha']}")
+    verify_pr_checkout(component, evidence, proposed, declared)
+    evidence["checkout"] = evidence["verification_checkout"]
     return evidence
 
 
-def check_components(work, declarations, *, expected=None):
+def check_components(work, declarations):
     workspace = Path(work["cwd"])
     components = work["components"]
     names = {component["name"] for component in components if component["mode"] == "pr"}
     if set(declarations) - names:
         raise WorkflowError("Codex reported a PR for an unknown or read-only component")
-    expected_by_name = {item["name"]: item for item in expected} if expected is not None else None
-    evidence = []
-    for component in components:
-        name = component["name"]
-        tested = expected_by_name[name] if expected_by_name is not None else None
-        evidence.append(checked_component(workspace, component, declarations.get(name, {}),
-                                          host_publication=work["host_publication"], expected=tested))
-    return evidence
+    return [checked_component(workspace, component, declarations.get(component["name"], {}))
+            for component in components]
 
 
 def save_verified_components(work, evidence):
@@ -462,7 +427,5 @@ def save_verified_components(work, evidence):
             component = {**component, "verified_pr": entry["pr_url"],
                          "verified_head_sha": entry["head_sha"],
                          "verification_checkout": str(relative) if relative.parts else None}
-        elif work.get("host_publication") and component["mode"] == "pr":
-            component = {**component, "candidate_head_sha": entry["head_sha"]}
         components.append(component)
     return {**work, "components": components}

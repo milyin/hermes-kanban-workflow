@@ -22,7 +22,7 @@ from kanban import (CARD_PATTERN, SESSION_RESTART, card_dir, emit, hermes_home, 
 from profile_names import installed_profile_names, profile_name
 from references import add_references
 from repository import PR_PATTERN, command, git, github_repo
-from role_evidence import archive_done, preserve_artifacts, referenced_attachments
+from role_evidence import archive_done, referenced_attachments
 
 
 MEMORY_TOOLSET = "hermes_kanban_memory"
@@ -41,8 +41,7 @@ PROJECT_DOCUMENT_ACTIONS = {"workprompt-read", "memory-read", "memory-commit"}
 BOARD_ACTIONS = {"project", "document", "list", "show", "attachments",
                  "comment", "create", "assign", "edit", "link", "specify", "promote", "schedule", "unblock",
                  "reopen-review", "escalate", "clear-escalation", "dispatch", "evidence-only", "restart-session",
-                 "resume-stack", "merge", "rework-conflict", "archive", "repair-publication",
-                 "publish", "ready", "draft", "retarget"}
+                 "resume-stack", "merge", "rework-conflict", "archive", "ready", "draft", "retarget"}
 STACK_REVIEW_ACCEPTED = "Stack accepted for final-base retargeting"
 SHA = re.compile(r"[0-9a-f]{40}")
 MARKER = "NEEDS YOU: "
@@ -82,10 +81,6 @@ def card_id(value):
     if not CARD_PATTERN.fullmatch(value):
         raise argparse.ArgumentTypeError("Provide a Kanban card ID")
     return value
-
-
-def installed_command(*args):
-    return [sys.executable, str(Path(__file__).with_name("kanban.py")), *args]
 
 
 def release_gh(repository, *args):
@@ -447,7 +442,6 @@ def return_to_draft(args):
 def retarget_draft(args, *, developer_run=None):
     import github_app
     from kanban import verified_stack_base
-    from publication import branch_sha
 
     manifest = policy()
     root = hermes_home() / "kanban-workflow"
@@ -488,7 +482,11 @@ def retarget_draft(args, *, developer_run=None):
             raise WorkflowError("The merged predecessor differs from the original tested stack")
         config = github_app.load_config()
         token = github_app.installation_token(config, repository, required_permissions=("contents", "pull_requests"))
-        tip = branch_sha(repository, final, token)
+        ref = github_app.api(f"/repos/{repository}/git/ref/heads/{quote(final, safe='/')}", token)
+        commit = ref.get("object") or {}
+        tip = commit.get("sha", "")
+        if ref.get("ref") != f"refs/heads/{final}" or commit.get("type") != "commit" or not SHA.fullmatch(tip):
+            raise WorkflowError("GitHub did not return the exact requested branch")
         compare = github_app.api(f"/repos/{repository}/compare/{proof['merge_sha']}...{tip}", token)
         if compare.get("status") not in {"ahead", "identical"}:
             raise WorkflowError("The predecessor merge is absent from the intended final branch")
@@ -810,164 +808,6 @@ def restart_session(args):
                 "reason": reason if first_request else pending["reason"], "first_request": first_request}
 
 
-def publish_locked(args):
-    from publication import publish_candidates
-
-    manifest = policy()
-    card = show(args.card)
-    task = card["task"]
-    if task["status"] not in {"blocked", "ready", "review"}:
-        raise WorkflowError("Wait for the developer to park the candidate for publication")
-    run = (implementation_handoff(card) if task["status"] == "review"
-           else max(card["runs"], key=lambda item: item["id"], default={}))
-    if (run.get("id") != args.run_id or not run.get("ended_at") or not run.get("profile")
-            or (task["status"] != "review" and task["assignee"] != run["profile"])):
-        raise WorkflowError("The requested publication is not from the latest settled developer run")
-    directory = hermes_home() / "kanban-workflow" / "cards" / manifest["board"] / args.card
-    result = load(directory / "runs" / str(args.run_id) / "result.json")
-    if not result or result.get("status") not in {"awaiting_publication", "ready"}:
-        raise WorkflowError("The launcher has no verified publication candidate for this run")
-    metadata = result["metadata"]
-    if card["task"]["status"] == "review":
-        if (result["status"] != "ready" or not task.get("assignee") or task["assignee"] == run["profile"]
-                or run.get("outcome") != "review_requested"
-                or (run.get("metadata") or {}).get("pull_requests") != metadata.get("pull_requests")):
-            raise WorkflowError("The existing Review handoff does not match the saved publication")
-        return {"published": metadata["pull_requests"], "card": card["task"], "changed": False}
-    reviewer = review_target(card, run["profile"])
-    card_workspace = card["task"].get("workspace_path")
-    if not card_workspace or Path(metadata["workspace"]).resolve() != Path(card_workspace).resolve():
-        raise WorkflowError("The launcher result does not belong to this card workspace")
-    root = Path(card_workspace).resolve()
-    components = [component for component in metadata.get("components", []) if component.get("mode") == "pr"]
-    for component in components:
-        checkout = Path(component["checkout"])
-        if not checkout.is_absolute() or not checkout.resolve().is_relative_to(root):
-            raise WorkflowError(f"Component {component['name']} is outside the card workspace")
-        repo_policy(manifest, component["target"])
-        if (component.get("local_changes") or not SHA.fullmatch(component["head_sha"])
-                or not SHA.fullmatch(component["base_sha"])):
-            raise WorkflowError(f"Component {component['name']} has no complete clean candidate")
-    if not components:
-        raise WorkflowError("The handoff has no PR-bound components")
-    pending = [component for component in components if not component.get("already_merged")]
-    receipts = preserve_artifacts(
-        kanban, hermes_home(), args.card, root, result.get("artifacts", []), evidence_directory(manifest, args.card))
-    if result["status"] == "awaiting_publication":
-        options = {}
-        if any(component.get("stack_parent") for component in pending):
-            from kanban import verified_stack_base
-
-            def stack_verifier(component):
-                received = verified_stack_base(
-                    SimpleNamespace(card=args.card, board=manifest["board"]),
-                    component["stack_parent"], component["target"],
-                    merged=bool(component.get("stack_retargeted")),
-                )
-                if received != component.get("stack_base"):
-                    raise WorkflowError("The live predecessor does not match the saved stack evidence")
-
-            options["stack_verifier"] = stack_verifier
-        published = publish_candidates(manifest, pending, args.card, metadata["title"], body=result.get("summary"),
-                                       verification=result.get("verification"), **options) if pending else []
-    else:
-        published = metadata["pull_requests"]
-    verified = json.loads(command(installed_command("handoff", args.card, args.run_id, "--board", manifest["board"])))
-    if verified.get("status") != "ready":
-        raise WorkflowError(verified.get("publication_problem")
-                            or "Draft publication could not be verified against the launcher handoff")
-    writeback = verified.get("references_writeback") or {}
-    if writeback.get("status") != "verified":
-        raise WorkflowError("Draft published; References writeback requires reconciliation: "
-                            + str(writeback.get("reason") or "no verification receipt"))
-    current = show(args.card)["task"]
-    if current["status"] == "blocked":
-        kanban("unblock", "--reason=Exact tested candidate verified on GitHub in draft", "--", args.card)
-        current = show(args.card)["task"]
-    if current["status"] == "ready" and current["assignee"] == run["profile"]:
-        metadata = {**verified["metadata"], "artifact_receipts": receipts, "references_writeback": writeback}
-        summary = verified.get("summary") or "Published and verified the exact tested candidate as draft."
-        kanban("request-review", "--reviewer", reviewer, "--summary=" + summary,
-               "--metadata=" + json.dumps(metadata), "--", args.card)
-        current = show(args.card)["task"]
-    if current["status"] != "review" or current["assignee"] != reviewer:
-        raise WorkflowError("Draft verified but the board did not enter Review under the reviewer profile")
-    return {"published": published, "card": current, "references_writeback": writeback,
-            "changed": card["task"]["status"] != "review"}
-
-
-def publish(args):
-    with lock(hermes_home() / "kanban-workflow" / "dispatch.lock"):
-        return publish_locked(args)
-
-
-def repair_publication(args):
-    from components import check_component_stack, check_components, save_verified_components
-    from github_app import app_callback
-    from kanban import (PUBLICATION_EVIDENCE, collect_verified_prs, publication_work, verified_stack_base,
-                        writeback_references)
-    from publication import publish_candidates
-
-    manifest = policy()
-    scope = SimpleNamespace(card=args.card, board=manifest["board"], run_id=args.run_id)
-    directory = card_dir(scope)
-    with lock(hermes_home() / "kanban-workflow" / "dispatch.lock"), lock(directory / "run.lock", blocking=False) as lease:
-        if lease is None:
-            raise WorkflowError("Wait for the current card launcher to finish")
-        card = show(args.card)
-        task = card["task"]
-        latest = max(card["runs"], key=lambda run: run["id"], default={})
-        if (task["status"] == "review"
-                and (implementation_handoff(card).get("metadata") or {}).get("publication_repair_run") == args.run_id):
-            return {"status": "review", "card": task, "changed": False}
-        if (task["status"] not in {"triage", "blocked", "todo", "ready"} or not task.get("assignee")
-                or task.get("current_run_id") or task.get("claim_lock") or latest.get("profile") != task["assignee"]
-                or latest.get("id") != args.run_id or not latest.get("ended_at")):
-            raise WorkflowError("Repair requires the latest settled implementation run on this card")
-
-        reviewer = review_target(card, latest["profile"])
-        run_dir = directory / "runs" / str(args.run_id)
-        result_path = run_dir / "result.json"
-        final = load(result_path, {})
-        receipt = load(run_dir / PUBLICATION_EVIDENCE)
-        if receipt is None and final.get("status") in {"ready", "awaiting_publication"}:
-            receipt = final
-        if not receipt or not (receipt.get("verification") or "").strip():
-            raise WorkflowError("No saved exact-head test receipt. Collect test evidence for the published head from the implementation run")
-        work = publication_work(scope, directory, receipt)
-        if not task.get("workspace_path") or Path(task["workspace_path"]).resolve() != Path(work["cwd"]):
-            raise WorkflowError("The saved candidate no longer matches the card workspace")
-        checked = check_components(work, {}, expected=receipt["metadata"]["components"])
-        pending = [component for component in checked if component["mode"] == "pr" and not component.get("already_merged")]
-        if not pending or any(not component.get("pr_url") for component in pending):
-            raise WorkflowError("Repair requires the exact tested heads to already be published to their saved drafts")
-
-        def verify_stack(component):
-            check_component_stack(component, lambda *pos, **kw: verified_stack_base(scope, *pos, **kw))
-
-        with app_callback():
-            publish_candidates(manifest, pending, args.card, receipt["metadata"]["title"],
-                               body=receipt.get("summary"), verification=receipt["verification"],
-                               stack_verifier=verify_stack, update_only=True)
-        checked = check_components(work, {}, expected=checked)
-        metadata = {**receipt["metadata"], "components": checked, "publication_repair_run": args.run_id}
-        collect_verified_prs(metadata)
-        paths = list(dict.fromkeys([*receipt.get("artifacts", []), *final.get("artifacts", [])]))
-        metadata["artifact_receipts"] = preserve_artifacts(
-            kanban, hermes_home(), args.card, Path(work["cwd"]), paths, evidence_directory(manifest, args.card))
-        recovered = {**final, **receipt, "status": "ready", "metadata": metadata, "artifacts": paths}
-        recovered.pop("reason", None)
-        recovered = writeback_references(scope, recovered, initial=False)
-        save(result_path, recovered)
-        if recovered.get("references_writeback", {}).get("status") != "verified":
-            raise WorkflowError("Draft evidence verified but Kanban References still require reconciliation")
-        save(directory / "work.json", save_verified_components(work, checked))
-        return {"status": "repair_review_pending", "card": args.card, "run_id": args.run_id,
-                "profile": latest["profile"], "reviewer": reviewer,
-                "database": str(references_db(scope)), "metadata": metadata,
-                "summary": receipt.get("summary") or "Recovered the exact-head publication evidence."}
-
-
 def private_role_directory(home):
     temporary_root = (home / "cache" / "scratch").resolve()
     if (not temporary_root.is_relative_to(home)
@@ -1110,9 +950,9 @@ def parser():
                          | {"run", "refresh-memory", "finish-review"}):
         p = sub.add_parser(action, allow_abbrev=False)
         if action in {"show", "attachments", "comment", "assign", "edit", "link", "specify", "promote",
-                      "schedule", "unblock", "reopen-review", "escalate", "clear-escalation", "publish", "ready",
+                      "schedule", "unblock", "reopen-review", "escalate", "clear-escalation", "ready",
                       "draft", "retarget", "merge", "rework-conflict", "archive", "restart-session", "resume-stack",
-                      "finish-review", "evidence-only", "repair-publication"}:
+                      "finish-review", "evidence-only"}:
             p.add_argument("card", type=card_id)
         if action == "list":
             p.add_argument("--archived", action="store_true")
@@ -1136,7 +976,7 @@ def parser():
             p.add_argument("question")
             p.add_argument("recommendation")
             p.add_argument("after_reply")
-        elif action in {"publish", "finish-review", "repair-publication"}:
+        elif action == "finish-review":
             p.add_argument("run_id", type=positive)
         elif action == "evidence-only":
             p.add_argument("url")
@@ -1175,10 +1015,6 @@ def perform(args):
         return dispatcher()
     if action == "evidence-only":
         return queue_evidence(args)
-    if action == "publish":
-        return publish(args)
-    if action == "repair-publication":
-        return repair_publication(args)
     if action == "restart-session":
         return restart_session(args)
     if action == "resume-stack":

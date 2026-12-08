@@ -4,18 +4,11 @@
 from contextlib import closing
 import hashlib
 import json
-import os
 from pathlib import Path
-import re
-import shutil
 import sqlite3
-import tempfile
 import time
 
 from codex_session import WorkflowError
-
-
-ATTACHMENT_LIMIT = 25 * 1024 * 1024
 
 
 def fingerprint(path):
@@ -26,62 +19,6 @@ def fingerprint(path):
             digest.update(chunk)
             size += len(chunk)
     return digest.hexdigest(), size
-
-
-def durable_artifact(path, expected, size, directory):
-    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
-    target = directory / expected
-    if target.is_symlink():
-        raise WorkflowError("The durable evidence location is a symbolic link")
-    if not target.is_file() or fingerprint(target) != (expected, size):
-        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as copy:
-            staged = Path(copy.name)
-            try:
-                with path.open("rb") as source:
-                    shutil.copyfileobj(source, copy)
-                copy.close()
-                if fingerprint(staged) != (expected, size):
-                    raise WorkflowError(f"{path.name} changed while preserving its evidence")
-                os.replace(staged, target)
-            finally:
-                staged.unlink(missing_ok=True)
-    return str(target)
-
-
-def preserve_artifacts(kanban, home, card, workspace, paths, evidence_dir):
-    if not paths:
-        return []
-    def attachments():
-        return json.loads(kanban("attachments", "--json", "--", card))
-
-    existing = attachments()
-    receipts = []
-    for value in dict.fromkeys(paths):
-        path = Path(value)
-        if (not path.is_absolute() or path.is_symlink() or not path.resolve().is_relative_to(workspace)
-                or not path.is_file()):
-            raise WorkflowError("A launcher artifact is missing or outside the card workspace")
-        digest, size = fingerprint(path)
-        receipt = {"filename": path.name, "sha256": digest, "size": size}
-        if size > ATTACHMENT_LIMIT:
-            receipt["path"] = durable_artifact(path, digest, size, evidence_dir)
-        else:
-            name = f"{digest[:12]}-{path.name}"
-            candidates = [item for item in existing if item["size"] == size
-                          and (item["filename"].startswith(digest[:12] + "-") or item["filename"] == path.name)]
-            match = next((item for item in candidates if attachment_matches(item, receipt, home)), None)
-            if match is None:
-                output = kanban("attach", f"--name={name}", "--author=workflow", "--", card, str(path))
-                identifier = re.search(r"\(attachment (\d+), [0-9]+ bytes\)\s*$", output)
-                if not identifier:
-                    raise WorkflowError(f"Hermes did not return an attachment ID for {path.name}")
-                existing = attachments()
-                match = next((item for item in existing if str(item["id"]) == identifier[1]), None)
-            if not match or not attachment_matches(match, receipt, home):
-                raise WorkflowError(f"Hermes did not preserve the exact bytes for {path.name}")
-            receipt["attachment_id"] = match["id"]
-        receipts.append(receipt)
-    return receipts
 
 
 def attachment_matches(item, receipt, home):
