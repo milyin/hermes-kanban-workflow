@@ -20,6 +20,7 @@ import codex_runner
 import kanban
 import repository
 import roles
+import role_evidence
 import workprompts
 
 
@@ -537,14 +538,14 @@ class ProjectHandoffTest(unittest.TestCase):
             db.execute("UPDATE tasks SET body = ?", (f"Test the existing draft {url}",))
         settled = {**self.card(), "status": "triage", "current_run_id": None}
         show = {"task": settled, "runs": self.worker_runs, "comments": []}
-        parser = roles.parser()
-        with patch.object(roles, "policy", return_value=self.manifest), patch.object(roles, "show", return_value=show):
+        parser = role_evidence.parser()
+        with patch.object(role_evidence, "policy", return_value=self.manifest), patch.object(role_evidence, "show", return_value=show):
             for bad_url, bad_head in ((url.replace("42", "43"), head), (url, "a" * 40)):
-                args = parser.parse_args(["--role", "coordinator", "evidence-only", CARD, bad_url, bad_head])
+                args = parser.parse_args(["evidence-only", CARD, bad_url, bad_head])
                 with self.assertRaises(kanban.WorkflowError):
-                    roles.perform(args)
-            args = parser.parse_args(["--role", "coordinator", "evidence-only", CARD, url, head])
-            self.assertEqual("evidence_pending", roles.perform(args)["status"])
+                    args.handler(args)
+            args = parser.parse_args(["evidence-only", CARD, url, head])
+            self.assertEqual("evidence_pending", args.handler(args)["status"])
 
         self.next_run()
         task_file = self.run_dir / "task.md"

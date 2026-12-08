@@ -68,4 +68,4 @@ Run a scheduled Architect test that clones the disposable Wiki over HTTPS, commi
 
 Allow `github.com` and `api.github.com` in the project’s Codex network policy so `git` and `gh` can publish. Codex reports the draft links in its result. The Developer passes those links to the Reviewer, who opens each PR on GitHub and records the head reviewed.
 
-If a push or draft update fails, Codex reports the exact error on the card. The Coordinator fixes the cause or escalates it and returns the card to the Developer. Codex can resume the same checkout and finish publishing the draft and its test evidence. Review completion makes accepted heads ready for the human operator.
+If a push or draft update fails, Codex reports the exact error on the card. The Coordinator fixes the cause or escalates it and returns the card to the Developer. Codex can resume the same checkout and finish publishing the draft and its test evidence. After review completes, the Coordinator verifies the accepted heads and marks drafts ready with `gh pr ready`.

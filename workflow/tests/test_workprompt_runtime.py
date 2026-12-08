@@ -170,16 +170,6 @@ class WorkpromptRuntimeTest(unittest.TestCase):
             role_plugin.register(fixture)
         return fixture
 
-    def test_completed_review_hook_handles_only_the_review_workers_own_run(self):
-        complete = self.plugin("reviewer").hooks["kanban_task_completed"]
-        with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "t_a", "HERMES_KANBAN_RUN_ID": "2"}), \
-                patch.object(role_plugin.subprocess, "run", return_value=SimpleNamespace(stdout='{"status":"ready"}')) as run:
-            complete(task_id="t_b", run_id=2)
-            complete(task_id="t_a", run_id=3)
-            run.assert_not_called()
-            complete(task_id="t_a", run_id=2)
-            self.assertEqual(["--profile", "reviewer", "finish-review", "t_a", "2"], run.call_args.args[0][-5:])
-
     def test_developer_records_pending_references_before_reviewing_its_card(self):
         before_review = self.plugin("developer").hooks["pre_tool_call"]
         result_path = self.runtime / "kanban-workflow/cards/default/t_a/runs/2/result.json"
@@ -263,7 +253,7 @@ class WorkpromptRuntimeTest(unittest.TestCase):
                 self.assertIn("managed workflow instructions and existing permissions",
                               plugin.hooks["pre_llm_call"]()["context"])
                 self.assertIn("pre_tool_call", plugin.hooks)
-                self.assertIn("kanban_task_completed", plugin.hooks)
+                self.assertNotIn("kanban_task_completed", plugin.hooks)
                 self.assertEqual({"hermes_restart_codex_session", "hermes_merge_reviewed_pr",
                                   "hermes_return_merge_conflict", "hermes_archive_delivered_card"},
                                  {name for name, tool in plugin.tools.items()
@@ -394,7 +384,13 @@ class WorkpromptRuntimeTest(unittest.TestCase):
                 args = {"task_id": "t_a", **arguments}
                 self.assertEqual(set(args), set(tool["schema"]["parameters"]["required"]))
                 self.assertEqual("blocked", json.loads(tool["handler"](args))["status"])
-                self.assertEqual(["--profile", "qa-checker", *command], run.call_args.args[0][2:])
+                argv = run.call_args.args[0]
+                if name == "hermes_restart_codex_session":
+                    self.assertEqual("roles.py", Path(argv[1]).name)
+                    self.assertEqual(["--profile", "qa-checker", *command], argv[2:])
+                else:
+                    self.assertEqual("role_evidence.py", Path(argv[1]).name)
+                    self.assertEqual(command, argv[2:])
 
 
 if __name__ == "__main__":

@@ -381,7 +381,7 @@ def project_manifest(args):
 
 
 def verified_stack_base(args, parent_id, repository, *, merged=False):
-    from roles import all_reviewed_prs
+    from role_evidence import all_reviewed_prs
 
     manifest = project_manifest(args)
     repo = github_repo(repository)

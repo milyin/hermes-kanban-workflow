@@ -2,7 +2,6 @@
 # Copyright (c) 2026
 
 import json
-import logging
 import os
 from pathlib import Path
 import re
@@ -96,6 +95,7 @@ def register(context):
         profile, home = "default", profile_home
     command = [str(home / "workflow-venv" / "bin" / "python"),
                str(home / "kanban-workflow" / "roles.py"), "--profile", profile]
+    delivery = [command[0], str(home / "kanban-workflow" / "role_evidence.py")]
 
     def run_json(argv, *, data=None, timeout=360):
         source = {"stdin": subprocess.DEVNULL} if data is None else {"input": json.dumps(data, ensure_ascii=False)}
@@ -190,17 +190,6 @@ def register(context):
 
     context.register_hook("pre_tool_call", verify_review_references)
 
-    def finish_review(task_id, run_id, **_):
-        if (task_id != os.environ.get("HERMES_KANBAN_TASK")
-                or str(run_id) != os.environ.get("HERMES_KANBAN_RUN_ID")):
-            return
-        result = invoke("finish-review", (task_id, str(run_id)))
-        if result.get("status") == "blocked":
-            logging.getLogger(__name__).warning("Could not make reviewed PRs ready for %s: %s",
-                                                task_id, result.get("reason"))
-
-    context.register_hook("kanban_task_completed", finish_review)
-
     def register_card_tool(name, description, fields, handler):
         properties = {"task_id": {"type": "string", "pattern": "^t_[0-9a-f]+$"}, **fields}
 
@@ -227,14 +216,14 @@ def register(context):
         return requeue_session_restart(result, actor=profile) if result.get("status") == "restart_pending" else result
 
     def merge_reviewed_pr(args):
-        return invoke("merge", ("--method", args["method"], "--", args["task_id"], args["pr_url"]))
+        return run_json([*delivery, "merge", "--method", args["method"], "--", args["task_id"], args["pr_url"]])
 
     def return_merge_conflict(args):
-        result = invoke("rework-conflict", ("--", args["task_id"], args["pr_url"]))
+        result = run_json([*delivery, "rework-conflict", "--", args["task_id"], args["pr_url"]])
         return reopen_conflicted_card(result, actor=profile) if result.get("status") == "merge_conflict" else result
 
     def archive_delivered_card(args):
-        return invoke("archive", ("--", args["task_id"]))
+        return run_json([*delivery, "archive", "--", args["task_id"]])
 
     url = {"type": "string", "description": "Full GitHub pull request URL from the card's review."}
     register_card_tool("hermes_restart_codex_session",

@@ -12,6 +12,8 @@ For every run, write the relevant verbatim excerpts of the task, feedback, and p
 
 Describe the expected result in `task.md`. Include the existing PR for rework, any required base or predecessor, and the relevant repositories. If scratch was cleaned up, tell Codex which verified PR commit to recover. Ask Codex to apply scope changes to the deliverable, its documentation, and any existing PR description. Codex starts in the card's scratch directory, clones the needed repositories there, and returns the PR URLs. A non-PR result uses an empty PR list.
 
+For final-base rework on a stacked draft, ask Codex to verify that the predecessor landed, integrate and test the final base, and retarget the existing draft with `gh pr edit PR_URL --base BRANCH` before requesting fresh review.
+
 Run the launcher with `terminal(background=true, notify=true)`.
 
 ```sh
