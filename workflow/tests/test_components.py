@@ -231,7 +231,7 @@ class ProjectHandoffTest(unittest.TestCase):
             worker["HERMES_DELEGATED_CHILD_CONTEXT"] = str(self.home)
         with patch.dict(os.environ, worker), \
                 patch.object(github_app, "load_config", return_value={"slug": "example-app"}), \
-                patch.object(github_app, "developer_tokens", side_effect=lambda config, repos: dict.fromkeys(repos, "fixture")), \
+                patch.object(github_app, "deployment_token", return_value="fixture"), \
                 patch.object(codex_runner, "app_server", return_value=contextlib.nullcontext((client, None))), \
                 patch.object(codex_runner, "wait_for_handoff", return_value=False):
             code, result = self.invoke("run")
@@ -370,13 +370,12 @@ class ProjectHandoffTest(unittest.TestCase):
         config = {"slug": "fixture-app", "repositories": ["example/client", "example/server"]}
         with patch.object(github_app, "read_project_config", return_value=config), \
                 patch.object(github_app, "load_config", return_value=config), \
-                patch.object(github_app, "developer_tokens",
-                             return_value={"example/client": "fixture", "example/server": "fixture"}) as tokens, \
+                patch.object(github_app, "deployment_token", return_value="fixture") as tokens, \
                 patch.object(codex_runner, "app_server", return_value=contextlib.nullcontext((client, None))), \
                 patch.object(codex_runner, "wait_for_handoff", return_value=False):
             code, result = self.invoke("run", request_args=["--instruction-file", str(task_file)])
         self.assertEqual((0, "ready"), (code, result["status"]))
-        tokens.assert_called_once_with(config, ["example/client", "example/server"])
+        tokens.assert_called_once_with(config)
         links = [{"pr_url": url} for url in urls]
         self.assertEqual(links, result["metadata"]["pull_requests"])
         self.assertFalse((self.workspace / "repos").exists())

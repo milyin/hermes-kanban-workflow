@@ -380,7 +380,8 @@ class WorkpromptRuntimeTest(unittest.TestCase):
                 self.assertIn("pre_llm_call", (plugin / "plugin.yaml").read_text())
                 self.assertIn(["hermes", "-p", profile, "plugins", "enable", "hermes-kanban-role"], commands)
                 self.assertEqual(original, settings.read_bytes())
-                changes = [args[5:] for args in commands if args[:5] == ["hermes", "-p", profile, "config", "set"]]
+                changes = [args[5:] for args in commands if args[:5] == ["hermes", "-p", profile, "config", "set"]
+                           and args[5].startswith("platform_toolsets.")]
                 self.assertEqual([["platform_toolsets.cli",
                                    json.dumps(["terminal", "file", "skills", "hermes_kanban_memory"])]], changes)
         self.assertTrue((self.runtime / "scripts" / "hermes-kanban-proxy.sh").is_file())

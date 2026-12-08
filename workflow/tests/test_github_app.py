@@ -3,12 +3,15 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import Mock, patch
 
 import github_app
+import profile_github
 import workprompts
 from worker_github import developer_environment
 
@@ -101,56 +104,110 @@ class GitHubAppTest(unittest.TestCase):
             github_app.installation_token(CONFIG, "other/repo")
         sign.assert_not_called()
 
-    def test_developer_auth_groups_only_card_repositories_by_installation(self):
-        repositories = [REPO, "example/server", "second/library"]
-        permissions = {"contents": "write", "pull_requests": "write"}
-        with patch.object(github_app, "sign", return_value="jwt"), patch.object(github_app, "api", side_effect=[
-            {"slug": "example-app"},
-            {"app_slug": "example-app", "id": 8},
-            {"app_slug": "example-app", "id": 8},
-            {"app_slug": "example-app", "id": 9, "permissions": {"workflows": "write"}},
-            {"token": "app-eight", "permissions": permissions},
-            {"token": "app-nine", "permissions": {**permissions, "workflows": "write"}},
-        ]) as api:
-            tokens = github_app.developer_tokens({**CONFIG, "repositories": repositories + ["example/unrelated"]},
-                                                repositories)
-        self.assertEqual({REPO: "app-eight", "example/server": "app-eight", "second/library": "app-nine"}, tokens)
-        self.assertEqual(api.call_args_list[-2:], [
-            call("/app/installations/8/access_tokens", "jwt", {"repositories": ["component", "server"],
-                                                              "permissions": permissions}),
-            call("/app/installations/9/access_tokens", "jwt", {"repositories": ["library"],
-                                                              "permissions": {**permissions, "workflows": "write"}}),
-        ])
+    def test_deployment_mints_an_unrestricted_installation_token(self):
+        for config, discovery in ((CONFIG, f"/repos/{REPO}/installation"),
+                                  ({**CONFIG, "installation_id": 8}, "/app/installations/8")):
+            with self.subTest(discovery=discovery), patch.object(github_app, "sign", return_value="jwt"), \
+                    patch.object(github_app, "api", side_effect=[
+                        {"slug": "example-app"}, {"app_slug": "example-app", "id": 8},
+                        {"token": "app-token"},
+                    ]) as api:
+                self.assertEqual("app-token", github_app.deployment_token(config))
+                self.assertEqual((discovery, "jwt"), api.call_args_list[1].args)
+                api.assert_called_with("/app/installations/8/access_tokens", "jwt", {})
 
-    def test_developer_commands_receive_app_auth_and_git_does_not_send_it_to_other_repositories(self):
-        with patch.object(github_app, "load_config", return_value=CONFIG), \
-                patch.object(github_app, "developer_tokens", return_value={REPO: "fixture-token"}), \
-                developer_environment({"PATH": os.environ["PATH"]}, [REPO]) as env:
+    def test_managed_codex_receives_app_auth_for_the_installation(self):
+        with patch.object(github_app, "configured", return_value=True), \
+                patch.object(github_app, "load_config", return_value=CONFIG), \
+                patch.object(github_app, "deployment_token", return_value="fixture-token"), \
+                developer_environment({"PATH": os.environ["PATH"], "GH_TOKEN": "personal"}, []) as env:
             self.assertEqual("fixture-token", env["GH_TOKEN"])
             config = Path(env["GH_CONFIG_DIR"])
             self.assertTrue(config.is_dir())
-            git = ["git", "config", "--get-urlmatch", "http.extraHeader"]
-            scoped = subprocess.run([*git, f"https://github.com/{REPO}.git"], env=env, text=True, capture_output=True)
-            unrelated = subprocess.run([*git, f"https://github.com/{REPO}-another.git"], env=env, capture_output=True)
-            self.assertEqual(0, scoped.returncode)
-            self.assertIn("Authorization: Basic ", scoped.stdout)
-            self.assertEqual(1, unrelated.returncode)
+            self.assertEqual(config, Path(env["GIT_EXEC_PATH"]))
+            self.assertTrue(os.access(config / "git-remote-https", os.X_OK))
+            result = subprocess.run(["git", "config", "--list"], env=env, text=True, capture_output=True, check=True)
+            self.assertNotIn("fixture-token", result.stdout)
+            self.assertNotIn("Authorization: Basic", result.stdout)
         self.assertFalse(config.exists())
 
-    def test_ordinary_gh_dispatches_to_the_matching_app_installation(self):
+    def test_configured_gh_fails_before_invoking_cli_when_app_auth_fails(self):
+        with tempfile.TemporaryDirectory() as path, patch.object(github_app, "configured", return_value=True), \
+                patch.object(profile_github.shutil, "which", return_value="/usr/bin/gh"), \
+                patch.object(profile_github, "mint", side_effect=ValueError("App authentication failed")), \
+                patch.object(profile_github.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "App authentication failed"):
+                profile_github.cli(Path(path), "gh", ["issue", "list"])
+        run.assert_not_called()
+
+    def test_https_transport_uses_the_app_for_wiki_and_preserves_other_hosts(self):
+        with patch.dict(os.environ, {"HERMES_GIT_EXEC_PATH": "/git-core"}), \
+                patch.object(profile_github.os, "execve") as execute:
+            mint = Mock(return_value="fixture-token")
+            profile_github.https_transport(mint, "origin", "https://personal@github.com/owner/project.wiki.git")
+            mint.assert_called_once_with()
+            command, argv, env = execute.call_args.args
+            self.assertEqual("/git-core/git-remote-https", command)
+            self.assertEqual("https://github.com/owner/project.wiki.git", argv[-1])
+            self.assertTrue(any(value.startswith("Authorization: Basic ") for value in env.values()))
+            mint.reset_mock()
+            profile_github.https_transport(mint, "origin", "https://elsewhere.test/owner/project.git")
+            mint.assert_not_called()
+            self.assertEqual(os.environ, execute.call_args.args[2])
+
+    def test_git_dispatches_the_wiki_transport_from_a_profile_shell(self):
+        source = Path(profile_github.__file__).parent
         with tempfile.TemporaryDirectory() as path:
-            binary = Path(path) / "gh"
-            binary.write_text('#!/bin/sh\nprintf "%s\\n" "$GH_TOKEN" "$@"\n')
-            binary.chmod(0o700)
-            tokens = {REPO: "first-token", "second/library": "second-token"}
-            with patch.object(github_app, "load_config", return_value=CONFIG), \
-                    patch.object(github_app, "developer_tokens", return_value=tokens), \
-                    developer_environment({"PATH": path + os.pathsep + os.environ["PATH"]}, list(tokens)) as env:
-                for args in (["pr", "edit", "7", "--repo", "second/library"],
-                             ["pr", "view", "https://github.com/second/library/pull/7"],
-                             ["api", "repos/second/library/pulls/7"]):
-                    output = subprocess.check_output(["gh", *args], env=env, text=True).splitlines()
-                    self.assertEqual(["second-token", *args], output)
+            home = Path(path) / ".hermes-local"
+            code = home / "kanban-workflow/code"
+            shutil.copytree(source / "code/github-bin", code / "github-bin")
+            shutil.copyfile(source / "code/github-shell.sh", code / "github-shell.sh")
+            shutil.copyfile(source / "profile_github.py", code / "profile_github.py")
+            (code / "github_app.py").write_text(
+                "from contextlib import nullcontext\n"
+                "def configured(home): return True\n"
+                "def app_callback(): return nullcontext()\n"
+                "def load_config(path): return {}\n"
+                "def deployment_token(config): return 'fixture-token'\n"
+            )
+            python = home / "workflow-venv/bin/python"
+            python.parent.mkdir(parents=True)
+            python.symlink_to(sys.executable)
+            transport = Path(path) / "git-remote-https"
+            transport.write_text(
+                '#!/bin/sh\n'
+                'test "$2" = https://github.com/example/test.wiki.git || exit 1\n'
+                'header=$(git config --get-urlmatch http.extraHeader "$2")\n'
+                'test "$header" = "Authorization: Basic eC1hY2Nlc3MtdG9rZW46Zml4dHVyZS10b2tlbg==" || exit 2\n'
+                'read -r request\n'
+                'test "$request" = capabilities || exit 3\n'
+                'printf "\\n"\n'
+                'read -r request\n'
+                'test "$request" = list || exit 4\n'
+                'printf "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/master\\n\\n"\n'
+            )
+            transport.chmod(0o700)
+            result = subprocess.run(
+                ["bash", "-c", '. "$1"; git ls-remote https://github.com/example/test.wiki.git', "architect",
+                 str(code / "github-shell.sh")],
+                cwd=path, text=True, capture_output=True, env={**os.environ, "GIT_EXEC_PATH": path},
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(f"{'a' * 40}\trefs/heads/master\n", result.stdout)
+
+    def test_approval_opt_in_appends_only_write_keys_for_deployment_profiles(self):
+        import deployment
+
+        with tempfile.TemporaryDirectory() as path, patch.object(deployment, "hermes") as hermes:
+            root = Path(path)
+            home = root / ".hermes-local"
+            architect = home / "profiles/architect"
+            architect.mkdir(parents=True)
+            (home / "config.yaml").write_text("command_allowlist: [some-local-rule]\n")
+            (architect / "config.yaml").write_text(json.dumps({"command_allowlist": list(profile_github.APPROVALS)}))
+            profile_github.approve_writes(home)
+            hermes.assert_called_once_with(root, "config", "set", "command_allowlist",
+                                           json.dumps(["some-local-rule", *profile_github.APPROVALS]), profile="default")
 
     def test_worker_stops_before_opening_credentials(self):
         with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "t_123"}):

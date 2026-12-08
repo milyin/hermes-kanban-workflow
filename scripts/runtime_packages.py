@@ -15,7 +15,7 @@ from field_service_settings import PROFILE, directions
 WORKFLOW_FILES = (
     "codex_runner.py", "codex_session.py", "repository.py", "kanban.py", "github_app.py", "roles.py", "role_evidence.py",
     "publication.py", "references.py", "components.py", "worker_sandbox.py", "worker_github.py", "evidence_only.py",
-    "board_settings.py",
+    "board_settings.py", "profile_github.py",
 )
 PROJECT_FILES = (
     "deployment.py", "field_service.py", "field_service_settings.py", "hermes_dashboard.py", "profile_names.py",

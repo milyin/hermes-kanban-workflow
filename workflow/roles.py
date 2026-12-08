@@ -1027,11 +1027,14 @@ def private_role_directory(home):
 
 
 def fresh_role_chat(role, context, instructions, env, *, toolsets, timeout=900):
+    from profile_github import command_path
+
     argv = ["hermes", "-p", role, "chat", "--in", str(context)]
     if toolsets is not None:
         argv.extend(["--toolsets", toolsets])
     argv.extend(["--oneshot", "--format", "stream-json", "-q", instructions])
     try:
+        env = command_path(env, hermes_home())
         output = command(argv, cwd=context, env={**env, "TERMINAL_CWD": str(context)}, timeout=timeout)
     except WorkflowError as error:
         if str(error).partition("\n")[0] == "hermes: Error: invalid_params":

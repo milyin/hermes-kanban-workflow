@@ -165,6 +165,7 @@ def cmd_install(args):
     retired_toolsets = {"hermes_workprompt", *retired_native_toolsets}
     # Hermes can register a distribution that owns only SOUL.md without creating config.yaml.
     installed = sorted(set(installed_profile_names(home)) | distributions.keys())
+    github_shell = str(destination / "code/github-shell.sh")
     provider = getattr(args, "provider", None)
     for profile in installed:
         profile_home = profile_directory(home, profile)
@@ -172,6 +173,14 @@ def cmd_install(args):
         profile_config = [*profile_cli, "config", "set"]
         distribution = distributions.get(profile)
         settings = read_yaml(profile_home / "config.yaml") or {}
+        terminal = settings.get("terminal") or {}
+        init_files = terminal.get("shell_init_files")
+        if not isinstance(init_files, list):
+            init_files = []
+        if github_shell not in init_files:
+            if not init_files and terminal.get("auto_source_bashrc", True):
+                init_files = ["~/.profile", "~/.bash_profile", "~/.bashrc"]
+            command([*profile_config, "terminal.shell_init_files", json.dumps([*init_files, github_shell])], env=env)
         model = settings.get("model")
         if distribution is not None and provider and (model is None or isinstance(model, dict)):
             current_model = model or {}

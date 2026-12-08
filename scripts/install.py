@@ -419,6 +419,8 @@ def select_github_app(home):
 
         config = {"app_id": ask("GitHub App ID (numeric)", identity.get("app_id", ""), app_id),
                   "slug": ask("GitHub App slug (without [bot])", identity.get("slug", ""), app_slug)}
+        if config["app_id"] == identity.get("app_id") and "installation_id" in identity:
+            config["installation_id"] = identity["installation_id"]
         allowed = defaults.get("repositories") or [entry["url"] for entry in project_repositories(home)["repositories"]]
         config["repositories"] = ask("GitHub repositories for App publication (owner/repo, comma-separated)",
                                      ", ".join(allowed), repositories)

@@ -457,7 +457,7 @@ def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, n
     if report_args is not None:
         repositories = work.get("allowed_pr_repositories") or []
     environment = codex_env(cwd, managed=bool(sandbox) or bool(repositories))
-    with developer_environment(environment, repositories) as env, app_server(
+    with developer_environment(environment, repositories, home=hermes_home()) as env, app_server(
         cwd, env, log_path, lease_fd=lease.fileno(), **options,
     ) as (client, endpoint):
         if thread:

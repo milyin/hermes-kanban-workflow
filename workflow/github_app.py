@@ -76,8 +76,8 @@ def private_file(path):
 
 def validate_project_config(config):
     required = {"app_id", "slug", "repositories"}
-    if not isinstance(config, dict) or set(config) != required:
-        raise ValueError("Project github-app.yaml accepts app_id, slug, and repositories")
+    if not isinstance(config, dict) or not required <= config.keys() <= required | {"installation_id"}:
+        raise ValueError("Project github-app.yaml accepts app_id, slug, and repositories, with optional installation_id")
     app_id = config["app_id"]
     slug = config["slug"]
     allowed = config["repositories"]
@@ -90,7 +90,13 @@ def validate_project_config(config):
     repositories = sorted({repo.casefold() for repo in allowed})
     if len(repositories) != len(allowed):
         raise ValueError("List each GitHub App repository once")
-    return {"app_id": str(app_id), "slug": slug, "repositories": repositories}
+    settings = {"app_id": str(app_id), "slug": slug, "repositories": repositories}
+    if "installation_id" in config:
+        installation_id = config["installation_id"]
+        if type(installation_id) not in (str, int) or not re.fullmatch(r"[1-9][0-9]*", str(installation_id)):
+            raise ValueError("Provide a numeric GitHub App installation_id")
+        settings["installation_id"] = int(installation_id)
+    return settings
 
 
 def project_key_location(home, *, create_directory=False):
@@ -183,7 +189,11 @@ def urlsafe(data):
 
 
 def command_env():
-    return {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "SYSTEMROOT") if key in os.environ}
+    env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "SYSTEMROOT") if key in os.environ}
+    shim = str(Path(__file__).resolve().with_name("github-bin"))
+    if "PATH" in env:
+        env["PATH"] = os.pathsep.join(entry for entry in env["PATH"].split(os.pathsep) if entry != shim)
+    return env
 
 
 def sign(config):
@@ -245,37 +255,41 @@ def request_installation_token(jwt, installation, repositories, requested):
     missing = [permission for permission in requested if granted.get(permission) != "write"]
     if missing:
         raise ValueError("GitHub App requires write permission for " + ", ".join(sorted(missing)))
+    return access_token(response)
+
+
+def access_token(response):
     token = response.get("token")
     if not isinstance(token, str) or not token or any(char.isspace() for char in token):
         raise ValueError("GitHub did not return a usable App installation token")
     return token
 
 
-def developer_tokens(config, repositories):
-    """Mint a token per installation for the writable repositories on this card."""
+def deployment_token(config):
+    """Use the deployment's installation grants in full for ordinary GitHub commands."""
     host_only()
-    allowed = {name.casefold() for name in config["repositories"]}
-    if any(not valid_repo(repo) or repo.casefold() not in allowed for repo in repositories):
-        raise ValueError("A Developer PR repository is outside the GitHub App allowlist")
     jwt = sign(config)
     slug = config["slug"]
     if api("/app", jwt).get("slug") != slug:
-        raise ValueError("The private key did not authenticate the configured App identity")
-    installations = {}
-    for repository in sorted(set(repositories)):
-        installation = api(f"/repos/{repository}/installation", jwt)
-        if installation.get("app_slug") != slug or installation.get("suspended_at"):
-            raise ValueError(f"The configured GitHub App installation is inactive for {repository}")
-        _, group = installations.setdefault(installation["id"], (installation, []))
-        group.append(repository)
-    tokens = {}
-    for installation, group in installations.values():
-        permissions = dict.fromkeys(("contents", "pull_requests"), "write")
-        if (installation.get("permissions") or {}).get("workflows") == "write":
-            permissions["workflows"] = "write"
-        token = request_installation_token(jwt, installation, group, permissions)
-        tokens.update(dict.fromkeys(group, token))
-    return tokens
+        raise ValueError("The private key did not authenticate the configured GitHub App identity")
+    installation_id = config.get("installation_id")
+    path = (f"/app/installations/{int(installation_id)}" if installation_id is not None
+            else f"/repos/{config['repositories'][0]}/installation")
+    installation = api(path, jwt)
+    if installation.get("app_slug") != slug or installation.get("suspended_at"):
+        raise ValueError("The configured GitHub App installation is inactive")
+    return access_token(api(f"/app/installations/{int(installation['id'])}/access_tokens", jwt, {}))
+
+
+def configured(home):
+    from project_policy import recorded_repository
+
+    repository = recorded_repository(home)
+    path = (repository / "github-app.yaml" if repository is not None
+            else home / "kanban-workflow/github-app.yaml")
+    if repository is not None and not repository.is_dir():
+        raise ValueError("The bound project workflow checkout is unavailable")
+    return path.exists() or path.is_symlink()
 
 
 def clean_env():

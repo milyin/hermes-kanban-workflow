@@ -43,7 +43,8 @@ class InstallRefreshTest(unittest.TestCase):
             "profiles/architect/projects.db": b"existing project registry",
             "profiles/architect/memories/MEMORY.md": b"Verified architecture notes.\n",
             "profiles/architect/skills/operator-custom/SKILL.md": b"An operator's custom skill.\n",
-            "profiles/custom-planning/config.yaml": b"platform_toolsets:\n  cli: [terminal, file]\n",
+            "profiles/custom-planning/config.yaml": (b"platform_toolsets:\n  cli: [terminal, file]\n"
+                                                     b"terminal:\n  shell_init_files: [/custom/init.sh]\n"),
             "profiles/custom-planning/SOUL.md": b"An operator's custom prompt.\n",
             "profiles/opted-out/config.yaml": b"plugins:\n  disabled: [hermes-kanban-role]\n",
             "scripts/hermes-kanban-architect.sh": b"An existing launcher for a scheduled profile.\n",
@@ -81,6 +82,7 @@ class InstallRefreshTest(unittest.TestCase):
         python.touch()
 
         toolsets = {}
+        shell_init = {}
         enabled_plugins = set()
 
         def hermes_command(argv, *, env):
@@ -92,6 +94,8 @@ class InstallRefreshTest(unittest.TestCase):
                 elif argv[5].startswith("platform_toolsets."):
                     self.assertEqual(["config", "set"], argv[3:5])
                     toolsets[argv[2], argv[5]] = json.loads(argv[6])
+                elif argv[5] == "terminal.shell_init_files":
+                    shell_init[argv[2]] = json.loads(argv[6])
                 else:
                     self.fail(f"Unexpected Hermes config change: {argv}")
                 return
@@ -127,8 +131,12 @@ class InstallRefreshTest(unittest.TestCase):
             context.enter_context(redirect_stdout(StringIO()))
             install.install(workspace, "update", True)
         runner.assert_called_once()
-        self.assertEqual(11, command.call_count)
+        self.assertEqual(18, command.call_count)
         self.assertEqual({"default", *roles, "custom-planning"}, enabled_plugins)
+        github_shell = str(home / "kanban-workflow/code/github-shell.sh")
+        self.assertEqual({"default", *roles, "custom-planning", "opted-out"}, shell_init.keys())
+        self.assertEqual(["/custom/init.sh", github_shell], shell_init["custom-planning"])
+        self.assertEqual(["~/.profile", "~/.bash_profile", "~/.bashrc", github_shell], shell_init["architect"])
         self.assertEqual({("architect", "platform_toolsets.cli"):
                           ["web", "kanban", "terminal", "file", "skills", "hermes_kanban_memory"]}, toolsets)
         plugin = home / "profiles/custom-planning/plugins/hermes-kanban-role"

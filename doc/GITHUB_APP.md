@@ -1,6 +1,6 @@
-# Publish project work as a GitHub App
+# Use the deployment GitHub App
 
-Codex uses ordinary `git` and `gh` commands to publish tested work and open or update the card’s draft pull requests. The launcher supplies temporary App authentication for the card’s writable repositories. GitHub attributes those actions to the App bot. Pushing a Git commit preserves its recorded author and committer.
+When an App is configured, every installed profile uses it for ordinary `gh` and GitHub HTTPS `git` commands in the local Hermes terminal, including scheduled runs. Use HTTPS remotes such as `https://github.com/example/service.git`. The host obtains short-lived credentials for these commands and supplies an installation token when launching managed Codex. The PEM stays on the Hermes host. If authentication fails, the command reports the error and stops. GitHub attributes authenticated actions to the App bot. Git commits retain their recorded author and committer.
 
 ## Set up the installation
 
@@ -19,7 +19,7 @@ slug: example-project-app
 repositories: [example/service, example/component]
 ```
 
-The publisher reads the current `github-app.yaml` when it runs. Commit edits to record them in Git. The App’s GitHub installation grants, repository allowlist and project delivery rules all apply. [Project settings](PROJECT.md#edit-project-settings)
+The runtime reads the current `github-app.yaml` when it authenticates. Commit edits to record them in Git. Ordinary commands use the installation’s full GitHub permissions and repository access. Set the optional numeric `installation_id` to select the deployment’s installation explicitly. Older configurations use the installation for the first repository in the alphabetically sorted list. The `repositories` list also scopes the workflow’s managed publication and merge tools, which keep their project delivery checks. [Project settings](PROJECT.md#edit-project-settings)
 
 If you deferred the key, rerun interactive `init` and choose `import`. You can also provision it manually from a local PEM in the project shell. The installer stores imported keys in the same private host directory (mode `0700`) with file mode `0600`.
 
@@ -35,10 +35,27 @@ From the project shell, check the installation on each PR publication target.
 "$HERMES_HOME/workflow-venv/bin/python" "$HERMES_HOME/kanban-workflow/github_app.py" check example/component
 ```
 
-The check requests a short-lived installation token with Contents and Pull requests write access scoped to one repository. Publication uses the configured App and stops if App authentication fails.
+The check requests a short-lived installation token with Contents and Pull requests write access scoped to one repository.
+
+## Opt in to unattended GitHub writes
+
+From the project shell, the deployment operator can add Hermes’ Git and GitHub write approval rules to all installed profiles.
+
+```sh
+"$HERMES_KANBAN_HOME/workflow-venv/bin/python" \
+  "$HERMES_KANBAN_HOME/kanban-workflow/profile_github.py" approve-writes
+```
+
+This adds rule names to each profile’s `command_allowlist`, preserving existing entries and approval modes. It covers the scheduled Wiki push `git push origin HEAD:master` and other Git and GitHub writes that Hermes flags. Hermes matches Git push rules by command and ref, so the rules also apply when a remote such as `origin` points to another Git host. GitHub repository permissions and branch rules still apply. Remove the added entries from the deployment’s profile configs to revoke the approvals. After adding a profile directly in Hermes, refresh the workflow to install its terminal setup and repeat the opt-in if the new profile should receive the approvals. [Hermes approval configuration](https://hermes-agent.nousresearch.com/docs/user-guide/security#permanent-allowlist)
+
+## Verify an Architect Wiki write
+
+Use a disposable repository with Issues enabled and an initialized Wiki. Give the deployment App Issues write and Contents write on that repository. From an Architect run, create an issue or comment and check its author for the App’s `[bot]` login. `gh api /installation/repositories --jq '.repositories[].full_name'` can also confirm the installation’s repository access.
+
+Run a scheduled Architect test that clones the disposable Wiki over HTTPS, commits a uniquely named report, pushes to the Wiki’s current default branch, and reads the report back from a fresh clone. Record any Hermes refusal before the command runs separately from a GitHub response returned by the Git transport. GitHub documents installation tokens for HTTPS Git access. Wiki write support remains unverified by this workflow’s live tests. [GitHub App installation authentication](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation)
 
 ## Draft pull requests
 
-The Developer run receives short-lived App installation tokens for the approved PR repositories. The App private key stays in the launcher. Allow `github.com` and `api.github.com` in the project’s Codex network policy so `git` and `gh` can publish. Codex reports the draft links in its result. The Developer passes those links to the Reviewer, who opens each PR on GitHub and records the head reviewed.
+Allow `github.com` and `api.github.com` in the project’s Codex network policy so `git` and `gh` can publish. Codex reports the draft links in its result. The Developer passes those links to the Reviewer, who opens each PR on GitHub and records the head reviewed.
 
 If a push succeeds but draft creation is interrupted, Codex can resume the same checkout and finish the draft. If draft evidence needs repair, the Coordinator can return the card through Kanban so the Developer can verify the published head and update the draft. Review completion makes accepted heads ready for the human operator.
