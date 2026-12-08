@@ -379,7 +379,7 @@ def cancel_run(_number, _frame):
 
 
 def allowlist_block(log_path, error="", *, sandbox=None):
-    if sandbox is not None and sandbox["network"]["mode"] == "direct":
+    if sandbox is not None and sandbox["network"]["direct"]:
         return None
     denied = set(NETWORK_DENIAL.findall(error) + PROXY_DENIAL.findall(error))
     network_disabled = sandbox is not None and not sandbox["network"]["enabled"]
@@ -399,7 +399,7 @@ def allowlist_block(log_path, error="", *, sandbox=None):
     if sandbox is not None:
         repository = workprompt_repository()
         config = repository / POLICY_PATH if repository else POLICY_PATH
-        enable = "set network.enabled to true and network.mode to limited, then " if network_disabled else ""
+        enable = "set network.enabled to true, then " if network_disabled else ""
         guidance = (f"To restore Codex network access, edit the allowlist in {config}. "
                     f"In that file, {enable}set {', '.join(hosts)} to allow under network.domains. "
                     "Save and commit the change, then unblock the card for a new run.")

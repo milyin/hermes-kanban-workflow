@@ -57,7 +57,7 @@ For older runs that saved a tested commit without publishing it, return the card
 
 Summarize the result in `kanban_request_review`. Use the card’s review destination or the default in the project workflow’s `board.yaml`. For rework, use the reviewer already recorded on the card. Include the PR links or the local deliverable. If the requested result is missing, block with a concrete reason.
 
-When the worker’s network policy blocks a required host, the Developer names the host and asks the operator to allow it under `network.domains` in the installed project workflow checkout’s `codex-sandbox.yaml`. If outbound access is disabled, the request also specifies `network.enabled: true` and `network.mode: limited`. Keep separate failures in the report. After the operator saves the edit, the next worker launch reads the new settings. A running worker keeps its current permissions.
+When the worker’s network policy blocks a required host, the Developer names the host and asks the operator to allow it under `network.domains` in the installed project workflow checkout’s `codex-sandbox.yaml`. If outbound access is disabled, the request also specifies `network.enabled: true`. Include the failing command and exact error on the card so the Coordinator can diagnose it. The next worker launch reads saved policy changes. A running worker keeps its current permissions.
 
 The Reviewer assesses the live PRs or the local deliverable. For PRs, the review records the exact heads accepted in `approved_prs`. The Coordinator checks those heads on GitHub before marking a draft ready or merging.
 

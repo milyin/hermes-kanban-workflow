@@ -11,7 +11,7 @@ POLICY_PATH = "codex-sandbox.yaml"
 DEFAULT_POLICY = {
     "version": 1,
     "filesystem": "workspace",
-    "network": {"enabled": False, "mode": "limited", "allow_local_binding": False, "domains": {}},
+    "network": {"enabled": False, "direct": False, "allow_local_binding": False, "domains": {}},
 }
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 DOMAIN = re.compile(rf"(?:\*\.)?{LABEL}(?:\.{LABEL})*", re.ASCII)
@@ -25,12 +25,14 @@ def validate_policy(data):
     if data["filesystem"] not in ("workspace", "read-only"):
         raise ValueError("Codex sandbox filesystem must be workspace or read-only")
     network = data["network"]
-    if not isinstance(network, dict) or set(network) != {"enabled", "mode", "allow_local_binding", "domains"}:
-        raise ValueError("Codex sandbox network requires only enabled, mode, allow_local_binding and domains")
+    required = {"enabled", "allow_local_binding", "domains"}
+    if not isinstance(network, dict) or not required <= network.keys() <= required | {"direct"}:
+        raise ValueError("Codex sandbox network requires enabled, allow_local_binding and domains, with optional direct")
     if type(network["enabled"]) is not bool or type(network["allow_local_binding"]) is not bool:
         raise ValueError("Codex sandbox network enabled and allow_local_binding must be boolean")
-    if network["mode"] not in ("limited", "full", "direct"):
-        raise ValueError("Codex sandbox network mode must be limited, full, or direct")
+    direct = network.get("direct", False)
+    if type(direct) is not bool:
+        raise ValueError("Codex sandbox network direct must be boolean")
     if not isinstance(network["domains"], dict):
         raise ValueError("Codex sandbox domains must map host patterns to allow or deny")
     domains = {}
@@ -41,9 +43,11 @@ def validate_policy(data):
         if canonical in domains:
             raise ValueError("Codex sandbox domains must be unique ignoring case")
         domains[canonical] = action
-    if network["enabled"] and network["mode"] != "direct" and "allow" not in domains.values():
+    if network["enabled"] and not direct and "allow" not in domains.values():
         raise ValueError("Enabling the Codex sandbox network requires at least one allowed domain")
-    return {**data, "network": {**network, "domains": dict(sorted(domains.items()))}}
+    return {**data, "network": {"enabled": network["enabled"], "direct": direct,
+                                "allow_local_binding": network["allow_local_binding"],
+                                "domains": dict(sorted(domains.items()))}}
 
 
 def toml_table(fields):
@@ -56,10 +60,12 @@ def toml_table(fields):
 def launch_configuration(policy, home, workspace, *, inspect_only=False, previous_profile=None, evidence_paths=()):
     policy = validate_policy(policy)
     filesystem = "read-only" if inspect_only else policy["filesystem"]
-    network = {**policy["network"], "allow_upstream_proxy": False}
-    direct = network["mode"] == "direct"
+    network = policy["network"]
+    direct = network.pop("direct")
     if direct:
         network = {"enabled": network["enabled"]}
+    else:
+        network.update(mode="full", allow_upstream_proxy=False)
     if inspect_only or (evidence_paths and not direct):
         network["enabled"] = False
     private = ("kanban-workflow", "config.yaml", ".env", "auth.json", "credentials", "state.db",
