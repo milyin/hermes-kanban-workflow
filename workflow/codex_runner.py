@@ -40,7 +40,6 @@ PROXY_DENIAL = re.compile(
     r'"status"\s*:\s*"blocked"\s*,\s*"host"\s*:\s*"([a-z0-9.-]+)"\s*,\s*"reason"\s*:\s*"not_allowed"',
     re.IGNORECASE,
 )
-METHOD_DENIAL = re.compile(r'method not allowed in limited mode|"reason"\s*:\s*"method_not_allowed"', re.IGNORECASE)
 
 HOST_CONNECTION_FAILURE = re.compile(
     r"""(?:could not resolve host:\s*|(?:could not|couldn't|cannot|failed to|unable to|error)\s+"""
@@ -483,9 +482,6 @@ def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, n
             report = read_report(client.messages.get(initial), links_only=True)
     if (not operator_attached and not evidence_paths and initial_turn["status"] == "completed"
             and report and report["status"] == "blocked"):
-        if METHOD_DENIAL.search(report["summary"]):
-            return {"status": "blocked", "reason": "Codex's network proxy refused the HTTP method. "
-                    "Check the active proxy policy before launching a new process.\n\n" + report["summary"].strip()}
         if denial := allowlist_block(log_path, report["summary"], sandbox=sandbox):
             return denial
     # A recovered command denial is not a blocker for a verified completed turn.

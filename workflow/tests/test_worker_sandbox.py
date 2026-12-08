@@ -182,29 +182,23 @@ class WorkerSandboxTest(unittest.TestCase):
                                "network.domains", report["summary"]):
                     self.assertIn(detail, block["reason"])
 
-    def test_only_explicit_http_method_denial_is_attributed_to_the_proxy(self):
-        errors = (('POST /graphql: Method not allowed in limited mode (403)', True),
-                  ('git push: RPC failed; HTTP 403', False))
-        for error, method_denied in errors:
+    def test_blocked_worker_report_preserves_the_original_http_error(self):
+        for error in ('POST /graphql: Method not allowed in limited mode (403)',
+                      'POST /graphql: {"reason":"method_not_allowed"}\nHTTP 403',
+                      'git push: RPC failed; HTTP 403'):
             with self.subTest(error=error), TemporaryDirectory() as folder:
                 home = Path(folder).resolve()
-                client = Mock(completed={"turn": {"status": "completed"}})
+                report = {"status": "blocked", "summary": error, "verification": "",
+                          "pr_url": None, "artifacts": []}
+                client = Mock(completed={"turn": {"status": "completed"}}, messages={"turn": json.dumps(report)})
                 client.open_thread.return_value = "thread"
                 client.start_turn.return_value = "turn"
-                report = {"status": "blocked", "summary": error}
                 with patch.object(codex_runner, "app_server", return_value=nullcontext((client, None))), \
                         patch.object(codex_runner, "hermes_home", return_value=home), \
-                        patch.object(codex_runner, "read_report", return_value=report), \
                         patch.object(codex_runner, "wait_for_handoff", return_value=False):
-                    args = home, 1, {"cwd": str(home)}, "instruction", "model", home / "log", Mock()
-                    if method_denied:
-                        result = codex_runner.run_codex(*args)
-                        self.assertEqual("blocked", result["status"])
-                        self.assertIn("proxy refused the HTTP method", result["reason"])
-                        self.assertIn(error, result["reason"])
-                    else:
-                        with self.assertRaisesRegex(WorkflowError, error):
-                            codex_runner.run_codex(*args)
+                    with self.assertRaises(WorkflowError) as failure:
+                        codex_runner.run_codex(home, 1, {"cwd": str(home)}, "instruction", "model", home / "log", Mock())
+                self.assertEqual(error, str(failure.exception))
 
     def test_an_outage_on_an_allowed_host_does_not_suggest_an_allowlist_change(self):
         policy = {**DEFAULT_POLICY, "network": {**DEFAULT_POLICY["network"],
