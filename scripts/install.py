@@ -531,19 +531,21 @@ def shell_entry_command(launcher):
 
 
 def show_next_steps(settings_file, launcher=None):
-    print(f"\nInstallation prepared. Dashboard settings saved to {settings_file}")
+    print(f"\nProject initialized. Dashboard settings saved to {settings_file}")
+    print("Hermes model readiness: unverified.")
+    print("Codex model readiness: unverified.")
     print("\nOpen the project shell.")
     print(f"  {shell_entry_command(launcher)}")
     print("Your prompt will show (hermes). Type exit to return to your previous shell.")
     print("\nCheck the shared Hermes login for the Hermes profiles.")
     print(f"  hermes -p default auth status {HERMES_PROVIDER}")
-    print("If Hermes is logged out, sign in once for the profiles.")
+    print("If Hermes is logged out, complete device-code sign-in once for the profiles.")
     print(f"  hermes -p default auth add {HERMES_PROVIDER} --type oauth")
     print("\nCheck the Codex CLI login used to do the work on cards.")
     print("  codex login status")
-    print("\nSign in to Codex if it is logged out.")
+    print("\nIf Codex is logged out, complete its own sign-in.")
     print("  codex login")
-    print("\nStart the Hermes gateway to run the scheduled jobs.")
+    print("\nAfter signing in, start the Hermes gateway to run the scheduled jobs.")
     print("  hermes gateway run")
 
 

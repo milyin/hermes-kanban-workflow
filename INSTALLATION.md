@@ -27,6 +27,22 @@ If you need to install Hermes, run its installer outside this repository. [Herme
 curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --non-interactive
 ```
 
+The official Hermes Agent installer's `--non-interactive` option skips its interactive setup. The project bootstrap below uses the already installed Hermes and Codex executables to initialize a project. [Hermes installer source](https://github.com/NousResearch/hermes-agent/blob/main/scripts/install.sh)
+
+## Initialize without a terminal
+
+Choose a dedicated destination and pass an empty `--workflow-repo` for local Git. From a downloaded copy, run this with stdin closed if desired.
+
+```bash
+bash bootstrap.sh --non-interactive --parent "/path/to/project" --workflow-repo '' </dev/null
+```
+
+The public bootstrap also accepts these flags when streamed with `curl` and `bash` as above. It needs access to the shared template and runtime dependencies. The local Git option creates the project workflow checkout and commits its defaults without a project remote. To use a GitHub project workflow repository instead, pass its name with `--workflow-repo` and arrange Git access before running setup. `--workflow-branch` defaults to `main`. A fresh unattended project uses the default models and CLI-only dashboard settings. The GitHub App wizard is skipped and both Field Service directions default to off.
+
+On success, the installer prints **Project initialized** and reports Hermes and Codex model readiness as **unverified**. The project files are ready for the separate sign-in steps below.
+
+If initialization stops, fix the reported prerequisite and retry with the same destination. Before the project workflow is bound, repeat the original command. If `.hermes-local/kanban-workflow/workprompts-root` already exists, rerun with the same `--parent` and `--non-interactive`, omitting `--workflow-repo` and `--workflow-branch` so setup uses the existing binding. Sign-in failures can be retried from the project shell without rerunning initialization.
+
 ## 2. Choose the project workflow repository
 
 At the repository prompt, press Enter to start with local Git, or enter a GitHub `owner/repo` name or clone URL. The starting branch defaults to `main`. If it is missing, setup starts from the remote’s default branch. Each installation gets a branch named `hermes-project/<installation-id>`. Setup commits missing defaults there and pushes the branch if you chose a GitHub repository.
@@ -65,7 +81,12 @@ The launcher prints the browser URL when the configured port is available to thi
 
 From the Kanban board, select **Workflow** to inspect default card routing, enabled scheduled roles, and the paths of their core and project prompts. Reload the tab after changing the project configuration or committing project prompts.
 
-Run the authentication commands printed by the installer from the project shell. The Hermes profiles share the installation's default Hermes login. If Hermes is logged out, sign in once with `hermes -p default auth add openai-codex --type oauth`. The Codex CLI that does the work on cards has its own session. Run `codex login` if its status reports that it is logged out. [Hermes profile authentication](https://hermes-agent.nousresearch.com/docs/user-guide/profiles)
+Use the project shell to check each login and sign in if needed.
+
+- **Hermes profiles.** Run `hermes -p default auth status openai-codex`. The profiles share the default Hermes login. If signed out, run `hermes -p default auth add openai-codex --type oauth`, then open the displayed URL, sign in and enter the device code. Hermes supports API keys for other providers. The workflow initializes the `openai-codex` provider, which uses ChatGPT OAuth. [Hermes credential commands](https://hermesagent.com/docs/user-guide/features/credential-pools) · [Hermes profile authentication](https://hermes-agent.nousresearch.com/docs/user-guide/profiles)
+- **Codex CLI.** Run `codex login status`. For subscription access, run `codex login` and complete browser sign-in, or use `codex login --device-auth` when device-code sign-in is permitted and complete the browser step on another device. For API access, provision a key explicitly and pipe it to `codex login --with-api-key`, or supply it as `CODEX_API_KEY` to the individual `codex exec` invocation. The project shell sets `CODEX_HOME` to the project's `.hermes-local/codex` directory. [Codex authentication](https://learn.chatgpt.com/docs/auth?surface=cli) · [Non-interactive Codex](https://learn.chatgpt.com/docs/non-interactive-mode)
+
+To verify model readiness, run a test prompt in each CLI after signing in. For independent credential tests in a disposable project, test the Hermes OAuth login before provisioning the separate Codex CLI login.
 
 The installer installs Hermes’s bundled `sdlc-review` skill for the reviewer and disables automatic card decomposition.
 
