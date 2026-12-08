@@ -41,7 +41,7 @@ class WorkerSandboxTest(unittest.TestCase):
             self.assertIn("features.network_proxy=true", overrides)
             self.assertIn("-c", server_command(Path("/private/app.sock"), "inherit", overrides))
 
-    def test_legacy_proxy_modes_keep_all_host_rules(self):
+    def test_proxy_keeps_all_host_rules_when_resuming_a_saved_profile(self):
         with TemporaryDirectory() as folder:
             home = Path(folder).resolve()
             project = home / "project"
@@ -57,12 +57,6 @@ class WorkerSandboxTest(unittest.TestCase):
                                 "mode": "full", "allow_upstream_proxy": False}
             self.assertIn(f'"network" = {toml_table(expected_network)}', settings)
             self.assertIn(f"permissions.{old_profile}={settings}", overrides)
-            for mode in ("limited", "full"):
-                with self.subTest(mode=mode):
-                    legacy = {**policy, "network": {**network, "mode": mode}}
-                    self.assertEqual({**network, "direct": False}, validate_policy(legacy)["network"])
-                    self.assertEqual((profile, overrides), launch_configuration(
-                        legacy, home, project, previous_profile=old_profile))
             for purpose in ({"inspect_only": True}, {"evidence_paths": [project / "pinned"]}):
                 _, restricted = launch_configuration(policy, home, project, **purpose)
                 self.assertIn('"enabled" = false', "\n".join(restricted))
@@ -71,7 +65,6 @@ class WorkerSandboxTest(unittest.TestCase):
     def test_rejects_executable_fields_and_non_hosts(self):
         for policy in ({**DEFAULT_POLICY, "hooks": {}},
                        {**DEFAULT_POLICY, "filesystem": "danger-full-access"},
-                       {**DEFAULT_POLICY, "network": {**DEFAULT_POLICY["network"], "mode": "direct"}},
                        {**DEFAULT_POLICY, "network": {**DEFAULT_POLICY["network"], "direct": "true"}},
                        {**DEFAULT_POLICY, "network": {**DEFAULT_POLICY["network"], "proxy_url": "http://host"}},
                        {**DEFAULT_POLICY, "network": {**DEFAULT_POLICY["network"], "domains": {
@@ -80,6 +73,13 @@ class WorkerSandboxTest(unittest.TestCase):
             with self.subTest(policy=policy):
                 with self.assertRaises(ValueError):
                     validate_policy(policy)
+
+    def test_rejects_the_removed_network_mode_setting(self):
+        network = {"enabled": False, "allow_local_binding": False, "domains": {}}
+        for mode in ("limited", "full", "direct"):
+            policy = {**DEFAULT_POLICY, "network": {**network, "mode": mode}}
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "optional direct"):
+                validate_policy(policy)
 
     def test_worker_rereads_settings_without_a_commit_and_defaults_when_absent(self):
         with TemporaryDirectory() as folder:
@@ -132,10 +132,7 @@ class WorkerSandboxTest(unittest.TestCase):
             home = Path(folder).resolve()
             network = {"enabled": True, "allow_local_binding": False, "domains": {}}
             policy = {**DEFAULT_POLICY, "network": {**network, "direct": True}}
-            profile, overrides = launch_configuration(policy, home, home, evidence_paths=[home / "pinned"])
-            legacy = {**policy, "network": {**network, "mode": "direct"}}
-            self.assertEqual((profile, overrides), launch_configuration(
-                legacy, home, home, evidence_paths=[home / "pinned"]))
+            _, overrides = launch_configuration(policy, home, home, evidence_paths=[home / "pinned"])
             config = "\n".join(overrides)
             self.assertIn('"network" = {"enabled" = true}', config)
             self.assertIn(f'"{home / "config.yaml"}" = "deny"', config)

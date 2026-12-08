@@ -26,15 +26,11 @@ def validate_policy(data):
         raise ValueError("Codex sandbox filesystem must be workspace or read-only")
     network = data["network"]
     required = {"enabled", "allow_local_binding", "domains"}
-    if not isinstance(network, dict) or not required <= network.keys() <= required | {"direct", "mode"}:
+    if not isinstance(network, dict) or not required <= network.keys() <= required | {"direct"}:
         raise ValueError("Codex sandbox network requires enabled, allow_local_binding and domains, with optional direct")
     if type(network["enabled"]) is not bool or type(network["allow_local_binding"]) is not bool:
         raise ValueError("Codex sandbox network enabled and allow_local_binding must be boolean")
     direct = network.get("direct", False)
-    if "mode" in network:
-        if "direct" in network or network["mode"] not in ("limited", "full", "direct"):
-            raise ValueError("Use network.direct in place of the old network.mode setting")
-        direct = network["mode"] == "direct"
     if type(direct) is not bool:
         raise ValueError("Codex sandbox network direct must be boolean")
     if not isinstance(network["domains"], dict):
