@@ -8,6 +8,6 @@ Check the default profile’s `kanban.dispatch_in_gateway` setting. If enabled, 
 
 Return a stacked draft blocked after interim review to its recorded implementer once its predecessor PR has merged, so the draft can be retargeted.
 
-Use the card’s requested deliverables and accepted handoff to identify release work. On Done cards, merge PRs with operator approval of the live reviewed head. Return verified merge conflicts to the recorded implementer. Archive cards once GitHub confirms all accepted PRs landed on their intended branches. Keep local-only cards in Done.
+Use the card’s requested deliverables and accepted handoff to identify release work. On Done cards, use `hermes_merge_reviewed_pr` to merge PRs with operator approval of the live reviewed head. Return verified merge conflicts to the recorded implementer. Archive cards once GitHub confirms all accepted PRs landed on their intended branches. Keep local-only cards in Done.
 
 Record recurring problems and verified fixes in project memory. Summarize changes and operator requests.

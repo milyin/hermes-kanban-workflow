@@ -185,7 +185,7 @@ class RolesTest(unittest.TestCase):
                 patch.object(roles, "policy", return_value=MANIFEST), patch.object(roles, "show", return_value=card), \
                 patch.object(roles, "lock", return_value=nullcontext()), \
                 patch.object(roles, "pull_request", return_value=("example/project", "42", pull)), \
-                patch.object(roles, "app_gh", side_effect=mark_ready) as app:
+                patch.object(roles, "release_gh", side_effect=mark_ready) as app:
             with self.assertRaisesRegex(WorkflowError, "unapproved project base"):
                 roles.perform(args)
             pull.update(baseRefName="develop", headRefOid=OLD_HEAD)
@@ -196,7 +196,7 @@ class RolesTest(unittest.TestCase):
             ready = roles.perform(args)["pull_requests"][0]
             self.assertEqual({"status": "ready", "url": URL, "head": HEAD, "changed": True}, ready)
             self.assertFalse(roles.perform(args)["pull_requests"][0]["changed"])
-            app.assert_called_once_with("example/project", "pr", "ready", "42")
+            app.assert_called_once_with("example/project", "ready", "42")
 
     def test_stacked_candidate_needs_fresh_final_base_evidence(self):
         card = reviewed_card()
@@ -233,6 +233,19 @@ class RolesTest(unittest.TestCase):
                         roles.inspect_release(policy, URL, HEAD, merged=False)
         api.assert_not_called()
 
+    def test_coordinator_merge_passes_the_exact_reviewed_head_to_gh(self):
+        args = roles.parser().parse_args(["merge", "t_a", URL, "--method", "squash"])
+        card = reviewed_card()
+        landed = {"mergeCommit": {"oid": OLD_HEAD}}
+        with patch.object(roles, "policy", return_value=MANIFEST), patch.object(roles, "show", return_value=card), \
+                patch.object(roles, "lock", return_value=nullcontext()), \
+                patch.object(roles, "inspect_release", side_effect=[
+                    ("example/project", "42", {}), ("example/project", "42", landed),
+                ]) as inspect, patch.object(roles, "release_gh") as gh:
+            self.assertEqual({"status": "merged", "url": URL, "merge_sha": OLD_HEAD}, roles.release(args))
+        gh.assert_called_once_with("example/project", "merge", "42", "--squash", "--match-head-commit", HEAD)
+        self.assertEqual([False, True], [entry.kwargs["merged"] for entry in inspect.call_args_list])
+
     def test_reads_committed_project_workflow_document(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
@@ -260,32 +273,38 @@ class RolesTest(unittest.TestCase):
             with patch.object(codex_runner, "hermes_home", return_value=home):
                 self.assertEqual(worker_sandbox.DEFAULT_POLICY, codex_runner.worker_sandbox_policy())
 
-    def test_app_gh_cli_reads_bound_settings_again_on_each_command(self):
+    def test_release_runs_gh_directly_with_scoped_app_authentication(self):
         with TemporaryDirectory() as temporary:
             home = Path(temporary).resolve() / ".hermes-local"
             path = bound_app_settings(home)
             key = home / github_app.PROJECT_KEY
             key.parent.mkdir(mode=0o700)
             key.touch(mode=0o600)
+            personal = {"GH_TOKEN": "personal", "GH_CONFIG_DIR": "/personal", "GH_DEBUG": "api",
+                        "PATH": str(home / "kanban-workflow/code/github-bin") + os.pathsep + os.environ["PATH"]}
 
-            def invoke_cli(arguments, *, env):
-                with patch.object(sys, "argv", arguments[1:]):
-                    return github_app.main()
-
-            with patch.object(roles, "hermes_home", return_value=home), \
-                    patch.object(roles, "command", side_effect=invoke_cli), patch.object(github_app, "gh") as gh:
-                self.assertEqual(0, roles.app_gh("example/shared", "pr", "ready", "8"))
-                self.assertEqual("workflow-app", gh.call_args.args[0]["slug"])
-                self.assertEqual(str(key), gh.call_args.args[0]["private_key"])
+            with patch.dict(os.environ, personal), patch.object(roles, "hermes_home", return_value=home), \
+                    patch.object(github_app, "installation_token", return_value="app-token") as token, \
+                    patch.object(github_app, "run") as run:
+                roles.release_gh("example/shared", "ready", "8")
+                config, repository = token.call_args.args
+                self.assertEqual("workflow-app", config["slug"])
+                self.assertEqual(str(key), config["private_key"])
+                self.assertEqual("example/shared", repository)
+                self.assertEqual(["gh", "pr", "ready", "8", "--repo", repository], run.call_args.args[0])
+                env = run.call_args.kwargs["env"]
+                self.assertEqual("app-token", env["GH_TOKEN"])
+                self.assertNotEqual("/personal", env["GH_CONFIG_DIR"])
+                self.assertNotIn("GH_DEBUG", env)
+                self.assertNotIn(str(home / "kanban-workflow/code/github-bin"), env["PATH"].split(os.pathsep))
                 project_app_settings(path, "example/other", slug="renamed-app")
-                self.assertEqual(0, roles.app_gh("example/other", "pr", "ready", "8"))
-                self.assertEqual("renamed-app", gh.call_args.args[0]["slug"])
-                self.assertEqual(["example/other"], gh.call_args.args[0]["repositories"])
+                roles.release_gh("example/other", "ready", "8")
+                self.assertEqual("renamed-app", token.call_args.args[0]["slug"])
+                self.assertEqual(["example/other"], token.call_args.args[0]["repositories"])
                 path.unlink()
-                with patch("sys.stderr", new_callable=StringIO) as error:
-                    self.assertEqual(1, roles.app_gh("example/other", "pr", "ready", "8"))
-                self.assertIn("has no github-app.yaml", error.getvalue())
-                self.assertEqual(2, gh.call_count)
+                with self.assertRaisesRegex(ValueError, "has no github-app.yaml"):
+                    roles.release_gh("example/other", "ready", "8")
+                self.assertEqual(2, run.call_count)
 
     def test_scheduled_role_uses_a_clean_context_outside_the_dirty_workspace(self):
         manifest = {**MANIFEST, "slug": "example"}

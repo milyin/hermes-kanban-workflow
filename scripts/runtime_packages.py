@@ -14,7 +14,7 @@ from field_service_settings import PROFILE, directions
 
 WORKFLOW_FILES = (
     "codex_runner.py", "codex_session.py", "repository.py", "kanban.py", "github_app.py", "roles.py", "role_evidence.py",
-    "publication.py", "references.py", "components.py", "worker_sandbox.py", "worker_github.py", "evidence_only.py",
+    "publication.py", "references.py", "components.py", "worker_sandbox.py", "evidence_only.py",
     "board_settings.py", "profile_github.py",
 )
 PROJECT_FILES = (
@@ -26,7 +26,10 @@ LAUNCHER_FILES = {name: name for name in ("env.sh", ".hermes-env.sh", "update.sh
 LAUNCHER_FILES.update({name: f"workflow/{name}" for name in ("session.sh", "create-issue-task.sh")})
 PREVIOUSLY_UNPACKAGED = {*LAUNCHER_FILES, "hermes_dashboard.py", "runtime_packages.py", "runtime_sources.py",
                          "template_guard.py", "template_update.py"}
-RETIRED_BUILTINS = {"wiki_reports.py": "workflow/wiki_reports.py"}
+RETIRED_BUILTINS = {
+    "wiki_reports.py": "workflow/wiki_reports.py",
+    "worker_github.py": "workflow/worker_github.py",
+}
 
 
 @dataclass(frozen=True)

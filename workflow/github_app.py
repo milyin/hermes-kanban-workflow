@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Authenticate host-side publication with a repository-scoped GitHub App."""
+"""Authenticate the workflow as a GitHub App and publish verified Git candidates."""
 # Copyright (c) 2026
 
-import argparse
 import base64
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -12,7 +11,6 @@ from pathlib import Path
 import re
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
@@ -25,10 +23,6 @@ TASK_BRANCH = re.compile(r"kanban/t_[0-9a-f]+")
 APP_SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
 APP_ID = re.compile(r"[1-9][0-9]*|Iv[0-9A-Za-z.]+")
 PROJECT_KEY = Path("kanban-workflow/credentials/github-app.pem")
-GH_OPERATIONS = {
-    "pr": {"create", "edit", "ready", "merge", "comment", "close", "reopen"},
-    "issue": {"create", "edit", "comment", "close"},
-}
 APP_CALLBACK = ContextVar("github_app_callback", default=False)
 
 
@@ -292,14 +286,6 @@ def configured(home):
     return path.exists() or path.is_symlink()
 
 
-def clean_env():
-    """Retain the host's runtime settings while stripping personal auth and Git tracing."""
-    excluded = {"GH_HOST", "GH_CONFIG_DIR", "GH_REPO", "GH_DEBUG", "DEBUG", "GIT_CURL_VERBOSE",
-                "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
-    return {key: value for key, value in os.environ.items()
-            if key not in excluded and not key.startswith(("GIT_TRACE", "GIT_CONFIG", "GCM_TRACE"))}
-
-
 def run(args, *, env, capture=False, cwd=None):
     try:
         result = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
@@ -309,35 +295,6 @@ def run(args, *, env, capture=False, cwd=None):
     if result.returncode:
         raise ValueError(f"GitHub App {args[0]} command failed (status {result.returncode})")
     return result.stdout.strip() if capture else None
-
-
-def gh(config, repository, args):
-    args = list(args)
-    if len(args) < 2 or args[1] not in GH_OPERATIONS.get(args[0], set()):
-        raise ValueError("Use an allowed PR or issue operation")
-    group, operation, *options = args
-    if any(arg.startswith(("--repo", "--hostname", "-R", "--web", "-w")) for arg in options):
-        raise ValueError("The GitHub App command supplies the repository and uses the CLI transport")
-    if operation != "create" and (not options or not re.fullmatch(r"[1-9][0-9]*", options[0])):
-        raise ValueError("Use a numeric PR or issue identifier")
-    if group == "pr" and operation == "close" and any(arg.startswith(("--delete-branch", "-d")) for arg in options):
-        raise ValueError("Closing a pull request must preserve its branch")
-    if operation == "merge" and (
-        len(options) != 4 or options[1] not in {"--merge", "--squash", "--rebase"}
-        or options[2] != "--match-head-commit" or not COMMIT.fullmatch(options[3])
-    ):
-        raise ValueError("Merge requires a known method and --match-head-commit SHA")
-    if group == "issue":
-        token = installation_token(config, repository, required_permissions=("issues",))
-    else:
-        token = installation_token(config, repository)
-    with tempfile.TemporaryDirectory(prefix="hermes-github-config-") as config_dir:
-        output = run(["gh", *args, "--repo", repository], cwd=config_dir, capture=True, env={
-            **command_env(), "GH_CONFIG_DIR": config_dir, "GH_HOST": "github.com",
-            "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1",
-        })
-    if output:
-        print(output.replace(token, "[redacted]"))
 
 
 def git_env():
@@ -404,43 +361,3 @@ def push_candidate(checkout, repository, sha, branch, token):
              url, f"{sha}:refs/heads/{branch}"],
             env={**env, "GIT_ALLOW_PROTOCOL": "https", "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(objects),
                  "HERMES_APP_GIT_HEADER": f"Authorization: Basic {basic}"})
-
-
-def push(config, repository, sha, branch):
-    """Host CLI compatibility for publishing a SHA from the current checkout."""
-    host_only()
-    if not valid_repo(repository) or not COMMIT.fullmatch(sha) or not TASK_BRANCH.fullmatch(branch):
-        raise ValueError("GitHub App push requires a repository, a full commit SHA and its Kanban task branch")
-    url = f"https://github.com/{repository}.git"
-    if run(["git", "ls-remote", "--get-url", url], env=git_env(), capture=True) != url:
-        raise ValueError("The checkout rewrites the GitHub HTTPS URL")
-    push_candidate(Path.cwd(), repository, sha, branch, installation_token(config, repository))
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path)
-    parser.add_argument("operation", choices=("check", "gh", "push"))
-    parser.add_argument("repository")
-    parser.add_argument("arguments", nargs=argparse.REMAINDER)
-    args = parser.parse_args()
-    try:
-        config = load_config(args.config)
-        if args.operation == "gh":
-            gh(config, args.repository, args.arguments)
-        elif args.operation == "push" and len(args.arguments) == 2:
-            push(config, args.repository, *args.arguments)
-        elif args.operation == "check" and not args.arguments:
-            installation_token(config, args.repository)
-            print(f"Verified the GitHub App installation for {config['slug']}[bot] on {args.repository}")
-        else:
-            parser.error("check takes no extra arguments and push takes SHA and BRANCH")
-    except (KeyError, ValueError, OSError, subprocess.SubprocessError) as error:
-        detail = "external GitHub App command failed" if isinstance(error, subprocess.SubprocessError) else str(error)
-        print(f"GitHub App: {detail}", file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

@@ -2,7 +2,6 @@
 # Copyright (c) 2026
 
 import argparse
-import base64
 import json
 import os
 from pathlib import Path
@@ -39,7 +38,7 @@ WORKFLOW_TOOLSETS = {
 }
 ROLE_TOOLSETS = f"kanban,terminal,file,skills,{MEMORY_TOOLSET}"
 PROJECT_DOCUMENT_ACTIONS = {"workprompt-read", "memory-read", "memory-commit"}
-BOARD_ACTIONS = {"project", "document", "list", "show", "github", "attachments",
+BOARD_ACTIONS = {"project", "document", "list", "show", "attachments",
                  "comment", "create", "assign", "edit", "link", "specify", "promote", "schedule", "unblock",
                  "reopen-review", "escalate", "clear-escalation", "dispatch", "evidence-only", "restart-session",
                  "resume-stack", "merge", "rework-conflict", "archive", "repair-publication",
@@ -89,14 +88,15 @@ def installed_command(*args):
     return [sys.executable, str(Path(__file__).with_name("kanban.py")), *args]
 
 
-def app_gh(repository, *args):
-    from github_app import host_only
+def release_gh(repository, *args):
+    from github_app import command_env, installation_token, load_config, run
+    from profile_github import command_path, gh_environment
 
-    host_only()
-    env = dict(os.environ)
-    env.pop("HERMES_KANBAN_TASK", None)
-    return command([sys.executable, str(Path(__file__).with_name("github_app.py")), "--config",
-                    str(hermes_home() / "kanban-workflow" / "github-app.yaml"), "gh", repository, *args], env=env)
+    home = hermes_home()
+    config = load_config(home / "kanban-workflow/github-app.yaml")
+    token = installation_token(config, repository)
+    with gh_environment(command_path(command_env(), home, enabled=False), token) as env:
+        run(["gh", "pr", *args, "--repo", repository], cwd=env["GH_CONFIG_DIR"], env=env)
 
 
 def gh_api(endpoint, *, paginate=False, key=None):
@@ -109,13 +109,9 @@ def gh_api(endpoint, *, paginate=False, key=None):
     return [item for page in data for item in page] if paginate else data
 
 
-def repo_policy(manifest, repository, *, read_only=False):
+def repo_policy(manifest, repository):
     for entry in manifest["repositories"]:
-        if not entry.get("url"):
-            continue
-        if github_repo(entry["url"]) == repository.lower() or (
-            read_only and github_repo(entry.get("source_url", entry["url"])) == repository.lower()
-        ):
+        if entry.get("url") and github_repo(entry["url"]) == repository.lower():
             return entry
     raise WorkflowError(f"{repository} is outside the approved project manifest")
 
@@ -376,7 +372,7 @@ def release(args):
             if changed:
                 if all_reviewed_prs(show(args.card)) != targets:
                     raise WorkflowError("The latest review changed during readiness verification")
-                app_gh(repository, "pr", "ready", number)
+                release_gh(repository, "ready", number)
             _, _, pr = pull_request(url)
             if pr["isDraft"] or pr["headRefOid"] != head or pr["state"] != "OPEN":
                 raise WorkflowError("The intended revision is not confirmed ready on GitHub")
@@ -384,7 +380,7 @@ def release(args):
         repository, number, _ = inspect_release(manifest, url, head, merged=False)
         if all_reviewed_prs(show(args.card)) != targets:
             raise WorkflowError("The latest review changed during merge verification")
-        app_gh(repository, "pr", "merge", number, f"--{args.method}", "--match-head-commit", head)
+        release_gh(repository, "merge", number, f"--{args.method}", "--match-head-commit", head)
         _, _, pr = inspect_release(manifest, url, head, merged=True)
         return {"status": "merged", "url": url, "merge_sha": pr["mergeCommit"]["oid"]}
 
@@ -652,51 +648,6 @@ def project_document(args):
     if not entry.startswith(("100644 blob ", "100755 blob ")):
         raise WorkflowError(f"No tracked Markdown document at {path}")
     return {"revision": revision, "path": path, "text": git(repo, "show", f"{revision}:{path}")}
-
-
-def github(args):
-    repository = github_repo(args.repository)
-    entry = repo_policy(policy(), repository, read_only=True)
-    endpoint = f"repos/{repository}"
-    if args.kind == "revision":
-        branch = args.ref or entry.get("base_branch") or gh_api(endpoint)["default_branch"]
-        data = gh_api(endpoint + "/commits/" + quote(branch, safe=""))
-        return {"sha": data["sha"], "url": data["html_url"]}
-    if args.kind in {"tree", "file"}:
-        if not args.ref or not SHA.fullmatch(args.ref):
-            raise WorkflowError("Resolve the repository revision and pass its full SHA with --ref")
-        suffix = args.path or ""
-        if suffix:
-            from project import relative_path
-
-            relative_path(suffix)
-        data = gh_api(endpoint + "/contents/" + quote(suffix) + "?ref=" + args.ref)
-        if args.kind == "tree" and isinstance(data, list):
-            return {"revision": args.ref, "path": suffix,
-                    "entries": [{key: item[key] for key in ("name", "path", "type", "sha")} for item in data]}
-        if args.kind != "file" or not suffix or not isinstance(data, dict) or data.get("type") != "file":
-            raise WorkflowError("The path does not match the requested GitHub directory or file")
-        if data.get("encoding") != "base64" or data["size"] > 96_000:
-            raise WorkflowError("The GitHub file is too large for role inspection")
-        return {"revision": args.ref, "path": suffix, "sha": data["sha"],
-                "text": base64.b64decode(data["content"]).decode("utf-8")}
-    if args.number is None:
-        if args.kind == "repository":
-            data = gh_api(endpoint)
-            return {key: data.get(key) for key in ("full_name", "html_url", "default_branch", "description")}
-        fields = ("number", "html_url", "title", "state", "draft", "updated_at")
-        endpoint += "/pulls" if args.kind == "pull" else "/issues"
-        return [{key: item.get(key) for key in fields} for item in gh_api(endpoint + f"?state=all&per_page=30&page={args.page}")]
-    if args.kind == "repository" or args.number < 1:
-        raise WorkflowError("A positive issue or pull request number is required")
-    if args.kind == "pull":
-        url = f"https://github.com/{repository}/pull/{args.number}"
-        data = json.loads(command(["gh", "pr", "view", url, "-R", repository, "--json",
-                                   PR_FIELDS + ",title,body,comments,reviews"]))
-        data["inline_comments"] = gh_api(endpoint + f"/pulls/{args.number}/comments?per_page=30&page={args.page}")
-        return data
-    return json.loads(command(["gh", "issue", "view", str(args.number), "-R", repository,
-                               "--json", "url,title,body,state,comments,closedAt,stateReason"]))
 
 
 def board_action(args):
@@ -1169,13 +1120,6 @@ def parser():
                                                 "review", "done", "archived"))
         elif action == "document":
             p.add_argument("path")
-        elif action == "github":
-            p.add_argument("repository")
-            p.add_argument("kind", choices=("repository", "issue", "pull", "revision", "tree", "file"))
-            p.add_argument("number", nargs="?", type=positive)
-            p.add_argument("--page", type=positive, default=1)
-            p.add_argument("--ref")
-            p.add_argument("--path")
         elif action == "comment":
             p.add_argument("text")
         elif action == "assign":
@@ -1223,8 +1167,6 @@ def perform(args):
         return policy()
     if action == "document":
         return project_document(args)
-    if action == "github":
-        return github(args)
     if action == "create":
         return create(args)
     if action in {"escalate", "clear-escalation"}:

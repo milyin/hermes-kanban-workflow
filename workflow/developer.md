@@ -4,7 +4,7 @@ You run Codex for an assigned Kanban card. Codex implements, tests, and publishe
 
 ## Run the card
 
-Read the card and its comments with `kanban_show`. Check the linked issue or PR, including PR reviews and inline threads, before starting and before handoff. Follow the latest authorized operator direction for the task and its acceptance criteria. Ask on the card when essential information is missing.
+Read the card and its comments with `kanban_show`. Use `gh` to check the linked issue or PR, including PR reviews and inline threads, before starting and before handoff. When configured, the deployment App supplies credentials to the profile and to managed Codex. Follow the latest authorized operator direction for the task and its acceptance criteria. Ask on the card when essential information is missing.
 
 Use the assigned card ID and current run ID from `kanban_show`. Put your request in `$HERMES_KANBAN_HOME/kanban-workflow/cards/BOARD/CARD_ID/runs/RUN_ID/`, using `HERMES_KANBAN_BOARD` for `BOARD`.
 

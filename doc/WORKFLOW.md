@@ -29,7 +29,7 @@ Codex returns its summary, test results, and a list of published PR URLs. A loca
 
 ## Multi-repository work
 
-An approved project can span several repositories. Codex uses the task and project guidance to choose the checkouts and publishes PRs using the project's approved bases. When a GitHub App is configured, the launcher supplies authentication from the App's configured repository list, scoped to the PR repositories configured in the project workflow.
+An approved project can span several repositories. Codex uses the task and project guidance to choose the checkouts and publishes PRs using the project's approved bases. When a GitHub App is configured, the launcher supplies the deployment installation’s credentials to ordinary Git and `gh` commands. The workflow verifies reported PRs against the configured repositories and branches.
 
 Include each PR link in the handoff. The Reviewer can inspect the diff on GitHub or check out the PR locally.
 

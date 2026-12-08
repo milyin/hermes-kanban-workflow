@@ -25,7 +25,7 @@ from kanban import (CODEX_MODEL_FILE, PUBLICATION_EVIDENCE, SESSION_RESTART, SOU
                     validate_intake, verified_reference_urls, verified_stack_base, workprompt_repository,
                     writeback_references)
 from repository import git_evidence, github_repo, prepare_workspace, verify_pr_checkout
-from worker_github import developer_environment
+from profile_github import codex_environment
 from worker_sandbox import DEFAULT_POLICY, POLICY_PATH, launch_configuration, validate_policy
 
 
@@ -179,7 +179,8 @@ def codex_workspace_context(work):
         if work["reported_prs"]:
             instruction.append("Previous PRs for this card are "
                                + ", ".join(item["pr_url"] for item in work["reported_prs"]) + ".")
-        instruction.append("Use git and gh to publish the PRs called for by the task. Open new PRs as drafts. In pull_requests, report "
+        instruction.append("Use HTTPS GitHub remotes and gh directly to publish the PRs called for by the task. "
+                           "Open new PRs as drafts. In pull_requests, report "
                            "the full URLs of the PRs for this card, including still-relevant siblings from earlier work. "
                            "Use an empty list for non-PR work and list the deliverable files to preserve before scratch cleanup.")
         return "\n".join(instruction)
@@ -450,14 +451,13 @@ def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, n
         if network_proxy != "inherit":
             raise WorkflowError("Clear the pending card proxy override and use the project sandbox settings")
         profile, options["config_overrides"] = launch_configuration(sandbox, hermes_home(), cwd, evidence_paths=evidence_paths)
-    repositories = sorted({item["target"] for item in work.get("components", [])
-                           if publication_args and item["mode"] == "pr" and not item.get("merged_pr")})
-    if work.get("use_github_app"):
-        repositories = [work["target"]]
+    require_app = bool(work.get("use_github_app") or (publication_args and any(
+        item["mode"] == "pr" and not item.get("merged_pr") for item in work.get("components", [])
+    )))
     if report_args is not None:
-        repositories = work.get("allowed_pr_repositories") or []
-    environment = codex_env(cwd, managed=bool(sandbox) or bool(repositories))
-    with developer_environment(environment, repositories, home=hermes_home()) as env, app_server(
+        require_app = bool(work.get("allowed_pr_repositories"))
+    environment = codex_env(cwd, managed=bool(sandbox) or require_app)
+    with codex_environment(environment, hermes_home(), require_app=require_app) as env, app_server(
         cwd, env, log_path, lease_fd=lease.fileno(), **options,
     ) as (client, endpoint):
         if thread:

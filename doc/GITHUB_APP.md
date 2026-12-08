@@ -28,14 +28,13 @@ install -d -m 0700 "$HERMES_KANBAN_HOME/kanban-workflow/credentials"
 install -m 0600 /path/to/app.pem "$HERMES_KANBAN_HOME/kanban-workflow/credentials/github-app.pem"
 ```
 
-From the project shell, check the installation on each PR publication target.
+From a Hermes profile’s terminal, list the repositories the installation can access.
 
 ```sh
-"$HERMES_HOME/workflow-venv/bin/python" "$HERMES_HOME/kanban-workflow/github_app.py" check example/service
-"$HERMES_HOME/workflow-venv/bin/python" "$HERMES_HOME/kanban-workflow/github_app.py" check example/component
+gh api --paginate /installation/repositories --jq '.repositories[].full_name'
 ```
 
-The check requests a short-lived installation token with Contents and Pull requests write access scoped to one repository.
+Use `gh issue`, `gh pr`, and `gh api` directly in profiles that previously used the workflow’s GitHub command helpers.
 
 ## Opt in to unattended GitHub writes
 

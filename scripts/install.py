@@ -379,7 +379,7 @@ def select_github_app(home):
             raise ValueError(f"Choose {'/'.join(choices)}.")
         return value
 
-    action = ask(f"GitHub App for PR and report publication ({'/'.join(choices)})", default, choice)
+    action = ask(f"GitHub App for this deployment ({'/'.join(choices)})", default, choice)
     if action == "skip":
         if not current or not key_exists:
             print("GitHub App publication is unavailable until App settings and a host PEM key are configured.")

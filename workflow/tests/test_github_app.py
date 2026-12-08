@@ -13,7 +13,6 @@ from unittest.mock import Mock, patch
 import github_app
 import profile_github
 import workprompts
-from worker_github import developer_environment
 
 
 REPO = "example/component"
@@ -120,7 +119,9 @@ class GitHubAppTest(unittest.TestCase):
         with patch.object(github_app, "configured", return_value=True), \
                 patch.object(github_app, "load_config", return_value=CONFIG), \
                 patch.object(github_app, "deployment_token", return_value="fixture-token"), \
-                developer_environment({"PATH": os.environ["PATH"], "GH_TOKEN": "personal"}, []) as env:
+                profile_github.codex_environment(
+                    {"PATH": os.environ["PATH"], "GH_TOKEN": "personal"}, Path("/fixture"),
+                ) as env:
             self.assertEqual("fixture-token", env["GH_TOKEN"])
             config = Path(env["GH_CONFIG_DIR"])
             self.assertTrue(config.is_dir())
@@ -221,51 +222,7 @@ class GitHubAppTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "outside the worker"):
                 github_app.host_only()
 
-    def test_github_cli_receives_only_app_authentication(self):
-        personal = {
-            "GH_TOKEN": "personal", "GITHUB_TOKEN": "personal2", "GH_CONFIG_DIR": "/personal",
-            "GH_ENTERPRISE_TOKEN": "personal3", "GH_DEBUG": "api", "HTTPS_PROXY": "http://proxy.test",
-        }
-        with patch.dict(os.environ, personal), patch.object(github_app, "installation_token", return_value="app-token"), \
-                patch.object(github_app, "run", return_value="") as run:
-            github_app.gh(CONFIG, REPO, ["pr", "ready", "8"])
-        args = run.call_args.args[0]
-        env = run.call_args.kwargs["env"]
-        self.assertEqual(["gh", "pr", "ready", "8", "--repo", REPO], args)
-        self.assertEqual("app-token", env["GH_TOKEN"])
-        self.assertNotEqual("/personal", env["GH_CONFIG_DIR"])
-        for key in personal.keys() - {"GH_TOKEN", "GH_CONFIG_DIR"}:
-            self.assertNotIn(key, env)
-        self.assertNotIn("app-token", args)
-
-    def test_merge_requires_exact_head_and_known_method(self):
-        invalid = [
-            ["pr", "merge", "8", "--squash"],
-            ["pr", "merge", "8", "--admin", "--match-head-commit", "a" * 40],
-            ["pr", "ready", "https://github.com/elsewhere/project/pull/8"],
-        ]
-        for args in invalid:
-            with self.subTest(args=args), patch.object(github_app, "installation_token") as token:
-                with self.assertRaises(ValueError):
-                    github_app.gh(CONFIG, REPO, args)
-                token.assert_not_called()
-
-    def test_legacy_issue_close_uses_scoped_app_authentication(self):
-        args = ["issue", "close", "8", "--reason", "completed"]
-        with patch.object(github_app, "installation_token", return_value="app-token") as token, \
-                patch.object(github_app, "run", return_value="") as run:
-            github_app.gh(CONFIG, REPO, args)
-        token.assert_called_once_with(CONFIG, REPO, required_permissions=("issues",))
-        self.assertEqual(["gh", *args, "--repo", REPO], run.call_args.args[0])
-
-    def test_legacy_push_checks_checkout_rewrites_before_authentication(self):
-        with patch.object(github_app, "run", return_value="git@example.test:example/component"), \
-                patch.object(github_app, "installation_token") as token:
-            with self.assertRaisesRegex(ValueError, "rewrites"):
-                github_app.push(CONFIG, REPO, "a" * 40, "kanban/t_a")
-        token.assert_not_called()
-
-    def test_legacy_run_captures_output_for_existing_host_tools(self):
+    def test_run_captures_output_when_requested(self):
         with patch.object(github_app.subprocess, "run", return_value=github_app.subprocess.CompletedProcess(
                 ["git"], 0, stdout="sample\n", stderr="")):
             self.assertEqual("sample", github_app.run(["git"], env={}, capture=True))

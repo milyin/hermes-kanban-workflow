@@ -1,10 +1,11 @@
-"""Supply deployment GitHub App credentials to ordinary host commands."""
+"""Supply deployment GitHub App credentials to Hermes and managed Codex commands."""
 # Copyright (c) 2026
 
 import base64
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -93,6 +94,31 @@ def git_transport_environment(environment, directory, git):
         env.update(GIT_EXEC_PATH=str(directory), HERMES_GIT_EXEC_PATH=exec_path,
                    PATH=env.get("PATH", os.defpath) + os.pathsep + exec_path)
     return env
+
+
+@contextmanager
+def codex_environment(environment, home, *, require_app=False):
+    import github_app
+
+    # Keep launchers that read the PEM out of the sandbox. The worker receives only the token.
+    environment = command_path(environment, home, enabled=False)
+    if not require_app and not github_app.configured(home):
+        yield environment
+        return
+    with gh_environment(environment, mint(home)) as env:
+        directory = Path(env["GH_CONFIG_DIR"])
+        module = directory / "profile_github.py"
+        shutil.copyfile(__file__, module)
+        helper = directory / "git-remote-https"
+        command = shlex.join([sys.executable, "-Es", str(module), "worker-git-remote-https"])
+        helper.write_text(f'#!/bin/sh\nexec {command} "$@"\n', encoding="utf-8")
+        helper.chmod(0o700)
+        env = git_transport_environment(env, directory, "git")
+        # Existing component checkouts may use SSH GitHub remotes.
+        yield git_settings(env, (
+            ("url.https://github.com/.insteadOf", "git@github.com:"),
+            ("url.https://github.com/.insteadOf", "ssh://git@github.com/"),
+        ))
 
 
 def cli(home, name, args):
