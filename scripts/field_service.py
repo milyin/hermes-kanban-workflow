@@ -8,7 +8,8 @@ import re
 import subprocess
 import sys
 
-from deployment import configured_board, deployment_home, environment, hermes, installation_lock, source_checkout
+from deployment import (UNINSTALLED, configured_board, deployment_home, environment, hermes,
+                        installation_lock, source_checkout)
 from field_service_settings import PROFILE, directions
 from profile_names import installed_profile_names
 from project_branches import commit_workflow_edits, sync_project_branch
@@ -104,6 +105,9 @@ def report_conflict(root, home, conflict):
 
 def maintain(root, approve_command=None):
     home = deployment_home(root)
+    marker = home / UNINSTALLED
+    if marker.exists() or marker.is_symlink():
+        raise ValueError("Workflow is uninstalled. Run ./install.sh init from the retained checkout.")
     project_status = 0
     project = None
     try:
