@@ -61,6 +61,11 @@ def launch_configuration(policy, home, workspace, *, inspect_only=False, previou
                          private_paths=()):
     policy = validate_policy(policy)
     filesystem = "read-only" if inspect_only else policy["filesystem"]
+    workspace = workspace.resolve()
+    workspace_rules = {}
+    if filesystem == "workspace":
+        # A writable .git path keeps Codex from mounting an empty placeholder in the scratch workspace.
+        workspace_rules[str(workspace / ".git")] = "write"
     network = policy["network"]
     direct = network.pop("direct")
     if direct:
@@ -73,7 +78,8 @@ def launch_configuration(policy, home, workspace, *, inspect_only=False, previou
                "profiles", "scripts", "cron", "project-state", "codex/auth.json", "codex/config.toml")
     permissions = {
         "extends": ":" + filesystem,
-        "filesystem": {**{str(Path(path).resolve()): "read" for path in evidence_paths},
+        "filesystem": {**workspace_rules,
+                       **{str(Path(path).resolve()): "read" for path in evidence_paths},
                        **{str(Path(path).resolve()): "deny" for path in private_paths},
                        **{str((home / path).resolve()): "deny" for path in private}},
         "network": network,
@@ -83,7 +89,7 @@ def launch_configuration(policy, home, workspace, *, inspect_only=False, previou
     overrides = (
         f'default_permissions="{profile}"',
         f"permissions.{profile}={encoded}",
-        f"projects={toml_table({str(workspace.resolve()): {'trust_level': 'untrusted'}})}",
+        f"projects={toml_table({str(workspace): {'trust_level': 'untrusted'}})}",
         "project_root_markers=[]",
         'approval_policy="never"',
         "features.network_proxy=" + ("true" if network["enabled"] and not direct else "false"),
