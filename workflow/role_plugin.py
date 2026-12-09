@@ -149,17 +149,27 @@ def register(context):
 
     # Terminal children intentionally lose Kanban worker identity in Hermes.
     # Only the dispatched profile's in-process tool can start its own worker.
-    from agent.delegation_context import owned_kanban_task
-    from tools.registry import no_cache_check_fn
+    def dispatcher_task():
+        try:
+            from agent.delegation_context import owned_kanban_task
+        except ImportError:
+            return ""
+        return owned_kanban_task()
 
-    @no_cache_check_fn
     def can_run_named_worker():
-        return bool(owned_kanban_task() and os.environ.get("HERMES_PROFILE") == profile)
+        return bool(dispatcher_task() and os.environ.get("HERMES_PROFILE") == profile)
+
+    try:
+        from tools.registry import no_cache_check_fn
+    except ImportError:
+        pass
+    else:
+        no_cache_check_fn(can_run_named_worker)
 
     def run_named_worker(args, **_):
         if args or not can_run_named_worker():
             return json.dumps({"status": "blocked", "reason": "Only the dispatched profile can launch its own worker"})
-        card = owned_kanban_task()
+        card = dispatcher_task()
         run = os.environ.get("HERMES_KANBAN_RUN_ID", "")
         board = os.environ.get("HERMES_KANBAN_BOARD", "")
         if not (re.fullmatch(r"t_[0-9a-f]+", card) and re.fullmatch(r"[1-9][0-9]*", run)
