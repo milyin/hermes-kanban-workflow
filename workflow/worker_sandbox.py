@@ -57,7 +57,8 @@ def toml_table(fields):
     ) for key, value in fields.items()) + "}"
 
 
-def launch_configuration(policy, home, workspace, *, inspect_only=False, previous_profile=None, evidence_paths=()):
+def launch_configuration(policy, home, workspace, *, inspect_only=False, previous_profile=None, evidence_paths=(),
+                         private_paths=()):
     policy = validate_policy(policy)
     filesystem = "read-only" if inspect_only else policy["filesystem"]
     network = policy["network"]
@@ -73,6 +74,7 @@ def launch_configuration(policy, home, workspace, *, inspect_only=False, previou
     permissions = {
         "extends": ":" + filesystem,
         "filesystem": {**{str(Path(path).resolve()): "read" for path in evidence_paths},
+                       **{str(Path(path).resolve()): "deny" for path in private_paths},
                        **{str((home / path).resolve()): "deny" for path in private}},
         "network": network,
     }

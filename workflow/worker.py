@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""Run the named worker for a dispatched Hermes card or open its saved session."""
+
+import argparse
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import signal
+import sqlite3
+import sys
+import time
+
+from websockets.exceptions import WebSocketException
+
+from codex_runner import (attach_live, cancel_run, card_scratch_workspace, codex_env, files_for_run,
+                          prepare_reported_workspace, resume_saved, wait_for_handoff, worker_sandbox_policy)
+from codex_session import WorkflowError, app_server
+from github_app import configured
+from kanban import (CODEX_MODEL_FILE, COMMIT, SESSION_RESTART, SOURCE, card_dir, emit, hermes_env, hermes_home,
+                    load, lock, pending_session_restart, project_manifest, read_card_data, references_db,
+                    reported_pr_links, save, saved_thread)
+from profile_github import codex_environment
+from profile_names import profile_name
+from project_policy import read_project_setting
+from references import reference_url
+from repository import PR_PATTERN, command, read_pr
+from roles import implementation_handoff, review_target
+from worker_contract import card_links, parse_result, replace_card_links, result_schema
+from worker_sandbox import DEFAULT_POLICY, launch_configuration
+
+
+OPERATOR_HOLD = "Operator joined the worker session. Return the card to Ready after updating the linked scope."
+
+
+def worker_directory(args):
+    return card_dir(args) / "workers" / profile_name(args.worker)
+
+
+def active_card(args):
+    pinned = (os.environ.get("HERMES_KANBAN_TASK"), os.environ.get("HERMES_KANBAN_BOARD"),
+              os.environ.get("HERMES_KANBAN_RUN_ID"))
+    if os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT") or pinned != (args.card, args.board, str(args.run_id)):
+        raise WorkflowError("Run the worker from its dispatched Kanban profile")
+    show = read_card_data(args)
+    task = show["task"]
+    active = [run for run in show["runs"] if run["status"] == "running"]
+    if (task["id"] != args.card or task["status"] != "running" or task["assignee"] != args.worker
+            or task.get("current_run_id") not in (None, args.run_id) or len(active) != 1
+            or active[0]["id"] != args.run_id or active[0]["profile"] != args.worker):
+        raise WorkflowError("The card now belongs to a different Kanban run or worker")
+    claim = next((event for event in show["events"] if event["kind"] == "claimed"
+                  and event["run_id"] == args.run_id), {})
+    if not claim:
+        raise WorkflowError("The active run has no Kanban claim event")
+    return show, "reviewer" if (claim.get("payload") or {}).get("source_status") == "review" else "developer"
+
+
+def worker_preset(args, role):
+    home = hermes_home()
+    settings = read_project_setting(home, f"{args.worker}/worker.yaml") or {}
+    if set(settings) - {"agent", "model", "prompt"} or any(not isinstance(value, str) or not value.strip()
+                                                               for value in settings.values()):
+        raise WorkflowError(f"{args.worker}/worker.yaml accepts nonempty agent, model, and prompt strings")
+    if settings.get("agent", "codex") != "codex":
+        raise WorkflowError("The installed worker adapter supports agent: codex")
+    model = settings.get("model") or (home / "kanban-workflow" / CODEX_MODEL_FILE).read_text().strip()
+    prompts = SOURCE / "worker-prompts"
+    if not prompts.is_dir():
+        prompts = SOURCE / "code/worker-prompts"
+    prompt = (prompts / "common.md").read_text() + "\n" + (prompts / f"{role}.md").read_text()
+    if text := settings.get("prompt"):
+        prompt += "\n\n" + text
+    return model, prompt
+
+
+def private_paths(args):
+    database = references_db(args).resolve()
+    codex = hermes_home() / "codex"
+    return (database, Path(str(database) + "-wal"), Path(str(database) + "-shm"),
+            codex / "sessions", codex / "archived_sessions")
+
+
+def candidate_heads(links, env):
+    heads = {}
+    for url in links["pull_requests"]:
+        repository = PR_PATTERN.fullmatch(url)[1]
+        pr = read_pr(url, repository, env=env)
+        if (reference_url(pr["url"]) != url or pr["state"] not in ("OPEN", "MERGED")
+                or not COMMIT.fullmatch(pr["headRefOid"] or "")):
+            raise WorkflowError(f"Cannot verify a review candidate for {url}")
+        heads[url] = pr["headRefOid"]
+    return heads
+
+
+def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False):
+    model, prompt = worker_preset(args, role)
+    instruction = f"{prompt}\n\nCurrent named links:\n{json.dumps(links, indent=2)}"
+    thread = None if restarting else saved_thread(directory)
+    sandbox = worker_sandbox_policy() or DEFAULT_POLICY
+    home = hermes_home()
+    profile, overrides = launch_configuration(sandbox, home, workspace, private_paths=private_paths(args))
+    use_app = configured(home) or bool(thread and thread.get("github_app_required"))
+    environment = codex_env(workspace, managed=True, named_worker=True)
+    with codex_environment(environment, home, require_app=use_app) as env:
+        reviewed = candidate_heads(links, env) if role == "reviewer" else {}
+        with app_server(workspace, env, run_dir / "app-server.log", lease_fd=lease.fileno(),
+                        config_overrides=overrides) as (client, endpoint):
+            if thread:
+                thread_id = client.resume_thread(thread["thread_id"], workspace, model, permissions=profile)
+            else:
+                thread_id = client.open_thread(workspace, model, permissions=profile)
+            if client.permission_profile != profile:
+                raise WorkflowError("Codex did not report the configured worker permissions")
+            client.output_schema = result_schema(role)
+            turn = client.start_turn(workspace, model, instruction)
+            save(directory / "thread.json", {"thread_id": thread_id, "cwd": str(workspace),
+                                              "sandbox_profile": profile, "github_app_required": use_app,
+                                              "run_id": args.run_id})
+            if restarting:
+                (card_dir(args) / SESSION_RESTART).unlink(missing_ok=True)
+            live = {"thread_id": thread_id, "socket": str(endpoint), "accepting": True}
+            save(directory / "live.json", live)
+            if wait_for_handoff(client, turn, directory, live):
+                return {"status": "operator_intervened", "reason": OPERATOR_HOLD}, {}
+            completed = client.completed[turn]
+            if completed["status"] != "completed":
+                raise WorkflowError((completed.get("error") or {}).get("message") or "The Codex worker did not complete")
+            raw = client.messages.get(turn)
+            if raw is not None:
+                (run_dir / "worker-response.json").write_text(raw, encoding="utf-8")
+            result = parse_result(raw, role)
+
+        current = result["links"] or links
+        metadata = {}
+        if result["status"] == "ready":
+            card = card_dir(args)
+            work = prepare_reported_workspace(args, workspace, project_manifest(args), load(card / "work.json"))
+            pulls = reported_pr_links(args, work, current["pull_requests"], None, env=env)
+            save(card / "work.json", {**work, "reported_prs": pulls})
+            metadata["pull_requests"] = pulls
+        elif result["status"] == "approved":
+            if (set(current["pull_requests"]) != set(reviewed) or candidate_heads(current, env) != reviewed):
+                raise WorkflowError("The review candidates changed during review. Request a fresh review.")
+            metadata["approved_prs"] = reviewed
+        return result, metadata
+
+
+def update_links(args, original, links):
+    with closing(sqlite3.connect(references_db(args).resolve().as_uri() + "?mode=rw", uri=True, timeout=5)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT body FROM tasks WHERE id = ? AND status = 'running' AND current_run_id = ? AND assignee = ?",
+                         (args.card, args.run_id, args.worker)).fetchone()
+        if row is None:
+            raise WorkflowError("The active card run changed before worker handoff")
+        updated = replace_card_links(row[0], original, links)
+        if updated != row[0]:
+            db.execute("UPDATE tasks SET body = ? WHERE id = ?", (updated, args.card))
+            db.execute("INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, ?, 'edited', ?, ?)",
+                       (args.card, args.run_id, '{"fields":["body"]}', int(time.time())))
+
+
+def board_command(args, *argv):
+    return command(["hermes", "kanban", "--board", args.board, *argv], env=hermes_env())
+
+
+def restore_implementer(args, implementer, *, completed):
+    expected = {"done": "completed"} if completed else {"blocked": "blocked", "triage": "block_loop_detected"}
+    with closing(sqlite3.connect(references_db(args).resolve().as_uri() + "?mode=rw", uri=True, timeout=5)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        task = db.execute("SELECT status FROM tasks WHERE id = ?", (args.card,)).fetchone()
+        status = task[0] if task else None
+        relevant = db.execute("SELECT run_id FROM task_events WHERE task_id = ? AND kind = ? ORDER BY id DESC LIMIT 1",
+                              (args.card, expected.get(status))).fetchone()
+        if not implementer or relevant != (args.run_id,) or db.execute(
+            "UPDATE tasks SET assignee = ? WHERE id = ? AND status = ? AND assignee = ? AND current_run_id IS NULL",
+            (implementer, args.card, status, args.worker),
+        ).rowcount != 1:
+            raise WorkflowError("The card changed before restoring the recorded Developer")
+        now = int(time.time())
+        db.execute("INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, ?, 'assigned', ?, ?)",
+                   (args.card, args.run_id, json.dumps({"assignee": implementer, "from": args.worker}), now))
+        if not completed:
+            # Hermes uses the newest lifecycle event to choose the lane on unblock.
+            db.execute("INSERT INTO task_events (task_id, run_id, kind, payload, created_at) "
+                       "VALUES (?, ?, 'status', ?, ?)",
+                       (args.card, args.run_id, json.dumps({"status": status, "resume_status": "ready"}), now))
+
+
+def route(args, show, role, result, metadata):
+    status = result["status"]
+    if status == "ready":
+        reviewer = review_target(show, args.worker)
+        board_command(args, "request-review", args.card, "--reviewer", reviewer,
+                      "--summary", "Developer worker requested review.", "--metadata", json.dumps(metadata))
+    elif status == "approved":
+        implementer = implementation_handoff(show).get("profile")
+        if not implementer or implementer == args.worker:
+            raise WorkflowError("The review has no separate recorded Developer")
+        board_command(args, "complete", args.card, "--summary", "Reviewer worker approved the handoff.",
+                      "--metadata", json.dumps(metadata))
+        restore_implementer(args, implementer, completed=True)
+    elif status == "changes_requested":
+        board_command(args, "request-changes", args.card, "Reviewer requested changes on the linked issue or PR.")
+    else:
+        board_command(args, "block", "--", args.card, result["reason"])
+        if status == "operator_intervened" and role == "reviewer":
+            restore_implementer(args, implementation_handoff(show)["profile"], completed=False)
+
+
+def run(args):
+    show, role = active_card(args)
+    card = card_dir(args)
+    directory = worker_directory(args)
+    run_dir = files_for_run(card, args.run_id)
+    with lock(card / "run.lock", blocking=False) as lease:
+        if lease is None:
+            raise WorkflowError("The card already has an active worker or operator session")
+        if (run_dir / "worker-result.json").exists():
+            raise WorkflowError("The worker already returned a result for this dispatch. Check the card routing.")
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        signal.signal(signal.SIGTERM, cancel_run)
+        signal.signal(signal.SIGINT, cancel_run)
+        try:
+            links = card_links(show["task"].get("body"))
+            if role == "reviewer" and implementation_handoff(show).get("profile") in (None, args.worker):
+                raise WorkflowError("The review requires a separate recorded Developer")
+            workspace = card_scratch_workspace(args, show["task"])
+            if role == "reviewer":
+                workspace = workspace / ".review" / args.worker
+                if workspace.resolve() != workspace:
+                    raise WorkflowError("The review workspace must be inside the card workspace")
+                workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
+            restarting = bool(pending_session_restart(card, saved_thread(directory)))
+            result, metadata = execute(args, role, directory, run_dir, workspace, links, lease, restarting=restarting)
+            if result["status"] not in ("blocked", "operator_intervened"):
+                update_links(args, links, result["links"] or links)
+        except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error, WebSocketException) as error:
+            result, metadata = {"status": "blocked", "reason": str(error)}, {}
+        finally:
+            with lock(directory / "join.lock"):
+                (directory / "live.json").unlink(missing_ok=True)
+        save(run_dir / "worker-result.json", result)
+        route(args, show, role, result, metadata)
+        emit(result)
+
+
+def connect(args):
+    card = card_dir(args)
+    directory = worker_directory(args)
+    if not directory.is_dir():
+        raise WorkflowError("This card has no saved session for the requested worker")
+    deadline = time.monotonic() + 15
+    while True:
+        with lock(card / "run.lock", blocking=False) as lease:
+            if lease is not None:
+                workspace = hermes_home().resolve() / "kanban" / "operator-workspaces" / args.board / args.card / args.worker
+                if workspace.resolve() != workspace:
+                    raise WorkflowError("Invalid worker operator workspace")
+                links = card_links(read_card_data(args)["task"].get("body"))
+                prompt = ("Use these current named links for this operator dialogue. Wait for the operator's direction. "
+                          "Record agreed scope changes in the linked issue or PR.\n\n" + json.dumps(links, indent=2))
+                return resume_saved(directory, lease, operator_workspace=workspace, operator_prompt=prompt,
+                                    private_paths=private_paths(args))
+        attach_live(directory)
+        if time.monotonic() >= deadline:
+            raise WorkflowError("The requested worker session is busy or is still starting")
+        time.sleep(0.25)
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest="action", required=True)
+    for name in ("run", "connect"):
+        action = actions.add_parser(name)
+        action.add_argument("worker", type=profile_name)
+        action.add_argument("card")
+        if name == "run":
+            action.add_argument("run_id", type=int)
+        action.add_argument("--board", default=os.environ.get("HERMES_KANBAN_BOARD") or "default")
+    args = parser.parse_args()
+    try:
+        return (run(args) if args.action == "run" else connect(args)) or 0
+    except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error, WebSocketException) as error:
+        emit({"status": "blocked", "reason": str(error)})
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

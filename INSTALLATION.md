@@ -37,7 +37,7 @@ Choose **local** if the browser runs on the Hermes host, or **ssh** if the brows
 
 The installer creates four profiles using the `openai-codex` provider. The Developer runs Codex on assigned cards. The Reviewer checks the results. The Architect and Coordinator use the same project's workflow settings and Kanban board.
 
-First choose the Hermes model that manages cards for the Developer profile. The next prompt selects the default model for the Codex agent that the Developer profile launches to carry out each coding job. To override it for one job, put a line such as `model: gpt-6.2-astra` in the card description.
+First choose the Hermes model that manages cards for the Developer profile. The next prompt selects the default model for named Codex workers. Set a profile’s worker model in its project `worker.yaml`. [Configure named workers](doc/PROJECT.md#configure-named-workers)
 
 Setup offers two separate Field Service options. Enable downstream updates to merge changes from the shared repository into this installation. Enable upstream publication to capture local workflow edits and explain them in draft PRs. Both default to off. Upstream PRs require Git push access to the shared repository and a signed-in `gh`. [Field Service setup](doc/PROJECT.md#maintain-the-installed-workflow)
 
@@ -79,33 +79,28 @@ Use the optional App wizard during interactive setup to give all profiles a GitH
 
 After authenticating, start the Hermes gateway with `hermes gateway run` from the project shell if it is stopped. The native **Kanban Schedule Proxy** wakes every five minutes and runs the jobs defined by the layered `cron.yaml` files. Use `hermes -p default cron list` to inspect the native schedule. [Project schedules](doc/PROJECT.md#run-scheduled-workflow-jobs)
 
-Create a card in the dashboard or with `hermes kanban create` and assign it to the profile that will implement it. Give a clear goal and expected deliverable. Include the repository and branch for repository work and the PR URL when updating one. For longer tasks or operator sessions, set an appropriate card runtime limit.
+Create a card in the dashboard or with `hermes kanban create` and assign it to the profile that will implement it. Record the goal, deliverable, and target branch in the linked issue or PR. Put the named URLs in the card’s Worker links section. For longer tasks or operator sessions, set an appropriate card runtime limit. [Card links and worker results](doc/WORKFLOW.md#card-links-and-worker-results)
 
-Use the Scratch workspace for cards. From the CLI, pass `--workspace scratch`. Codex clones the source repositories it needs inside the card directory and reuses the checkouts on retry. Publish PRs and attach or link other deliverables before completion so Hermes can clean up the scratch directory.
-
-Add a standalone line such as `model: gpt-6.2-astra` to the card description to select the Codex model for the next developer run. This line takes precedence over operator comments. With no description override, the latest standalone `model:` operator comment selects the model. An empty `model:` comment clears the comment override. If there is no override, or if Codex rejects it, the launcher uses the default chosen during installation. The card's built-in **Model** field controls Hermes.
-
-```bash
-hermes kanban comment CARD_ID 'model: gpt-6.2-astra' --author operator
-```
+Use the Scratch workspace for cards. From the CLI, pass `--workspace scratch`. Codex clones the source repositories it needs inside the card directory and reuses the checkouts on retry. Publish PRs and link other deliverables from the issue or Wiki before completion so Hermes can clean up the scratch directory.
 
 To create a card from a GitHub issue, run `roles.py create` from the project shell. The card enters Triage. Reuse the same key if you run the command again for the same issue.
 
-```bash
+````bash
+card_body=$(cat <<'EOF'
+## Worker links
+
+\`\`\`json
+{"issues":["https://github.com/owner/repo/issues/123"]}
+\`\`\`
+EOF
+)
 "$HERMES_KANBAN_HOME/workflow-venv/bin/python" \
   "$HERMES_KANBAN_HOME/kanban-workflow/roles.py" create "Work on owner/repo issue #123" \
-  --key "github-issue:owner/repo:123" --body "https://github.com/owner/repo/issues/123"
-```
+  --key "github-issue:owner/repo:123" --body "$card_body"
+````
 
-To verify a fresh installation, create a card that exercises the developer, Codex, and reviewer without needing GitHub access. Check that it reaches Done.
+To verify a fresh installation, use a disposable issue with a small deliverable. Assign its Scratch card to the Developer. Check that the Developer records the result in the linked issue or draft, the Reviewer verifies it, and the card reaches Done with the Developer assigned.
 
-```bash
-hermes kanban create "Verify Hermes Codex workflow" --assignee developer \
-  --workspace scratch --max-runtime 5m \
-  --body "Explain in one sentence why six times seven equals 42. The sentence is the deliverable. No repository or PR is needed."
-hermes kanban list
-```
+On the Hermes host, run `./session.sh WORKER CARD_ID` from the installation directory, alongside `env.sh` and `update.sh`. Use the profile’s worker name, such as `developer` or `reviewer`. It uses the bound board unless you pass `--board BOARD`. It connects to the live worker or resumes its saved thread after the worker stops. After an operator dialogue, record decisions in the linked issue or PR and move the card to Ready to resume the workflow.
 
-On the Hermes host, run `./session.sh CARD_ID` from the installation directory, alongside `env.sh` and `update.sh`. Setup and updates install this launcher. It uses the bound board unless you pass `--board BOARD`. It connects to the live Codex session or resumes the saved thread after the worker stops. If Hermes has cleaned up the original workspace, the saved conversation opens read-only. After the operator disconnects and Codex is idle, Hermes hands the result to `reviewer`. Review approval completes the card.
-
-Set `HERMES_WORKFLOW_PYTHON` if the session launcher should use a Python interpreter outside the installed workflow virtual environment. Existing cards with `./workflow/session.sh CARD_ID` can still use that command from the workflow checkout.
+Set `HERMES_WORKFLOW_PYTHON` if the session launcher should use a Python interpreter outside the installed workflow virtual environment.

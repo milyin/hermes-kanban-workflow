@@ -101,11 +101,11 @@ LINK_REPORT_SCHEMA = {
 
 
 UNATTENDED_INSTRUCTIONS = (
-    "Work unattended on turns delegated by the Kanban Developer. Proceed with reasonable, reversible "
+    "Work unattended on turns delegated by the workflow. Proceed with reasonable, reversible "
     "assumptions and record the ones that affect the outcome. Complete the turn without asking questions, "
     "requesting confirmation, or waiting for a reply. If an essential decision, approval, or missing fact "
     "prevents safe progress, finish with status blocked and put the specific question or action needed "
-    "in the summary. The Developer will handle it on the card. When the operator joins and starts an "
+    "in the result field defined by the turn. The workflow will handle it on the card. When the operator joins and starts an "
     "interactive turn, respond to them normally."
 )
 

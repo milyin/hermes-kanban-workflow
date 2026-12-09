@@ -81,13 +81,13 @@ class ExternalLayoutTest(unittest.TestCase):
         )
         self.assertEqual([str(self.home), str(self.workflow), str(self.home / "codex"), self.policy["board"]],
                          shell.stdout.splitlines())
-        runtime = self.home / "kanban-workflow" / "codex_runner.py"
+        runtime = self.home / "kanban-workflow" / "worker.py"
         runtime.write_text('import os, sys\nprint(os.environ["HERMES_KANBAN_BOARD"], *sys.argv, sep="\\n")\n')
         session = subprocess.run(
-            [str(self.template / "workflow" / "session.sh"), "t_123"],
+            [str(self.template / "workflow" / "session.sh"), "developer", "t_123"],
             env=env, text=True, capture_output=True, check=True,
         )
-        self.assertEqual([self.policy["board"], str(runtime), "connect", "t_123"], session.stdout.splitlines())
+        self.assertEqual([self.policy["board"], str(runtime), "connect", "developer", "t_123"], session.stdout.splitlines())
 
     def test_installed_launchers_report_missing_workflow_python(self):
         self.initialize_external()
@@ -97,7 +97,7 @@ class ExternalLayoutTest(unittest.TestCase):
         for argv in (
             ["bash", "-ec", 'source "$1"', "test-shell", str(self.template / ".hermes-env.sh")],
             [str(self.template / "env.sh"), "--deployment-root", str(self.parent)],
-            [str(self.template / "workflow" / "session.sh"), "t_123"],
+            [str(self.template / "workflow" / "session.sh"), "developer", "t_123"],
         ):
             with self.subTest(argv=argv):
                 result = subprocess.run(argv, env={"PATH": os.environ.get("PATH", os.defpath)},
@@ -132,7 +132,7 @@ class ExternalLayoutTest(unittest.TestCase):
         self.initialize_external()
         self.copy_shell_launch_files()
         script = self.template / "workflow" / "session.sh"
-        runtime = self.home / "kanban-workflow" / "codex_runner.py"
+        runtime = self.home / "kanban-workflow" / "worker.py"
         runtime.touch()
         (self.home / "bin").mkdir()
         other = self.parent / "stale deployment" / ".hermes-local"
@@ -154,7 +154,7 @@ class ExternalLayoutTest(unittest.TestCase):
         for args in ([], ["--board", "custom"], ["--board=custom"]):
             with self.subTest(args=args):
                 session = subprocess.run(
-                    [str(script), "--deployment-root", str(self.parent), "t_123", *args],
+                    [str(script), "--deployment-root", str(self.parent), "developer", "t_123", *args],
                     env=env, text=True, capture_output=True, check=True,
                 )
                 home, workflow_home, codex, board, database, task, path, *forwarded = session.stdout.splitlines()
@@ -164,7 +164,7 @@ class ExternalLayoutTest(unittest.TestCase):
                 self.assertEqual(("unset", "unset"), (database, task))
                 self.assertEqual(str(self.home / "bin"), path.split(os.pathsep)[0])
                 self.assertNotIn(str(other_bin), path.split(os.pathsep))
-                self.assertEqual([str(runtime), "connect", "t_123", *args], forwarded)
+                self.assertEqual([str(runtime), "connect", "developer", "t_123", *args], forwarded)
 
     def test_root_session_help_and_invalid_installation(self):
         self.copy_shell_launch_files()
@@ -176,9 +176,9 @@ class ExternalLayoutTest(unittest.TestCase):
                 self.assertEqual(code, result.returncode)
                 self.assertIn("Usage:", result.stderr if code else result.stdout)
                 if len(args) >= 2:
-                    self.assertEqual("Usage: ./session.sh <card-id> [--board <board>]\n",
+                    self.assertEqual("Usage: ./session.sh <worker> <card-id> [--board <board>]\n",
                                      result.stderr if code else result.stdout)
-        command = [script, "--deployment-root", str(self.parent), "t_123", "--board", "custom"]
+        command = [script, "--deployment-root", str(self.parent), "developer", "t_123", "--board", "custom"]
         unbound = subprocess.run(command, text=True, capture_output=True)
         self.assertEqual(1, unbound.returncode)
         self.assertIn("Initialize a Hermes Kanban deployment", unbound.stderr)

@@ -66,11 +66,12 @@ def github_repo(repository):
     return name
 
 
-def read_pr(url, repository):
+def read_pr(url, repository, *, env=None):
     target = PR_PATTERN.fullmatch(url)
     if not target or target[1].lower() != repository.lower():
         raise WorkflowError(f"Provide a GitHub PR URL for {repository}")
-    return json.loads(command(["gh", "pr", "view", url, "--repo", repository, "--json", PR_FIELDS]))
+    args = ["gh", "pr", "view", url, "--repo", repository, "--json", PR_FIELDS]
+    return json.loads(command(args, env=env) if env is not None else command(args))
 
 
 def head_repository(pr):
@@ -86,6 +87,11 @@ def verify_draft(pr, verification):
     if pr.get("state") != "OPEN" or pr.get("isDraft") is not True:
         raise WorkflowError(f"{pr['url']} must be an open draft before review")
     body = pr.get("body") or ""
+    if verification is None:
+        section = re.search(r"^## Verification[ \t]*\r?\n(.*?)(?=^#{1,2}[ \t]|\Z)", body, re.M | re.S)
+        if section and section[1].strip():
+            return
+        raise WorkflowError(f"{pr['url']} is missing test evidence in its Verification section")
     normalized_body = "\n".join(line.strip() for line in body.splitlines())
     reported = "\n".join(line.strip() for line in verification.strip().splitlines())
     if not reported or f"\n{reported}\n" not in f"\n{normalized_body}\n":
