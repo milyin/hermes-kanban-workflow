@@ -4,6 +4,7 @@ from contextlib import ExitStack, redirect_stdout
 from io import StringIO
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -20,6 +21,8 @@ import kanban
 from deployment import environment, source_checkout
 from profile_names import profile_directory
 from project_policy import read_yaml
+from runtime_sources import capture_runtime
+from template_update import INSTALLED_REF, PENDING_REF, SOURCE_REF, verify_runtime_capture
 
 
 WIKI = "https://github.com/example/disposable.wiki.git"
@@ -35,7 +38,11 @@ class CommandApprovalsTest(unittest.TestCase):
         self.home = self.root / ".hermes-local"
         self.template = source_checkout(self.home)
         self.template.mkdir(parents=True)
+        self.source = Path(__file__).resolve().parents[2]
         (self.home / "config.yaml").write_text("{}\n")
+        python = self.home / "workflow-venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(sys.executable)
         subprocess.run(["git", "init", "-q", "--template=", "-b", "main", self.template], check=True)
         subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
                         "-c", "commit.gpgsign=false", "-C", self.template, "commit", "-qm", "Fixture",
@@ -58,7 +65,7 @@ class CommandApprovalsTest(unittest.TestCase):
             self.assertTrue(capture)
             self.set_allowlist(profile, json.loads(args[3]))
 
-    def run_init(self, args, *, guided_answers=None):
+    def refresh(self, root, env, models=None, model=None):
         def command(argv, *, env):
             if argv[1:3] == ["profile", "install"]:
                 source = Path(argv[3])
@@ -68,14 +75,19 @@ class CommandApprovalsTest(unittest.TestCase):
                     config.write_text("{}\n")
                 (config.parent / "SOUL.md").write_bytes((source / "SOUL.md").read_bytes())
 
-        def refresh(root, env, models, model):
-            with patch.object(kanban, "hermes_home", return_value=self.home), \
-                    patch.object(kanban, "command", side_effect=command), \
-                    patch.object(kanban.shutil, "which", return_value="/fixture/bin/tool"), \
-                    patch.object(kanban, "managed_skill_locked", return_value=True):
-                kanban.cmd_install(SimpleNamespace(refresh=False, provider="openai-codex",
-                                                    codex_model=model, profile_model=list(models.items())))
+        with patch.object(kanban, "SOURCE", self.source / "workflow"), \
+                patch.object(kanban, "command", side_effect=command), \
+                patch.object(kanban.shutil, "which", return_value="/fixture/bin/tool"), \
+                patch.object(kanban, "managed_skill_locked", return_value=True), \
+                patch.dict(os.environ, env, clear=True), \
+                patch.object(sys, "executable", str(self.home / "workflow-venv/bin/python")):
+            kanban.cmd_install(SimpleNamespace(refresh=models is None, provider="openai-codex",
+                                                codex_model=model, profile_model=list((models or {}).items())))
 
+    def run_init(self, args, *, guided_answers=None):
+        return self.run_install("init", args, guided_answers=guided_answers)
+
+    def run_install(self, mode, args=(), *, guided_answers=None):
         with ExitStack() as context:
             for name in ("initialize_workflow", "check_hermes_features", "protect_if_deployed",
                          "show_next_steps", "configure_cron_jobs", "select_github_app", "select_dashboard_port"):
@@ -84,16 +96,25 @@ class CommandApprovalsTest(unittest.TestCase):
             context.enter_context(patch.object(install, "check_prerequisites", return_value=environment(self.root)))
             context.enter_context(patch.object(install, "prepare_board", return_value="default"))
             context.enter_context(patch.object(install, "model_settings", return_value=({}, "fixture")))
-            context.enter_context(patch.object(install, "refresh_workflow", side_effect=refresh))
+            context.enter_context(patch.object(install, "refresh_workflow", side_effect=self.refresh))
             context.enter_context(patch.object(install, "hermes", side_effect=self.hermes))
             context.enter_context(patch.object(command_approvals, "hermes", side_effect=self.hermes))
             context.enter_context(patch.object(sys.stdin, "isatty", return_value=guided_answers is not None))
             questions = context.enter_context(patch("builtins.input", side_effect=guided_answers or ()))
             output = context.enter_context(redirect_stdout(StringIO()))
-            self.assertEqual(0, install.main(["init", *args]))
+            self.assertEqual(0, install.main([mode, *args]))
             if guided_answers is not None:
                 self.assertEqual(len(guided_answers), questions.call_count)
         return output.getvalue()
+
+    def project_context(self, role="architect"):
+        result = subprocess.run(
+            [sys.executable, "-B", str(self.home / "kanban-workflow/code/roles.py"),
+             "--profile", role, "workprompt-read"],
+            cwd=self.root, env=environment(self.root), capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        return json.loads(result.stdout)["context"]
 
     def check_installed_approval(self, output):
         self.assertIn(f"  architect: {RULE}", output)
@@ -101,7 +122,9 @@ class CommandApprovalsTest(unittest.TestCase):
         self.assertIn("GitHub Wiki access is unverified", output)
         for profile in PROFILES:
             self.assertEqual([RULE] if profile == "architect" else [], self.allowlist(profile))
-        self.assertIn(RULE, self.config("architect").with_name("SOUL.md").read_text())
+        self.assertNotIn(WIKI, self.config("architect").with_name("SOUL.md").read_text())
+        self.assertIn(RULE, self.project_context())
+        self.assertNotIn(WIKI, self.project_context("coordinator"))
 
     def test_guided_init_installs_only_the_architect_wiki_rule(self):
         self.set_allowlist("custom", [])
@@ -126,7 +149,63 @@ class CommandApprovalsTest(unittest.TestCase):
         self.run_init(["--non-interactive", "--wiki-url", "off"])
         self.assertEqual(["operator-fixture"], self.allowlist("architect"))
         self.assertEqual(["developer-fixture"], self.allowlist("developer"))
-        self.assertNotIn(WIKI, self.config("architect").with_name("SOUL.md").read_text())
+        self.assertNotIn(WIKI, self.project_context())
+
+    def test_configured_field_service_capture_and_refresh_preserve_only_prompt_edits(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-C", self.template, *args], text=True).strip()
+
+        for directory in ("scripts", "workflow"):
+            shutil.copytree(self.source / directory, self.template / directory,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        for launcher in ("env.sh", ".hermes-env.sh", "update.sh", "quota.sh"):
+            shutil.copy2(self.source / launcher, self.template / launcher)
+        git("add", ".")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "Installable template")
+        self.source = self.template
+        self.run_init(["--non-interactive", "--workflow-repo", "", "--wiki-url", WIKI,
+                       "--wiki-branch", "reports/current"])
+        baseline = git("rev-parse", "HEAD")
+        git("update-ref", PENDING_REF, baseline)
+        self.assertEqual(baseline, capture_runtime(self.template, self.home, baseline))
+        verify_runtime_capture(self.template, self.home)
+        with patch.dict(os.environ, {"HERMES_TEMPLATE_UPDATE_COMMIT": baseline}):
+            self.run_install("update", ["--non-interactive"])
+        self.assertIn(RULE, self.project_context())
+        self.assertEqual([RULE], self.allowlist("architect"))
+        self.assertEqual(baseline, capture_runtime(self.template, self.home, baseline))
+
+        live = self.config("architect").with_name("SOUL.md")
+        staged = self.home / "kanban-workflow/profiles/architect/SOUL.md"
+        edit = live.read_bytes() + b"\nKeep the operator's architecture guidance.\n"
+        live.write_bytes(edit)
+        captured = capture_runtime(self.template, self.home, baseline)
+        self.assertEqual("workflow/architect.md", git("diff", "--name-only", baseline, captured))
+        self.assertEqual(edit.decode().strip(), git("show", f"{captured}:workflow/architect.md"))
+        self.assertNotIn(WIKI, git("show", f"{captured}:workflow/architect.md"))
+        git("reset", "--hard", captured)
+        for ref in (SOURCE_REF, PENDING_REF, INSTALLED_REF):
+            git("update-ref", ref, captured)
+        with patch.dict(os.environ, {"HERMES_TEMPLATE_UPDATE_COMMIT": captured}):
+            self.run_install("update", ["--non-interactive"])
+        self.assertEqual(edit, live.read_bytes())
+        self.assertEqual(edit, staged.read_bytes())
+        verify_runtime_capture(self.template, self.home)
+        self.assertIn(RULE, self.project_context())
+
+        changed = "https://github.com/example/alternate.wiki.git"
+        self.run_init(["--non-interactive", "--wiki-url", changed, "--wiki-branch", "reports/next"])
+        self.assertNotIn(WIKI, self.project_context())
+        self.assertIn(f"git push -- {changed} HEAD:reports/next", self.project_context())
+        self.assertEqual([f"git push -- {changed} HEAD:reports/next"], self.allowlist("architect"))
+        self.assertEqual(captured, capture_runtime(self.template, self.home, captured))
+        self.run_init(["--non-interactive", "--wiki-url", "off"])
+        self.assertNotIn(changed, self.project_context())
+        self.assertEqual([], self.allowlist("architect"))
+        self.assertEqual(edit, live.read_bytes())
+        self.assertEqual(edit, staged.read_bytes())
+        verify_runtime_capture(self.template, self.home)
 
     def test_unconfigured_init_adds_no_exceptions(self):
         output = self.run_init(["--non-interactive", "--workflow-repo", ""])
@@ -171,7 +250,22 @@ class CommandApprovalsTest(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("TEST_HERMES_APPROVALS_CLI") == "1", "requires Hermes approvals test")
     def test_native_hermes_matches_only_the_literal_rule(self):
         self.set_allowlist("architect", ["operator-fixture"])
-        command_approvals.reconcile_approvals(self.root, {"architect": (RULE,)})
+        binary = shutil.which("hermes")
+        self.assertIsNotNone(binary)
+        user_home = self.root / "user"
+        user_home.mkdir()
+        isolated = {
+            "PATH": os.pathsep.join((str(Path(binary).parent), os.defpath)),
+            "HOME": str(user_home),
+            "XDG_CACHE_HOME": str(user_home / ".cache"),
+            "XDG_CONFIG_HOME": str(user_home / ".config"),
+            "XDG_DATA_HOME": str(user_home / ".local/share"),
+            "HERMES_ENABLE_PROJECT_PLUGINS": "0",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        with patch.dict(os.environ, isolated, clear=True):
+            command_approvals.reconcile_approvals(self.root, {"architect": (RULE,)})
+            env = environment(self.root)
         self.assertEqual(["operator-fixture", RULE], self.allowlist("architect"))
         commands = (
             ("architect", RULE, 0, "matches command_allowlist"),
@@ -182,6 +276,6 @@ class CommandApprovalsTest(unittest.TestCase):
         for profile, command, status, detail in commands:
             with self.subTest(profile=profile, command=command):
                 result = subprocess.run(["hermes", "-p", profile, "approvals", "test", "--json", "--", command],
-                                        env=environment(self.root), capture_output=True, text=True)
+                                        cwd=self.root, env=env, capture_output=True, text=True, timeout=30)
                 self.assertEqual(status, result.returncode, result.stderr)
                 self.assertIn(detail, json.loads(result.stdout)["detail"])

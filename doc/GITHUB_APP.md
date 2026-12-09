@@ -49,7 +49,7 @@ In each session, verify that the installation repository list includes the priva
 
 ## Configure Architect Wiki reporting
 
-Enter the explicit HTTPS Wiki clone URL and the Wiki’s branch in the setup wizard, or pass `--wiki-url` and `--wiki-branch` to `install.sh init --non-interactive`. Setup stores these two public values in the local deployment and adds the literal command to Architect’s Hermes `command_allowlist`. This is the command the Architect prompt uses in scheduled and interactive sessions when asked for a Wiki report.
+Enter the explicit HTTPS Wiki clone URL and the Wiki’s branch in the setup wizard, or pass `--wiki-url` and `--wiki-branch` to `install.sh init --non-interactive`. Setup stores these two public values in the local deployment and adds the literal command to Architect’s Hermes `command_allowlist`. Architect receives the command in its project context for scheduled and interactive sessions. The workflow loads it from the host at runtime, so Field Service can capture edits to the shared Architect prompt without capturing the deployment’s Wiki destination.
 
 ```sh
 git push -- https://github.com/example/service.wiki.git HEAD:master

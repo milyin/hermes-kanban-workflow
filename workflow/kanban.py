@@ -125,7 +125,6 @@ def cmd_install(args):
         raise WorkflowError("Run install.sh from the workflow template checkout")
     sys.path.insert(0, str(installer_modules))
     try:
-        from command_approvals import desired_approvals, read_wiki_settings
         from profile_names import installed_profile_names, profile_directory
         from project_policy import read_yaml
         from runtime_packages import (SKILL_ROOTS, check_parents, deploy, distribution_yaml,
@@ -146,14 +145,10 @@ def cmd_install(args):
         if not (destination / CODEX_MODEL_FILE).exists():
             write_file(destination / CODEX_MODEL_FILE, args.codex_model.strip() + "\n")
     existing = set(installed_profile_names(home))
-    approvals = desired_approvals(read_wiki_settings(home))
     for profile in distributions:
         directory = destination / "profiles" / profile
         write_file(directory / "distribution.yaml", distribution_yaml(profile))
-        prompt = (SOURCE / f"{profile}.md").read_text(encoding="utf-8")
-        if wiki_push := approvals.get(profile):
-            prompt += f"\nThe configured Wiki publication command is `{wiki_push[0]}`.\n"
-        write_atomic(directory / "SOUL.md", prompt.encode("utf-8"), 0o600)
+        write_atomic(directory / "SOUL.md", (SOURCE / f"{profile}.md").read_bytes(), 0o600)
         command(["hermes", "profile", "install", str(directory), "--force", "--yes"], env=env)
 
     deploy(packages)
