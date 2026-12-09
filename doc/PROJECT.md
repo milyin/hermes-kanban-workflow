@@ -179,3 +179,10 @@ Run the regression suites from the template checkout with Python from the workfl
 PYTHONPATH=workflow:scripts python3 -m unittest discover -s workflow/tests
 TEST_HERMES_PROJECT_CLI=1 python3 -m unittest discover -s scripts/tests
 ```
+
+To exercise the native approval guard, put a provisioned Hermes CLI on `PATH` and run the focused suite with the workflow Python. The fixture starts with a credential-free home and disables lazy plugin provisioning in its disposable profiles so background installers cannot outlive the test. Hermes still writes the allowlist and evaluates the commands through its native CLI.
+
+```bash
+TEST_HERMES_APPROVALS_CLI=1 PYTHONPATH=workflow:scripts \
+  python3 -m unittest discover -s workflow/tests -p test_command_approvals.py -v
+```

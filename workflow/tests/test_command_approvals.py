@@ -250,6 +250,14 @@ class CommandApprovalsTest(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("TEST_HERMES_APPROVALS_CLI") == "1", "requires Hermes approvals test")
     def test_native_hermes_matches_only_the_literal_rule(self):
         self.set_allowlist("architect", ["operator-fixture"])
+        # Default plugin provisioning can outlive the invoking CLI process.
+        # Opt out in every fixture profile before the launcher sees the home.
+        for profile in ("default", "architect"):
+            path = self.config(profile)
+            config = read_yaml(path)
+            config["security"] = {"allow_lazy_installs": False}
+            path.write_text(json.dumps(config))
+
         binary = shutil.which("hermes")
         self.assertIsNotNone(binary)
         user_home = self.root / "user"
