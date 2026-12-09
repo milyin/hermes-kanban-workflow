@@ -193,6 +193,7 @@ class GitHubAppTest(unittest.TestCase):
             shutil.copytree(source / "code/github-bin", code / "github-bin")
             shutil.copyfile(source / "code/github-shell.sh", code / "github-shell.sh")
             shutil.copyfile(source / "profile_github.py", code / "profile_github.py")
+            (code / "project_policy.py").write_text("def read_project_setting(home, filename): return None\n")
             (code / "github_app.py").write_text(
                 "from contextlib import nullcontext\n"
                 "def configured(home): return True\n"
