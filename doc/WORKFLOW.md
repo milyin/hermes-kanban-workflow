@@ -15,20 +15,20 @@ The Developer and Reviewer each run the worker named after their assigned profil
 
 ## Card links and worker results
 
-Put a `## Worker links` heading and a fenced JSON object in each execution card. Supply at least one URL. Unused keys can be omitted from the card. Other card text and comments stay in Hermes.
+Summarize the intended outcome in a short `## Purpose` section. In `## Worker links`, supply at least one typed Markdown link bullet. Repeat a type as needed and omit unused types (`Repository`, `Issue`, `Pull request`, `Wiki page`). Those links are both clickable in the card and the source of the worker’s structured input. Other card text and comments stay in Hermes.
 
-````markdown
+```markdown
+## Purpose
+
+Make interrupted setup safe to rerun without losing project data.
+
 ## Worker links
 
-```json
-{
-  "repositories": ["https://github.com/example/service"],
-  "issues": ["https://github.com/example/service/issues/42"],
-  "pull_requests": [],
-  "wiki_pages": []
-}
+- Repository: [example/service](https://github.com/example/service)
+- Issue: [Recover from interrupted setup (#42)](https://github.com/example/service/issues/42)
 ```
-````
+
+Worker links in card descriptions use Markdown only. Worker results returned to the launcher still use structured JSON.
 
 The worker receives the configured prompt and current named links. The prompts define the purposes of those links. Use the linked issue or PR for scope and acceptance criteria. The Developer publishes drafts with ordinary Git and `gh`, includes test evidence in `## Verification`, and returns new draft links in its result. For other deliverables, publish the result or a durable reference in the linked issue or Wiki page before requesting review. Hermes can clean up scratch files when the card completes.
 

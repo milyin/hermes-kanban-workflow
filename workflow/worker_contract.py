@@ -15,6 +15,8 @@ LINK_PATTERNS = dict(zip(LINK_NAMES, (
     rf"{GITHUB_REPO}/pull/[1-9][0-9]*",
     rf"{GITHUB_REPO}/wiki(?:/[^\s/?#<>]+)?",
 )))
+LABELS = dict(zip(LINK_NAMES, ("Repository", "Issue", "Pull request", "Wiki page")))
+LINK_ROW = re.compile(r"- (Repository|Issue|Pull request|Wiki page): \[[^\]\n]+\]\((?:<([^<>\s]+)>|([^()<>\s]+))\)")
 STATUSES = {"developer": ("ready", "blocked"), "reviewer": ("approved", "changes_requested", "blocked")}
 LINK_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": list(LINK_NAMES),
@@ -74,14 +76,15 @@ def card_link_section(body):
         raise WorkflowError("Supply exactly one Worker links section in the card description")
     index, (start, end, level, _) = sections[0]
     limit = next((pos for pos, _, depth, _ in headings[index + 1:] if depth <= level), len(body))
-    block = re.fullmatch(r"\s*```json[ \t]*\r?\n(.*?)\r?\n```[ \t]*\s*", body[end:limit], re.S)
-    if not block:
-        raise WorkflowError("Worker links must be one fenced JSON object")
-    try:
-        links = normalize_links(json.loads(block[1], object_pairs_hook=unique_fields))
-    except json.JSONDecodeError as error:
-        raise WorkflowError(f"Invalid Worker links JSON: {error.msg} at line {error.lineno}") from error
-    return start, limit, links
+    keys = {label: key for key, label in LABELS.items()}
+    parsed = {key: [] for key in LINK_NAMES}
+    for line in body[end:limit].splitlines():
+        if not line.strip():
+            continue
+        if not (row := LINK_ROW.fullmatch(line.strip())):
+            raise WorkflowError("Worker links must be typed Markdown link bullets")
+        parsed[keys[row[1]]].append(row[2] or row[3])
+    return start, limit, normalize_links(parsed)
 
 
 def card_links(body):
@@ -94,7 +97,18 @@ def replace_card_links(body, expected, links):
         raise WorkflowError("Worker links changed while this run was active")
     if current == links:
         return body
-    return body[:start] + "## Worker links\n\n```json\n" + json.dumps(links, indent=2) + "\n```\n\n" + body[end:]
+    rows = []
+    for key, urls in normalize_links(links).items():
+        for url in urls:
+            owner, name, *path = url.removeprefix("https://github.com/").split("/")
+            label = f"{owner}/{name}"
+            if key in {"issues", "pull_requests"}:
+                label += f"#{path[-1]}"
+            elif key == "wiki_pages":
+                label += " Wiki" + (f": {path[-1]}" if len(path) > 1 else "")
+            label = re.sub(r"[^A-Za-z0-9._/#: -]", " ", label)
+            rows.append(f"- {LABELS[key]}: [{label}](<{url}>)")
+    return body[:start] + "## Worker links\n\n" + "\n".join(rows) + ("\n\n" if body[end:] else "\n") + body[end:]
 
 
 def parse_result(raw, role):
