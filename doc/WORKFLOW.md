@@ -42,6 +42,10 @@ The launcher validates the worker’s JSON result and acts on it. `links: null` 
 
 Each worker refreshes the linked sources on every dispatch. The Reviewer uses a separate session and review checkout. The launcher checks the candidate PR heads before and after the review. The Coordinator uses the recorded heads for readiness, merge, and archive checks.
 
+Card acceptance belongs to the independent Reviewer. Workflow cards use the native `local-only` contract even when they deliver a PR. Keep the candidate and reviewed head in the worker handoff. Do not treat repository CI as a second board acceptance gate; the Reviewer still checks explicit task requirements. Release and merge policy is separate.
+
+For existing cards with a native repository or PR contract, the deployment operator can run `roles.py migrate-review-contracts CARD_ID [CARD_ID ...]`. Select only cards owned by this workflow. The command refuses active runs and audits the old contract without changing the card's lane, links, or review evidence.
+
 ## Operator sessions
 
 Run `./session.sh WORKER CARD_ID` from the installation directory. The launcher selects the named worker on the bound board or the board passed with `--board BOARD`. It attaches to a live worker or reopens that worker’s saved thread. If the original scratch directory was cleaned up, the saved thread opens in a separate operator workspace.
