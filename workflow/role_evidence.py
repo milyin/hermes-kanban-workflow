@@ -237,6 +237,8 @@ def exact_approval(reviews, operator, head):
 def require_head_checks(repository, pr, entry):
     checks = pr["statusCheckRollup"]
     if not checks:
+        if entry.get("required_checks") == []:
+            return
         raise WorkflowError(f"{pr['url']} has no verified live head check results")
     if any((check.get("conclusion") or check.get("state")) not in {"SUCCESS", "NEUTRAL", "SKIPPED"}
            for check in checks):
