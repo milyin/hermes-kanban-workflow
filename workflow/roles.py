@@ -377,7 +377,7 @@ def scheduled_run(role, prompt, *, toolsets=ROLE_TOOLSETS):
     locks.mkdir(mode=0o700, parents=True, exist_ok=True)
     with lock(locks / f"{role}.lock", blocking=False) as lease:
         if lease is None:
-            raise WorkflowError(f"A {role} run is already active")
+            return {"status": "skipped", "summary": f"Skipped because a {role} run is already active."}
         manifest = policy()
         env = {**environment(root, home=home), "HERMES_ENABLE_PROJECT_PLUGINS": "0"}
         for name in ("HERMES_PROFILE", "HERMES_PROFILE_NAME"):
