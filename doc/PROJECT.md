@@ -43,7 +43,7 @@ The installed base profiles, skills and workflow code are managed by Field Servi
 
 Create the profile with `hermes profile create PROFILE` from the installation shell. Rerun the installer to add the shared workflow plugin to the new profile. Set its base instructions in Hermes and commit any project guidance in `PROFILE/prompt.md` in the project workflow repository. This prompt is optional. Assign cards to the profile in Hermes, or name it in a `cron.yaml` element. Add a nightly element with `mode: memory` to schedule its memory review.
 
-Set `review_profile: PROFILE` in the project workflow's `board.yaml` to choose the default review destination for new cards. A card can specify a different reviewer, and rework can use the reviewer recorded on the card. The same file can set `model_override_comment_authors` to the list of Kanban comment authors whose model override comments the launcher should read.
+Set `review_profile: PROFILE` in the project workflow's `board.yaml` to choose the default review destination for new cards. Rework uses the reviewer recorded on the prior review request. Configure the model used by the named worker in its profile’s `worker.yaml`.
 
 ### Edit project settings
 
@@ -91,7 +91,20 @@ The board uses the slug set by `board` in the workflow checkout's `board.yaml`, 
   --body 'Read the project plan and identify the next deliverable.'
 ```
 
-Run `./session.sh CARD_ID` from the installation directory to attach to a live developer session or resume a saved thread. If Hermes cleaned up the card directory, the saved conversation opens read-only.
+Run `./session.sh WORKER CARD_ID` from the installation directory to attach to a live worker or resume that worker’s saved thread. A session reopened after scratch cleanup uses a separate operator workspace. Record scope decisions in the linked issue or PR and return the card to Ready after the discussion.
+
+### Configure named workers
+
+The Developer and Reviewer call the worker with their assigned profile name. Add `<profile>/worker.yaml` at the root of the project workflow checkout to set its agent, model, or project prompt. Each key is optional. The shipped adapter is `codex`, and the default model comes from installation. The workflow supplies the Developer or Reviewer prompt for the dispatched lane and appends the configured project prompt.
+
+```yaml
+agent: codex
+model: gpt-6.2-sol
+prompt: |
+  Apply the repository’s integration test requirements before handing off changes.
+```
+
+Use the card’s Worker links section to point the worker at the current task. Put project-wide worker instructions in the worker preset and requirements for a single task in the linked issue or PR. [Card links and worker results](WORKFLOW.md#card-links-and-worker-results)
 
 ## Maintain the installed workflow
 
