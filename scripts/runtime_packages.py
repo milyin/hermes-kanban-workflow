@@ -143,9 +143,8 @@ def read_state(home):
         raise ValueError(f"Invalid managed package ownership at {path}")
     aliases = state["legacy_aliases"]
     maps = [state["files"]] if state["pending_files"] is None else [state["files"], state["pending_files"]]
-    if (any(not isinstance(files, dict) or any((source != managed_source(relative) and
-                                                (relative, source) != ('kanban-workflow/code/review_contracts.py', 'workflow/review_contracts.py'))
-                                               or not isinstance(source, str) for relative, source in files.items()) for files in maps)
+    if (any(not isinstance(files, dict) or any(source != managed_source(relative) or not isinstance(source, str)
+                                               for relative, source in files.items()) for files in maps)
             or not isinstance(aliases, list) or any(not isinstance(alias, str) or alias not in BUILTINS for alias in aliases)):
         raise ValueError(f"Invalid managed package ownership at {path}")
     return state
