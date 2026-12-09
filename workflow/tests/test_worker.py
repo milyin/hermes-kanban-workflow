@@ -14,10 +14,23 @@ from worker_contract import card_links, parse_result, replace_card_links
 
 ISSUE = "https://github.com/example/service/issues/1"
 PR = "https://github.com/example/service/pull/2"
-BODY = f'Administrative note\n\n## Worker links\n\n```json\n{{"issues": ["{ISSUE}"]}}\n```\n\n## Notes\n\nAnother note.\n'
+BODY = f'Administrative note\n\n## Worker links\n\n- Issue: [example/service#1](<{ISSUE}>)\n\n## Notes\n\nAnother note.\n'
 
 
 class WorkerContractTest(unittest.TestCase):
+    def test_card_reads_clickable_markdown_and_ignores_urls_in_purpose(self):
+        body = (f"## Purpose\n\nResolve the linked defect (not {PR}).\n\n## Worker links\n\n"
+                f"- Issue: [example/service#1](<{ISSUE}>)\n")
+        self.assertEqual([ISSUE], card_links(body)["issues"])
+        self.assertEqual([], card_links(body)["pull_requests"])
+        with self.assertRaises(WorkflowError):
+            card_links(body.replace(ISSUE, PR))
+
+    def test_legacy_json_card_links_are_rejected(self):
+        legacy = f'## Worker links\n\n```json\n{{"issues": ["{ISSUE}"]}}\n```\n'
+        with self.assertRaisesRegex(WorkflowError, "typed Markdown"):
+            card_links(legacy)
+
     def test_only_named_links_are_used_and_replaced(self):
         links = card_links(BODY)
         self.assertEqual([ISSUE], links["issues"])
