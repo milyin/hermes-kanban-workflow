@@ -20,7 +20,7 @@ from github_app import configured
 from kanban import (CODEX_MODEL_FILE, COMMIT, SESSION_RESTART, SOURCE, card_dir, emit, hermes_env, hermes_home,
                     load, lock, pending_session_restart, project_manifest, read_card_data, references_db,
                     reported_pr_links, save, saved_thread)
-from profile_github import codex_environment
+from profile_github import codex_environment, repository_for_url, scratch_repository
 from profile_names import profile_name
 from project_policy import read_project_setting
 from references import reference_url
@@ -108,7 +108,12 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
     profile, overrides = launch_configuration(sandbox, home, workspace, private_paths=private_paths(args))
     use_app = configured(home) or bool(thread and thread.get("github_app_required"))
     environment = codex_env(workspace, managed=True, named_worker=True)
-    with codex_environment(environment, home, require_app=use_app) as env:
+    scratch = scratch_repository(home) if use_app else None
+    repositories = {repository_for_url(url) for url in links["repositories"]}
+    if scratch and scratch in repositories and repositories != {scratch}:
+        raise WorkflowError("Run scratch credential validation on a card with only the scratch repository target")
+    with codex_environment(environment, home, require_app=use_app,
+                           repository=scratch if scratch in repositories else None) as env:
         reviewed = candidate_heads(links, env) if role == "reviewer" else {}
         with app_server(workspace, env, run_dir / "app-server.log", lease_fd=lease.fileno(),
                         config_overrides=overrides) as (client, endpoint):

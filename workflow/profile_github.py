@@ -43,11 +43,25 @@ def mint(home, repository=None):
 
     with github_app.app_callback():
         config = app_config(home)
+        if repository and repository.casefold() == scratch_repository(home):
+            return github_app.installation_token(config, repository)
         if repository:
             owner = repository.split("/", 1)[0]
             repository = next((repo for repo in config["repositories"] if repo.split("/", 1)[0].lower() == owner),
                               repository)
         return github_app.deployment_token(config, repository)
+
+
+def scratch_repository(home):
+    from project_policy import read_project_setting
+
+    settings = read_project_setting(home, "scratch-credentials.yaml") or {}
+    repository = settings.get("repository")
+    if repository is None:
+        return None
+    if not isinstance(repository, str) or not PUSH_URL.fullmatch(f"{GITHUB}/{repository}"):
+        raise ValueError("Invalid scratch-credentials.yaml repository")
+    return repository.casefold()
 
 
 def git_settings(environment, settings):
@@ -168,7 +182,7 @@ def git_transport_environment(environment, directory, git):
 
 
 @contextmanager
-def codex_environment(environment, home, *, require_app=False):
+def codex_environment(environment, home, *, require_app=False, repository=None):
     import github_app
 
     # Keep launchers that read the PEM out of the sandbox. The worker receives only the token.
@@ -177,7 +191,12 @@ def codex_environment(environment, home, *, require_app=False):
         yield environment
         return
     with github_app.app_callback():
-        token, alternate_tokens = github_app.deployment_tokens(app_config(home))
+        config = app_config(home)
+        if repository and repository.casefold() == scratch_repository(home):
+            token = github_app.installation_token(config, repository)
+            alternate_tokens = {}
+        else:
+            token, alternate_tokens = github_app.deployment_tokens(config)
     with gh_environment(environment, token) as env:
         directory = Path(env["GH_CONFIG_DIR"])
         module = directory / "profile_github.py"
