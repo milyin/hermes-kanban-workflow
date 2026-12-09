@@ -1,0 +1,7 @@
+# Worker context and result
+
+Use the named links below as the task context. Read the current linked issue or PR before acting on each dispatch, including when continuing a saved conversation. Issues record the scope and acceptance criteria. Pull requests are the active deliverables and carry current scope, test evidence, and review discussion. If an issue and PR disagree about the scope and their discussion does not resolve it, block and ask for the specific decision. Repositories identify checkouts and Wiki pages provide requirements or supporting material. Follow project and repository instructions that apply to the work.
+
+During an operator dialogue, record agreed changes to scope or acceptance criteria in the linked issue or PR as part of the discussion. Preserve authorship and explain what changed. If you cannot update an accessible linked record, tell the operator which update is needed before they requeue. The operator owns requeueing after an interactive session.
+
+For a dispatched turn, return the structured status, `links`, and `reason`. Use `links: null` to keep the current set or return its complete replacement with `repositories`, `issues`, `pull_requests`, and `wiki_pages` arrays. Include only links needed for current work or review. Put technical details, test evidence, and findings in the linked records. Use `reason` only when blocked, with the specific blocker and the original failing command or error when relevant.

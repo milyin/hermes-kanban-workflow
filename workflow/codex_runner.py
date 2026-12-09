@@ -56,7 +56,7 @@ def codex_cli(*args):
     return shlex.join([sys.executable, str(SOURCE / "codex_runner.py"), *map(str, args)])
 
 
-def codex_env(workspace=None, *, managed=False):
+def codex_env(workspace=None, *, managed=False, named_worker=False):
     env = {**os.environ, "CODEX_HOME": str(hermes_home() / "codex"), "GIT_TERMINAL_PROMPT": "0"}
     if managed or workprompt_repository() is not None:
         for key in ("GH_TOKEN", "GH_REPO", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
@@ -65,6 +65,9 @@ def codex_env(workspace=None, *, managed=False):
     if workspace is not None:
         # A Hermes scratch directory can sit inside the configuration repository.
         env["GIT_CEILING_DIRECTORIES"] = str(workspace.parent)
+    if named_worker:
+        env = {key: value for key, value in env.items()
+               if not key.startswith("HERMES_KANBAN_") and key != "HERMES_DELEGATED_CHILD_CONTEXT"}
     return env
 
 
@@ -733,14 +736,19 @@ def attach_live(directory):
         os.execvpe("codex", ["codex", "--remote", f"unix://{live['socket']}", "resume", live["thread_id"]], env)
 
 
-def resume_saved(directory, lease):
+def resume_saved(directory, lease, *, operator_workspace=None, operator_prompt=None, private_paths=()):
     thread = load(directory / "thread.json")
     if not thread or not thread.get("started", True):
         raise WorkflowError("This card has no saved Codex thread")
     home = hermes_home()
     workspace = Path(thread["cwd"])
+    if not workspace.is_dir() and operator_workspace is not None:
+        workspace = operator_workspace
+        workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
     options = ["--no-daemon"]
     sandbox = worker_sandbox_policy()
+    if operator_workspace is not None and sandbox is None:
+        sandbox = DEFAULT_POLICY
     inspect_only = not workspace.is_dir()
     if inspect_only:
         print(f"Original workspace cleaned up: {workspace}. Opening the saved conversation read-only.", file=sys.stderr)
@@ -750,16 +758,18 @@ def resume_saved(directory, lease):
             options.extend(["--sandbox", "read-only", "--ask-for-approval", "never"])
     if sandbox:
         _, overrides = launch_configuration(sandbox, home, workspace, inspect_only=inspect_only,
-                                            previous_profile=thread.get("sandbox_profile"))
+                                            previous_profile=thread.get("sandbox_profile"), private_paths=private_paths)
         for override in overrides:
             options.extend(("-c", override))
     work = load(directory / "work.json", {})
     require_app = saved_app_work(thread, work)
-    environment = codex_env(workspace, managed=bool(sandbox) or require_app)
+    environment = codex_env(workspace, managed=bool(sandbox) or require_app, named_worker=operator_workspace is not None)
     with codex_environment(environment, home, require_app=require_app) as env:
         # Keep the credentials and card lock valid until the interactive client exits.
-        result = subprocess.run(["codex", "resume", *options, "-C", str(workspace), thread["thread_id"]],
-                                env=env, pass_fds=(lease.fileno(),))
+        command = ["codex", "resume", *options, "-C", str(workspace), thread["thread_id"]]
+        if operator_prompt is not None:
+            command.append(operator_prompt)
+        result = subprocess.run(command, env=env, pass_fds=(lease.fileno(),))
     return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 
@@ -786,13 +796,11 @@ def main():
     proxy.add_argument("mode", choices=("on", "off", "inherit"))
     proxy.add_argument("--board", default=os.environ.get("HERMES_KANBAN_BOARD") or "default")
     proxy.set_defaults(handler=cmd_network_proxy)
-    for name, handler in (("run", cmd_run), ("session", cmd_session), ("connect", cmd_connect)):
+    for name, handler in (("session", cmd_session), ("connect", cmd_connect)):
         sub = subcommands.add_parser(name)
         sub.add_argument("card")
-        if name in ("run", "session"):
+        if name == "session":
             sub.add_argument("run_id", type=int)
-        if name == "run":
-            sub.add_argument("--instruction-file", type=Path, help="UTF-8 Markdown file with the task instructions")
         sub.add_argument("--board", default=os.environ.get("HERMES_KANBAN_BOARD") or "default")
         sub.set_defaults(handler=handler)
     args = parser.parse_args()

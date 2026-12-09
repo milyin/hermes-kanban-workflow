@@ -3,10 +3,10 @@ set -euo pipefail
 
 usage() {
     if [[ -n "$deployment_root" ]]; then
-        printf 'Usage: ./session.sh <card-id> [--board <board>]\n'
+        printf 'Usage: ./session.sh <worker> <card-id> [--board <board>]\n'
     else
-        printf 'Usage: %s <card-id> [--board <board>]\n' "$0"
-        printf '       %s --deployment-root DIRECTORY <card-id> [--board <board>]\n' "$0"
+        printf 'Usage: %s <worker> <card-id> [--board <board>]\n' "$0"
+        printf '       %s --deployment-root DIRECTORY <worker> <card-id> [--board <board>]\n' "$0"
     fi
 }
 
@@ -67,7 +67,7 @@ if [[ -z ${HERMES_KANBAN_BOARD-} ]]; then
     export HERMES_KANBAN_BOARD
 fi
 python="${HERMES_WORKFLOW_PYTHON:-$workflow_python}"
-runtime="$workflow_home/kanban-workflow/codex_runner.py"
+runtime="$workflow_home/kanban-workflow/worker.py"
 if [[ ! -x "$python" || ! -r "$runtime" ]]; then
     printf 'Install or update the Hermes Kanban workflow using INSTALLATION.md.\n' >&2
     exit 1
