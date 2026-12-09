@@ -146,11 +146,20 @@ def escalate(args):
 
 
 def create(args):
+    from worker_contract import card_links, replace_card_links
+
     if not args.title.strip() or not args.body.strip() or not args.key.strip():
         raise WorkflowError("Specify a title, an actionable body and a stable idempotency key")
+    body = args.body
+    from references import HEADING, markdown_lines
+    lines, _ = markdown_lines(body)
+    if any((heading := HEADING.fullmatch(line)) and heading[2].strip().casefold() == "worker links"
+           for _, _, line in lines):
+        links = card_links(body)
+        body = replace_card_links(body, links, links)
     flags = ["--workspace", "scratch", "--triage", "--completion-contract", "local-only",
              "--created-by", args.profile or "default",
-             "--idempotency-key", args.key, "--priority", str(args.priority), "--body=" + args.body]
+             "--idempotency-key", args.key, "--priority", str(args.priority), "--body=" + body]
     for parent in args.parent:
         show(parent)
         flags.extend(("--parent", parent))
