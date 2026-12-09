@@ -40,8 +40,14 @@ def worker_directory(args):
 def active_card(args):
     pinned = (os.environ.get("HERMES_KANBAN_TASK"), os.environ.get("HERMES_KANBAN_BOARD"),
               os.environ.get("HERMES_KANBAN_RUN_ID"))
-    if os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT") or pinned != (args.card, args.board, str(args.run_id)):
-        raise WorkflowError("Run the worker from its dispatched Kanban profile")
+    if os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT"):
+        raise WorkflowError("Run the worker from its dispatched Kanban profile, not a delegated child")
+    fields = ("card", "board", "run")
+    expected = (args.card, args.board, str(args.run_id))
+    mismatches = [f"{name} {'missing' if not actual else 'mismatched'}"
+                  for name, actual, wanted in zip(fields, pinned, expected) if actual != wanted]
+    if mismatches:
+        raise WorkflowError("Run the worker from its dispatched Kanban profile: " + ", ".join(mismatches))
     show = read_card_data(args)
     task = show["task"]
     active = [run for run in show["runs"] if run["status"] == "running"]

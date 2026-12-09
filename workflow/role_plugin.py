@@ -147,6 +147,33 @@ def register(context):
     )
     context.register_hook("pre_llm_call", load_project_context)
 
+    # Terminal children intentionally lose Kanban worker identity in Hermes.
+    # Only the dispatched profile's in-process tool can start its own worker.
+    from agent.delegation_context import owned_kanban_task
+    from tools.registry import no_cache_check_fn
+
+    @no_cache_check_fn
+    def can_run_named_worker():
+        return bool(owned_kanban_task() and os.environ.get("HERMES_PROFILE") == profile)
+
+    def run_named_worker(args, **_):
+        if args or not can_run_named_worker():
+            return json.dumps({"status": "blocked", "reason": "Only the dispatched profile can launch its own worker"})
+        card = owned_kanban_task()
+        run = os.environ.get("HERMES_KANBAN_RUN_ID", "")
+        board = os.environ.get("HERMES_KANBAN_BOARD", "")
+        if not (re.fullmatch(r"t_[0-9a-f]+", card) and re.fullmatch(r"[1-9][0-9]*", run)
+                and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", board)):
+            return json.dumps({"status": "blocked", "reason": "Invalid dispatcher worker context"})
+        result = run_json([command[0], str(home / "kanban-workflow" / "worker.py"),
+                           "run", profile, card, run, "--board", board], timeout=780)
+        return json.dumps(result, ensure_ascii=False)
+
+    context.register_tool(name="hermes_run_named_worker", toolset="kanban", handler=run_named_worker,
+                          check_fn=can_run_named_worker, schema={"name": "hermes_run_named_worker",
+                          "description": "Run and route the named worker for this dispatched card only.",
+                          "parameters": {"type": "object", "properties": {}, "additionalProperties": False}})
+
     def verify_review_references(tool_name="", args=None, **_):
         if tool_name != "kanban_request_review":
             return
