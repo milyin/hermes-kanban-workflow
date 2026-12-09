@@ -496,16 +496,17 @@ def validate_intake(value):
     return dict(instruction=instruction, deliverable=deliverable, **checkout)
 
 
-def require_reported_ancestor(repository, url, before, head, description):
+def require_reported_ancestor(repository, url, before, head, description, *, env=None):
     if not COMMIT.fullmatch(before or "") or not COMMIT.fullmatch(head or ""):
         raise WorkflowError(f"{url} is missing the commit needed to verify the {description}")
     if before != head and command(
-        ["gh", "api", f"repos/{repository}/compare/{before}...{head}", "--jq", ".status"]
+        ["gh", "api", f"repos/{repository}/compare/{before}...{head}", "--jq", ".status"],
+        **({"env": env} if env is not None else {}),
     ) != "ahead":
         raise WorkflowError(f"{url} does not include the {description} {before}")
 
 
-def reported_pr_links(args, work, urls, verification):
+def reported_pr_links(args, work, urls, verification, *, env=None):
     previous = {reference_url(item["pr_url"]): item for item in work["reported_prs"]}
     project_bases = work.get("project_pr_bases")
     allowed = work.get("allowed_pr_repositories")
@@ -517,7 +518,7 @@ def reported_pr_links(args, work, urls, verification):
         if project_bases is not None and repository not in project_bases:
             raise WorkflowError(f"{repository} is outside the project's approved PR repositories")
 
-        pr = read_pr(url, repository)
+        pr = read_pr(url, repository, **({"env": env} if env is not None else {}))
         head = pr["headRefOid"]
         if reference_url(pr["url"]) != url or not COMMIT.fullmatch(head or ""):
             raise WorkflowError(f"GitHub did not return the expected pull request and head for {url}")
@@ -547,10 +548,10 @@ def reported_pr_links(args, work, urls, verification):
                 branch = f"kanban/{args.card}"
                 if pr["headRefName"] != branch or head_repository(pr).lower() != repository:
                     raise WorkflowError(f"{url} must use the stacked card branch {branch} in {repository}")
-                require_reported_ancestor(repository, url, required_head, head, "verified predecessor commit")
-                require_reported_ancestor(repository, url, pr.get("baseRefOid"), head, "approved base")
+                require_reported_ancestor(repository, url, required_head, head, "verified predecessor commit", env=env)
+                require_reported_ancestor(repository, url, pr.get("baseRefOid"), head, "approved base", env=env)
                 if saved.get("head_sha"):
-                    require_reported_ancestor(repository, url, saved["head_sha"], head, "previously verified head")
+                    require_reported_ancestor(repository, url, saved["head_sha"], head, "previously verified head", env=env)
         pulls.append(link)
     return pulls
 

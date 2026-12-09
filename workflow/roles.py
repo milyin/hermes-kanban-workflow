@@ -266,13 +266,14 @@ def restart_session(args):
                 or outcome not in {"blocked", "crashed", "timed_out", "failed", "gave_up"}
                 or not latest.get("ended_at")):
             raise WorkflowError("Session recovery requires a settled implementation card and its latest unsuccessful run")
-        thread = saved_thread(directory)
+        named = saved_thread(directory / "workers" / profile_name(task["assignee"]))
+        thread = named or saved_thread(directory)
         work = load(directory / "work.json", {})
-        if not thread or not work or thread.get("cwd") != work.get("cwd"):
+        if not thread or (not named and (not work or thread.get("cwd") != work.get("cwd"))):
             raise WorkflowError("There is no saved session and matching checkout for this card")
         run = latest["id"]
-        intake_run = work.get("run_id") or thread.get("run_id")
-        if type(intake_run) is not int or not (directory / "runs" / str(intake_run) / "intake.json").is_file():
+        intake_run = thread.get("run_id") if named else work.get("run_id") or thread.get("run_id")
+        if not named and (type(intake_run) is not int or not (directory / "runs" / str(intake_run) / "intake.json").is_file()):
             raise WorkflowError("The saved intake needed to restart this session is unavailable")
         database = references_db(scope)
         pending = pending_session_restart(directory, thread)

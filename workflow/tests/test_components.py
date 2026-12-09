@@ -157,10 +157,16 @@ class ProjectHandoffTest(unittest.TestCase):
 
     def invoke(self, subcommand, with_run=True, *, request_args=()):
         output = io.StringIO()
-        launcher = codex_runner if subcommand == "run" else kanban
-        args = [launcher.__file__, subcommand, CARD, *([self.run_id] if with_run else []), "--board", BOARD, *request_args]
-        with patch.object(sys, "argv", args), contextlib.redirect_stdout(output):
-            code = launcher.main()
+        with contextlib.redirect_stdout(output):
+            if subcommand == "run":
+                instruction_file = Path(request_args[1]) if request_args else None
+                codex_runner.cmd_run(SimpleNamespace(card=CARD, board=BOARD, run_id=int(self.run_id),
+                                                     instruction_file=instruction_file))
+                code = 0
+            else:
+                args = [kanban.__file__, subcommand, CARD, *([self.run_id] if with_run else []), "--board", BOARD]
+                with patch.object(sys, "argv", args):
+                    code = kanban.main()
         return code, json.loads(output.getvalue())
 
     def run_candidate(self, *, write_names=("client", "server"), pins=(), dirty_pin=False,

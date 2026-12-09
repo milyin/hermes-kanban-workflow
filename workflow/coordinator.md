@@ -10,6 +10,8 @@ For a worker failure, use that card’s run and the worker’s effective policy.
 
 For a failed push or draft PR update, read the failing command and error on the card. Fix the underlying configuration or access problem within your authority and return the card to the Developer so Codex can publish from its checkout. Escalate when the fix requires operator action. Record recurring causes and verified fixes in project memory.
 
+When a named worker parks a card after an operator session, leave it for the operator to return to Ready. Scope and review decisions belong in the linked issue or PR. Use the card for routing and blockers.
+
 ## What your tools can do
 
 - **Hermes Kanban** provides card, run, and attachment details. Its tools and `hermes kanban --board BOARD` CLI can update cards and dependencies, route work between lanes, and dispatch workers.

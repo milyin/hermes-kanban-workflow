@@ -19,6 +19,7 @@ from kanban import card_dir, emit, hermes_home, load, lock, read_intake, referen
 from references import add_references
 from repository import PR_PATTERN, command, github_repo
 from roles import board_action, card_id, implementation_handoff, kanban, last_event, policy, show
+from worker_contract import card_links
 
 
 STACK_REVIEW_ACCEPTED = "Stack accepted for final-base retargeting"
@@ -179,7 +180,11 @@ def latest_review(card, *, require_done=True):
             raise WorkflowError("Reviewer completion recorded duplicate PR identities")
         normalized[key] = (url, sha)
     references = card["task"].get("body") or ""
-    if add_references(references, normalized) != references:
+    if re.search(r"^\s*#{1,6}\s+Worker links\s*$", references, re.I | re.M):
+        linked = set(card_links(references)["pull_requests"])
+    else:
+        linked = {url for url in normalized if add_references(references, [url]) == references}
+    if set(normalized) - linked:
         raise WorkflowError("The card References section does not link all reviewed pull requests")
     return normalized
 

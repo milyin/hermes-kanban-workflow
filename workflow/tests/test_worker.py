@@ -1,0 +1,87 @@
+import json
+import sqlite3
+from contextlib import closing, nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import worker
+from codex_session import WorkflowError
+from worker_contract import card_links, parse_result, replace_card_links
+
+
+ISSUE = "https://github.com/example/service/issues/1"
+PR = "https://github.com/example/service/pull/2"
+BODY = f'Administrative note\n\n## Worker links\n\n```json\n{{"issues": ["{ISSUE}"]}}\n```\n\n## Notes\n\nAnother note.\n'
+
+
+class WorkerContractTest(unittest.TestCase):
+    def test_only_named_links_are_used_and_replaced(self):
+        links = card_links(BODY)
+        self.assertEqual([ISSUE], links["issues"])
+        updated = {**links, "pull_requests": [PR]}
+        body = replace_card_links(BODY, links, updated)
+        self.assertEqual(updated, card_links(body))
+        self.assertTrue(body.startswith("Administrative note"))
+        self.assertTrue(body.endswith("## Notes\n\nAnother note.\n"))
+        with self.assertRaisesRegex(WorkflowError, "changed while"):
+            replace_card_links(body, links, links)
+
+    def test_rejects_task_text_masquerading_as_links_or_result(self):
+        for raw in ('{"status":"ready","links":null,"reason":null,"scope":"extra"}',
+                    '{"status":"approved","links":null,"reason":null}',
+                    '{"status":"ready","links":{"issues":["https://example.com/issues/1"]},"reason":null}'):
+            with self.subTest(raw=raw), self.assertRaises(WorkflowError):
+                parse_result(raw, "developer")
+        self.assertEqual("approved", parse_result('{"status":"approved","links":null,"reason":null}', "reviewer")["status"])
+
+
+class WorkerRunTest(unittest.TestCase):
+    def test_live_operator_attachment_discards_the_earlier_worker_result(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            args = SimpleNamespace(card="t_1", board="project", worker="reviewer", run_id=3)
+            client = Mock(permission_profile="profile", completed={"initial": {"status": "completed"}})
+            client.start_turn.return_value = "initial"
+            client.open_thread.return_value = "thread"
+            client.messages = {"initial": json.dumps({"status": "approved", "links": None, "reason": None})}
+            with patch.object(worker, "worker_preset", return_value=("model", "Review policy")), \
+                    patch.object(worker, "configured", return_value=False), \
+                    patch.object(worker, "private_paths", return_value=()), \
+                    patch.object(worker, "worker_sandbox_policy", return_value=None), \
+                    patch.object(worker, "launch_configuration", return_value=("profile", ())), \
+                    patch.object(worker, "codex_environment", return_value=nullcontext({})), \
+                    patch.object(worker, "app_server", return_value=nullcontext((client, root / "socket"))), \
+                    patch.object(worker, "wait_for_handoff", return_value=True):
+                result, metadata = worker.execute(args, "reviewer", root, root, root, card_links(BODY), Mock())
+            self.assertEqual("operator_intervened", result["status"])
+            self.assertEqual({}, metadata)
+            prompt = client.start_turn.call_args.args[2]
+            self.assertIn(ISSUE, prompt)
+            self.assertNotIn("Administrative note", prompt)
+            self.assertNotIn("Another note", prompt)
+            self.assertFalse((root / "worker-response.json").exists())
+
+    def test_done_restores_the_developer_only_for_this_review_run(self):
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "board.sqlite"
+            with closing(sqlite3.connect(path)) as db, db:
+                db.executescript("""
+                    CREATE TABLE tasks (id TEXT, status TEXT, assignee TEXT, current_run_id INTEGER);
+                    CREATE TABLE task_events (id INTEGER PRIMARY KEY, task_id TEXT, run_id INTEGER,
+                                              kind TEXT, payload TEXT, created_at INTEGER);
+                    INSERT INTO tasks VALUES ('t_1', 'done', 'reviewer', NULL);
+                    INSERT INTO task_events VALUES (1, 't_1', 3, 'completed', NULL, 0);
+                """)
+            args = SimpleNamespace(card="t_1", worker="reviewer", run_id=2)
+            with patch.object(worker, "references_db", return_value=path):
+                with self.assertRaisesRegex(WorkflowError, "changed"):
+                    worker.restore_implementer(args, "developer", completed=True)
+                args.run_id = 3
+                worker.restore_implementer(args, "developer", completed=True)
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(("done", "developer"), db.execute("SELECT status, assignee FROM tasks").fetchone())
+                self.assertEqual(("completed", 3), db.execute(
+                    "SELECT kind, run_id FROM task_events ORDER BY id LIMIT 1").fetchone())

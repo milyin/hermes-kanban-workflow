@@ -74,7 +74,7 @@ def requeue_session_restart(verification, *, actor="workflow"):
             raise ValueError("Hermes could not return the card to its implementer's dispatch queue")
         if moved or verification["first_request"]:
             note = verification["reason"] if evidence else (f"Recovering the Codex session for run {run.id}. "
-                   f"{verification['reason']}\n\nStart a fresh session using the saved plan, checkout, and evidence.")
+                   f"{verification['reason']}\n\nStart a fresh session using the current Worker links and existing checkout.")
             board.add_comment(conn, card, actor, note)
         result = {"status": current.status, "card": card}
         if evidence:
