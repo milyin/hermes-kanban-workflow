@@ -200,6 +200,8 @@ def route(args, show, role, result, metadata):
         board_command(args, "request-review", args.card, "--reviewer", reviewer,
                       "--summary", "Developer worker requested review.", "--metadata", json.dumps(metadata))
     elif status == "approved":
+        if role != "reviewer":
+            raise WorkflowError("Only the independent Reviewer can approve the card")
         implementer = implementation_handoff(show).get("profile")
         if not implementer or implementer == args.worker:
             raise WorkflowError("The review has no separate recorded Developer")

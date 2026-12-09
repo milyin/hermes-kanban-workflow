@@ -468,11 +468,26 @@ def parser():
         elif action == "run":
             p.add_argument("target_profile", type=profile_name)
             p.add_argument("--prompt", help="Run this prompt instead of the first configured board prompt")
+    migrate = sub.add_parser("migrate-review-contracts", allow_abbrev=False,
+                             help="Move explicitly selected, settled cards to reviewer-owned acceptance")
+    migrate.add_argument("cards", nargs="+", type=card_id)
     return cli
 
 
 def perform(args):
     action = args.action
+    if action == "migrate-review-contracts":
+        from contextlib import closing
+        from review_contracts import migrate_contracts
+
+        if (args.profile not in (None, "default") or os.environ.get("HERMES_KANBAN_TASK")
+                or os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT")):
+            raise WorkflowError("Run the contract migration as the deployment operator, outside worker turns")
+        board = policy()["board"]
+        database = references_db(SimpleNamespace(board=board)).resolve()
+        with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True, timeout=5)) as conn:
+            migrated = migrate_contracts(conn, args.cards)
+        return {"board": board, "migrated": migrated, "completion_contract": "local-only"}
     if action in PROJECT_DOCUMENT_ACTIONS:
         return role_document(args)
     if action == "project":
