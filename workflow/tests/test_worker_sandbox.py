@@ -19,6 +19,19 @@ from worker_sandbox import DEFAULT_POLICY, launch_configuration, toml_table, val
 
 
 class WorkerSandboxTest(unittest.TestCase):
+    def test_dot_git_write_rule_applies_only_to_writable_workspace_root(self):
+        with TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            workspace = home / "card"
+            _, overrides = launch_configuration(DEFAULT_POLICY, home, workspace)
+            self.assertIn(f'"{workspace / ".git"}" = "write"', "\n".join(overrides))
+
+            for policy, inspect_only in (({**DEFAULT_POLICY, "filesystem": "read-only"}, False),
+                                         (DEFAULT_POLICY, True)):
+                with self.subTest(filesystem=policy["filesystem"], inspect_only=inspect_only):
+                    _, overrides = launch_configuration(policy, home, workspace, inspect_only=inspect_only)
+                    self.assertNotIn(str(workspace / ".git"), "\n".join(overrides))
+
     def test_domain_and_mode_changes_render_only_validated_permissions(self):
         with TemporaryDirectory() as folder:
             home = Path(folder).resolve()

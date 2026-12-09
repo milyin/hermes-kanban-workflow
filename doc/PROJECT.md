@@ -51,6 +51,8 @@ Edit `codex-sandbox.yaml` or `github-app.yaml` at the root of the installed `.he
 
 New project sandbox policies allow workspace edits and proxy outbound connections to approved GitHub, Cargo, and Gradle plugin hosts. The proxy uses `network.domains` to decide which hosts to allow. Reads and writes use the same host rules, including POST requests used by Git pushes and PR creation. Projects can disable networking or choose a read-only workspace separately. [Codex network settings](https://learn.chatgpt.com/docs/config-file/config-reference#named-permission-profiles)
 
+In writable sessions, the runner grants write access to `.git` at the scratch workspace root. This keeps Codex from mounting an empty `.git` that some installers mistake for a Git checkout. An explicit `git init` can create a repository there.
+
 ```yaml
 version: 1
 filesystem: workspace
