@@ -1,5 +1,6 @@
 # Copyright (c) 2026
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, redirect_stdout
 from datetime import datetime, timezone
 from io import StringIO
@@ -7,6 +8,7 @@ import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -14,6 +16,7 @@ WORKFLOW = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(WORKFLOW / "code"), str(WORKFLOW), str(WORKFLOW.parent / "scripts")]
 
 import proxy_cron
+import roles
 
 
 class ProxyCronTest(unittest.TestCase):
@@ -197,6 +200,65 @@ jobs:
             call("architect", "Review the project plan.", toolsets=plan["toolsets"]),
             call("5_ops-audit", "Review the project plan.", toolsets=plan["toolsets"]),
         ], run.call_args_list)
+
+    def test_overlapping_coordinator_pass_skips_and_preserves_active_directory(self):
+        jobs = {"operational": proxy_cron.effective_jobs(self.system, self.project)["operational"]}
+        first = datetime(2026, 12, 4, 15, 20, tzinfo=timezone.utc).timestamp()
+        home = self.project.parent / "home"
+        started, finish = Event(), Event()
+        work = []
+
+        def launch(argv, *, cwd, env, timeout):
+            marker = cwd / "active"
+            marker.write_text("Coordinator work")
+            work.append(marker)
+            started.set()
+            self.assertTrue(finish.wait(5), "the overlapping pass did not finish")
+            self.assertEqual("Coordinator work", marker.read_text())
+            return '{"type":"result","exit_code":0,"text":"Reconciled the board"}'
+
+        def run_pass(now):
+            return proxy_cron.run_due(jobs, self.state, now, timezone.utc,
+                                      lambda element: proxy_cron.run_element(element, home, {}))
+
+        with patch.object(roles, "hermes_home", return_value=home), \
+                patch.object(roles, "policy", return_value={"board": "test", "repositories": []}), \
+                patch.object(roles, "workprompt_repository", return_value=self.project), \
+                patch.object(roles, "command", side_effect=launch) as chat, \
+                redirect_stdout(StringIO()) as output, ThreadPoolExecutor(max_workers=1) as pool:
+            active = pool.submit(run_pass, first)
+            try:
+                self.assertTrue(started.wait(5), "the first pass did not start")
+                self.assertEqual(0, run_pass(first + 600))
+                self.assertIn("operational/keep-flowing (coordinator)\n"
+                              "Skipped because a coordinator run is already active.", output.getvalue())
+                chat.assert_called_once()
+                self.assertTrue(work[0].is_file())
+            finally:
+                finish.set()
+            self.assertEqual(0, active.result(timeout=5))
+
+        self.assertIn("Reconciled the board", output.getvalue())
+        self.assertNotIn("failed:", output.getvalue())
+        self.assertFalse(work[0].parent.exists())
+        self.assertEqual({"operational": first + 600}, proxy_cron.load(self.state))
+
+    def test_coordinator_error_still_fails_proxy_and_cleans_up_directory(self):
+        jobs = {"operational": proxy_cron.effective_jobs(self.system, self.project)["operational"]}
+        now = datetime(2026, 12, 4, 15, 20, tzinfo=timezone.utc).timestamp()
+        home = self.project.parent / "home"
+        with patch.object(roles, "hermes_home", return_value=home), \
+                patch.object(roles, "policy", return_value={"board": "test", "repositories": []}), \
+                patch.object(roles, "workprompt_repository", return_value=self.project), \
+                patch.object(roles, "command", side_effect=proxy_cron.WorkflowError("Model unavailable")) as chat, \
+                redirect_stdout(StringIO()) as output:
+            result = proxy_cron.run_due(jobs, self.state, now, timezone.utc,
+                                       lambda element: proxy_cron.run_element(element, home, {}))
+
+        self.assertEqual(1, result)
+        self.assertIn("operational/keep-flowing (coordinator) failed: Model unavailable", output.getvalue())
+        chat.assert_called_once()
+        self.assertFalse(chat.call_args.kwargs["cwd"].exists())
 
     def test_missing_profile_does_not_prevent_later_profile_from_running(self):
         (self.project / "notes.md").write_text("Review project notes.")
