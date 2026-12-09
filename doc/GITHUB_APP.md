@@ -61,7 +61,7 @@ For an isolated repository already admitted in the project's App configuration, 
 
 ### Run an ephemeral Hermes test with a worker credential
 
-Start from a managed worker session scoped to the disposable test repository. Use a fresh installation directory outside any Git checkout and install the candidate workflow normally, including the project schedule and command declarations. Keep the candidate checkout separate from the installation directory. Configure Hermes model access for the test profile and leave the deployment App wizard unused.
+Start from a managed worker session with access to the disposable test repository. Use a fresh installation directory outside any Git checkout and install the candidate workflow normally, including the project schedule and command declarations. Keep the candidate checkout separate from the installation directory. Configure Hermes model access for the test profile and leave the deployment App wizard unused.
 
 From the candidate checkout, start the test gateway with the session's managed credential.
 
@@ -72,6 +72,6 @@ python3 scripts/scratch_session.py \
   -- hermes gateway run
 ```
 
-The launcher checks the installation token already supplied as `GH_TOKEN` against GitHub's installation repository list. It starts Hermes only if the list contains exactly the requested repository, including when both the scratch and production repositories share one App. The launcher writes the short-lived token to an owner-only file in the test home and removes it when the gateway exits. The installed Git wrapper reads that file, checks the scope and restricts HTTPS Git to the repository and its Wiki. Command approval, GitHub write permissions, and model authentication still apply.
+The launcher uses the installation token already supplied as `GH_TOKEN` and verifies that the requested repository is on its GitHub installation list. The launcher writes the short-lived token to an owner-only file in the test home and removes it when the gateway exits. The installed wrapper uses it for HTTPS Git to the named repository and its Wiki. Use a trusted test home and trusted job content because the token retains its GitHub grants. Command approval, GitHub write permissions, and model authentication still apply.
 
-Let the due job run, record its scheduler result, and use a fresh clone to verify any committed synthetic Wiki content. Stop the test gateway after collecting the result. If the launcher rejects a multi-repository token, dispatch the test as a scratch-only worker so the managed launcher can mint a scoped one.
+Let the due job run, record its scheduler result, and use a fresh clone to verify any committed synthetic Wiki content. Stop the test gateway after collecting the result.

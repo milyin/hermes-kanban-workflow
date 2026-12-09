@@ -23,7 +23,7 @@ PUSH_REF = re.compile(r"HEAD:(?:refs/heads/)?[A-Za-z0-9_][A-Za-z0-9_./-]*")
 SCRATCH_SESSION_FILE = ".test-github-session.json"
 
 
-def verify_scratch_token(repository, token, environment):
+def verify_session_token(repository, token, environment):
     import github_app
 
     if not github_app.valid_repo(repository) or not token or any(char.isspace() for char in token):
@@ -31,22 +31,16 @@ def verify_scratch_token(repository, token, environment):
     try:
         with gh_environment(environment, token) as env:
             result = subprocess.run(
-                ["gh", "api", "installation/repositories?per_page=2"], env=env,
+                ["gh", "api", "--paginate", "installation/repositories?per_page=100",
+                 "--jq", ".repositories[].full_name"], env=env,
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
             )
     except (OSError, subprocess.SubprocessError):
         raise ValueError("Could not verify the GitHub App installation repositories") from None
     if result.returncode:
         raise ValueError(f"Could not verify the GitHub App installation repositories (gh exited {result.returncode})")
-    try:
-        response = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        raise ValueError("GitHub did not return the App installation repository list") from None
-    repositories = response.get("repositories", []) if isinstance(response, dict) else []
-    if (not isinstance(repositories, list) or len(repositories) != 1
-            or not isinstance(repositories[0], dict) or response.get("total_count") != 1
-            or str(repositories[0].get("full_name", "")).casefold() != repository.casefold()):
-        raise ValueError("The managed GitHub App token must be scoped to the named test repository only")
+    if repository.casefold() not in result.stdout.casefold().splitlines():
+        raise ValueError("The managed GitHub App token has no access to the named test repository")
 
 
 def scratch_transport(home):
@@ -69,14 +63,6 @@ def scratch_transport(home):
     if not github_app.valid_repo(repository) or not isinstance(token, str):
         raise ValueError("Invalid isolated GitHub test credential file")
     return repository.casefold(), token
-
-
-def scratch_token(home, repository):
-    target, token = scratch_transport(home)
-    if repository != target:
-        raise ValueError("GitHub destination is outside the isolated test repository")
-    verify_scratch_token(target, token, command_path(os.environ, home, enabled=False))
-    return token
 
 
 def command_path(environment, home, *, enabled=True):
@@ -310,7 +296,12 @@ def cli(home, name, args):
         os.execve(binary, [binary, *args], env)
     check_gh_token_output(args)
     repository = gh_repository(args, {**os.environ, "PATH": real_path})
-    token = scratch_token(home, repository) if scratch else mint(home, repository)
+    if scratch is not None:
+        target, token = scratch
+        if repository != target:
+            raise ValueError("GitHub destination is outside the isolated test repository")
+    else:
+        token = mint(home, repository)
     with gh_environment(os.environ, token) as env:
         status = subprocess.run([binary, *args], env=env).returncode
     return status if status >= 0 else 128 - status
@@ -323,7 +314,8 @@ def main():
     try:
         if name == "git-remote-https" and len(args) == 2:
             if scratch := scratch_transport(home):
-                return https_transport(lambda repo: scratch_token(home, repo), *args, scratch_target=scratch[0])
+                repository, token = scratch
+                return https_transport(lambda _repo: token, *args, scratch_target=repository)
             return https_transport(lambda repo: mint(home, repo), *args)
         if name == "worker-git-remote-https" and len(args) == 2:
             return https_transport(worker_token, *args)

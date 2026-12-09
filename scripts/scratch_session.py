@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Launch an isolated Hermes test with a repository-scoped worker credential."""
+"""Launch an isolated Hermes test with the worker's managed GitHub credential."""
 
 import argparse
 import json
@@ -10,12 +10,12 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "workflow"))
 from deployment import environment
-from profile_github import SCRATCH_SESSION_FILE, verify_scratch_token
+from profile_github import SCRATCH_SESSION_FILE, verify_session_token
 
 
 def run(home, repository, command):
     token = os.environ.get("GH_TOKEN", "")
-    verify_scratch_token(repository, token, os.environ)
+    verify_session_token(repository, token, os.environ)
     home = home.resolve()
     scratch = (home / "cache" / "scratch").resolve()
     if not scratch.is_relative_to(home) or any((path / ".git").exists() for path in (scratch, *scratch.parents)):
