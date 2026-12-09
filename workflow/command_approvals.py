@@ -2,10 +2,11 @@
 # Copyright (c) 2026
 
 import json
+import re
 import subprocess
 
-from deployment import deployment_home, hermes
-from profile_names import installed_profile_names, profile_directory, profile_name
+from deployment import deployment_home, environment, hermes
+from profile_names import PROFILE_NAME, installed_profile_names, profile_directory
 from project import write_runtime_text
 from project_policy import read_project_setting, read_yaml
 from runtime_packages import check_parents
@@ -15,18 +16,96 @@ SETTINGS = "command-approvals.yaml"
 OWNERSHIP = "kanban-workflow/command-approvals.json"
 
 
-def desired_approvals(home):
-    """Read the operator's literal profile-to-command declarations."""
-    settings = read_project_setting(home, SETTINGS) or {}
+# Userinfo can contain a token even when there is no colon or password.
+URL_USERINFO = re.compile(r"[a-z][a-z0-9+.-]*://[^/\s?#]*@", re.IGNORECASE)
+
+# Read the installed Hermes detector's keys so aliases from its version are
+# rejected too. Native non-terminal grants have reserved names and namespaces.
+NATIVE_CLASSIFY = """
+from agent.redact import redact_sensitive_text
+from approval.detection import patterns, remote_vcs
+from approval.floors import _has_allowlist_shell_operator
+from tools.file_tools_write_guards import _APPROVAL_WRITE_CLASSES
+
+categories = set(patterns._PATTERN_KEY_ALIASES)
+categories.update(_APPROVAL_WRITE_CLASSES)
+categories.update(("execute_code", "mcp_elicitation", "protected_instruction_file",
+                   "shell command via -c/-lc flag"))
+for module in (patterns, remote_vcs):
+    categories.update(value for name, value in vars(module).items()
+                      if name.endswith("_DESCRIPTION") and isinstance(value, str))
+reserved = ("arbitrary program execution via ", "mcp:", "plugin_rule:")
+
+def classify(command):
+    if command in categories or command.startswith(reserved):
+        return "category"
+    if redact_sensitive_text(command, force=True, redact_url_credentials=True,
+                             keep_phone_numbers=True) != command:
+        return "credential"
+    if _has_allowlist_shell_operator(command):
+        return "literal"
+    return "ok"
+
+print("workflow-approval-results:" + json.dumps([classify(command) for command in payload]))
+"""
+
+
+def _validate_declarations(settings):
     for profile, commands in settings.items():
-        profile_name(profile)
-        if not isinstance(commands, list) or any(
+        if not isinstance(profile, str) or not PROFILE_NAME.fullmatch(profile):
+            raise ValueError(f"{SETTINGS} contains an invalid profile name")
+        if not isinstance(commands, (list, tuple)) or any(
             not isinstance(command, str) or not command or command != command.strip()
-            or not command.isprintable() or any(char in command for char in "*?[")
+            or not command.isprintable()
             for command in commands
         ):
             raise ValueError(f"{SETTINGS} requires a list of literal, single-line commands for {profile}")
+        if any(URL_USERINFO.search(command) for command in commands):
+            raise ValueError(f"{SETTINGS} must not contain credentials or URL userinfo for {profile}")
+        if any(any(char in command for char in "*?[") for command in commands):
+            raise ValueError(f"{SETTINGS} requires commands without glob characters for {profile}")
+
+
+def desired_approvals(home):
+    """Read project declarations before validating them against Hermes at reconciliation."""
+    settings = read_project_setting(home, SETTINGS) or {}
+    if any(not isinstance(commands, list) for commands in settings.values()):
+        raise ValueError(f"{SETTINGS} must map profiles to lists of commands")
+    _validate_declarations(settings)
     return {profile: tuple(dict.fromkeys(commands)) for profile, commands in settings.items() if commands}
+
+
+def native_approval_probe(root, source, payload, *, env=None):
+    """Run a read-only Python probe with the CLI's dependency interpreter."""
+    # The standard code module reads one input line. The payload is data and
+    # stays off the process command line, including on rejected declarations.
+    script = "import json\npayload = json.loads(" + repr(json.dumps(payload)) + ")\n" + source
+    result = subprocess.run(
+        ["hermes", "--run-module", "code"], cwd=root, env=env or environment(root), input=f"exec({script!r})\n",
+        capture_output=True, text=True, timeout=30, check=True,
+    )
+    marker = "workflow-approval-results:"
+    return json.loads(result.stdout.rsplit(marker, 1)[1].splitlines()[0])
+
+
+def _check_native_rules(root, desired):
+    commands = [(profile, command) for profile, rules in desired.items() for command in rules]
+    if not commands:
+        return
+    try:
+        results = native_approval_probe(root, NATIVE_CLASSIFY, [command for _, command in commands])
+        if (not isinstance(results, list) or len(results) != len(commands)
+                or any(result not in ("ok", "category", "credential", "literal") for result in results)):
+            raise ValueError("Invalid native approval validation result")
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        raise ValueError("Could not validate project command approvals with the installed Hermes launcher") from None
+    for (profile, _), result in zip(commands, results):
+        if result == "category":
+            raise ValueError(f"{SETTINGS} can only grant literal commands, not Hermes approval categories ({profile})")
+        if result == "credential":
+            raise ValueError(f"{SETTINGS} must not contain credentials for {profile}")
+        if result == "literal":
+            raise ValueError(f"{SETTINGS} requires a command Hermes can match literally for {profile}")
 
 
 def _allowlist(config, profile):
@@ -49,6 +128,8 @@ def reconcile_approvals(root, desired):
     Remove only obsolete entries added by this reconciler. Field Service can call
     this after applying the operator's authorization policy to the desired rules.
     """
+    _validate_declarations(desired)
+    _check_native_rules(root, desired)
     home = deployment_home(root)
     state_path = home / OWNERSHIP
     check_parents(home, state_path)

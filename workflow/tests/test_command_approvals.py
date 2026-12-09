@@ -1,6 +1,6 @@
 # Copyright (c) 2026
 
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -89,7 +89,7 @@ class CommandApprovalsTest(unittest.TestCase):
     def run_init(self, args, *, guided_answers=None):
         return self.run_install("init", args, guided_answers=guided_answers)
 
-    def run_install(self, mode, args=(), *, guided_answers=None):
+    def run_install(self, mode, args=(), *, guided_answers=None, status=0):
         with ExitStack() as context:
             for name in ("initialize_workflow", "check_hermes_features", "protect_if_deployed",
                          "show_next_steps", "configure_cron_jobs", "select_github_app", "select_dashboard_port"):
@@ -101,10 +101,14 @@ class CommandApprovalsTest(unittest.TestCase):
             context.enter_context(patch.object(install, "refresh_workflow", side_effect=self.refresh))
             context.enter_context(patch.object(install, "hermes", side_effect=self.hermes))
             context.enter_context(patch.object(command_approvals, "hermes", side_effect=self.hermes))
+            context.enter_context(patch.object(command_approvals, "native_approval_probe",
+                                               side_effect=lambda root, source, commands: ["ok"] * len(commands)))
             context.enter_context(patch.object(sys.stdin, "isatty", return_value=guided_answers is not None))
             questions = context.enter_context(patch("builtins.input", side_effect=guided_answers or ()))
-            output = context.enter_context(redirect_stdout(StringIO()))
-            self.assertEqual(0, install.main([mode, *args]))
+            output = StringIO()
+            context.enter_context(redirect_stdout(output))
+            context.enter_context(redirect_stderr(output))
+            self.assertEqual(status, install.main([mode, *args]))
             if guided_answers is not None:
                 self.assertEqual(len(guided_answers), questions.call_count)
         return output.getvalue()
@@ -221,7 +225,8 @@ class CommandApprovalsTest(unittest.TestCase):
 
     def test_reconciler_keeps_preexisting_identical_rules_and_legacy_encoded_lists(self):
         self.set_allowlist("architect", json.dumps(["local-fixture", RULE]))
-        with patch.object(command_approvals, "hermes") as hermes:
+        with patch.object(command_approvals, "hermes") as hermes, \
+                patch.object(command_approvals, "native_approval_probe", return_value=["ok"]):
             command_approvals.reconcile_approvals(self.root, {"architect": (RULE,)})
             command_approvals.reconcile_approvals(self.root, {})
         hermes.assert_not_called()
@@ -234,6 +239,22 @@ class CommandApprovalsTest(unittest.TestCase):
                     patch.object(command_approvals, "read_project_setting", return_value=declarations):
                 with self.assertRaises(ValueError):
                     command_approvals.desired_approvals(self.home)
+
+    def check_credential_rejection(self, *, guided):
+        secret = "synthetic-approval-secret-marker"
+        self.project_approvals({"architect": [f"git push https://example:{secret}@git.example.test/team.git main"]})
+        args = [] if guided else ["--non-interactive", "--workflow-repo", ""]
+        answers = ["", "", "", "", "local"] if guided else None
+        output = self.run_install("init", args, guided_answers=answers, status=1)
+        self.assertIn("must not contain credentials or URL userinfo", output)
+        self.assertNotIn(secret, output)
+        self.assertFalse((self.home / command_approvals.OWNERSHIP).exists())
+
+    def test_guided_setup_rejects_credentials_without_printing_them(self):
+        self.check_credential_rejection(guided=True)
+
+    def test_unattended_setup_rejects_credentials_without_printing_them(self):
+        self.check_credential_rejection(guided=False)
 
     @unittest.skipUnless(os.environ.get("TEST_HERMES_APPROVALS_CLI") == "1", "requires Hermes approvals test")
     def test_native_hermes_matches_only_the_literal_rule(self):
@@ -259,15 +280,55 @@ class CommandApprovalsTest(unittest.TestCase):
             "HERMES_ENABLE_PROJECT_PLUGINS": "0",
             "PYTHONDONTWRITEBYTECODE": "1",
         }
+        guard = """
+from approval.gate import check_all_command_guards, load_permanent_allowlist
+from approval.detection.patterns import _approval_key_aliases, detect_dangerous_command
+load_permanent_allowlist()
+command, exact = payload
+_, category, _ = detect_dangerous_command(command)
+print("workflow-approval-results:" + json.dumps({
+    "category": category,
+    "aliases": sorted(_approval_key_aliases(category) - {category}),
+    "blocked": not check_all_command_guards(command, "local")["approved"],
+    "exact": check_all_command_guards(exact, "local")["approved"],
+}))
+"""
+        flagged = "git reset --hard"
+        exact = f"git push -- {DESTINATION} HEAD:main"
         with patch.dict(os.environ, isolated, clear=True):
-            command_approvals.reconcile_approvals(self.root, {"architect": (RULE,)})
+            guard_env = {**environment(self.root, home=self.config("architect").parent),
+                         "HERMES_CRON_SESSION": "1"}
+
+            def evaluate():
+                return command_approvals.native_approval_probe(self.root, guard, [flagged, exact], env=guard_env)
+
+            baseline = evaluate()
+            self.assertTrue(baseline["blocked"])
+            self.assertFalse(baseline["exact"])
+            self.assertTrue(baseline["aliases"])
+            for category in (baseline["category"], *baseline["aliases"],
+                             "git push to main/master (default branch)"):
+                with self.subTest(category=category), self.assertRaises(ValueError):
+                    command_approvals.reconcile_approvals(self.root, {"architect": (category,)})
+            with self.assertRaisesRegex(ValueError, "must not contain credentials") as caught:
+                command_approvals.reconcile_approvals(
+                    self.root, {"architect": ("curl --password synthetic-approval-secret-marker",)},
+                )
+            self.assertNotIn("synthetic-approval-secret-marker", str(caught.exception))
+            self.assertEqual(["operator-fixture"], self.allowlist("architect"))
+            self.assertFalse((self.home / command_approvals.OWNERSHIP).exists())
+
+            command_approvals.reconcile_approvals(self.root, {"architect": (RULE, exact)})
+            approved = evaluate()
+            self.assertTrue(approved["blocked"])
+            self.assertTrue(approved["exact"])
             env = environment(self.root)
-        self.assertEqual(["operator-fixture", RULE], self.allowlist("architect"))
+        self.assertEqual(["operator-fixture", RULE, exact], self.allowlist("architect"))
         commands = (
             ("architect", RULE, 0, "matches command_allowlist"),
             ("architect", RULE.replace("reports/current", "reports/other"), 0, "no guard matched"),
             ("default", RULE, 0, "no guard matched"),
-            ("architect", "git reset --hard", 2, "dangerous-command pattern"),
+            ("architect", flagged, 2, "dangerous-command pattern"),
         )
         for profile, command, status, detail in commands:
             with self.subTest(profile=profile, command=command):

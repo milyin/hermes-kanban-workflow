@@ -180,7 +180,7 @@ architect:
   - 'rsync -a ./reports/ docs.example.org:/srv/project-reports/'
 ```
 
-Setup reads this file in both guided and unattended installs and displays the installed rules. Only use declarations from a project workflow repository you trust. Use literal commands without glob characters, and keep credentials out of commands because setup prints them. Leave the file absent when no project commands need exceptions. Authentication and destination access are configured separately by the project.
+Setup reads this file in both guided and unattended installs and displays the installed rules. Only use declarations from a project workflow repository you trust. Use exact command text without glob characters. Setup checks declarations with the installed Hermes launcher and rejects approval categories, aliases, URL userinfo, and text Hermes identifies as credentials before displaying any rules. Keep credentials in the project’s authentication configuration. Leave the file absent when no project commands need exceptions. Authentication and destination access are configured separately by the project.
 
 After editing the declarations, rerun `install.sh init`. Setup removes obsolete entries it added and preserves operator entries, including an identical entry that was already present when setup first saw the declaration. Routine template updates do not apply new project approvals.
 
