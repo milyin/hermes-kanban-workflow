@@ -17,8 +17,7 @@ import sqlite3
 TEMPLATE = Path(__file__).resolve().parents[1]
 sys.path.insert(1, str(TEMPLATE / "workflow"))
 
-from command_approvals import (WIKI_SETTINGS, desired_approvals, read_wiki_settings, reconcile_approvals,
-                               wiki_branch, wiki_prerequisites, wiki_url)
+from command_approvals import desired_approvals, reconcile_approvals
 from cron_setup import ensure_default_jobs
 from github_app_setup import (PROJECT_KEY, configure_github_app, read_project_config, validate_private_key,
                               validate_project_config)
@@ -459,44 +458,14 @@ def select_github_app(home):
         print("GitHub App publication is unavailable until a host PEM key is installed.")
 
 
-def configure_wiki(home, non_interactive, url, branch):
-    current = read_wiki_settings(home)
-    if url is None and branch is None:
-        if non_interactive:
-            return current
-        existing = current or {}
-        choice = "off to disable" if current else "Enter to skip"
-        url = ask(f"GitHub HTTPS Wiki URL ({choice})", existing.get("url", ""),
-                  lambda value: wiki_url(value) if value and value != "off" else value)
-        if url and url != "off":
-            branch = ask("Wiki branch", existing.get("branch", ""), wiki_branch)
-
-    if not url or url == "off":
-        if branch is not None:
-            raise ValueError("--wiki-branch requires a Wiki URL")
-        if current is not None:
-            (home / WIKI_SETTINGS).unlink()
-        return None
-
-    wiki = {"url": wiki_url(url), "branch": wiki_branch(branch)}
-    if wiki != current:
-        write_runtime_text(home / WIKI_SETTINGS, json.dumps(wiki, indent=2) + "\n")
-    return wiki
-
-
-def configure_approvals(root, home, wiki):
-    desired = desired_approvals(wiki)
+def configure_approvals(root, desired):
     reconcile_approvals(root, desired)
-    print("Workflow command approvals:")
+    print("Project command approvals:")
     if not desired:
-        print("  No workflow exceptions are required.")
+        print("  No project command exceptions are configured.")
     for profile, rules in desired.items():
         for rule in rules:
             print(f"  {profile}: {rule}")
-    if prerequisite := wiki_prerequisites(home, wiki):
-        print(prerequisite)
-    if wiki is not None:
-        print("GitHub Wiki access is unverified. The App needs write access to the configured Wiki and branch.")
 
 
 def configure_cron_jobs(root):
@@ -555,7 +524,7 @@ def setup_settings(root, home, env, non_interactive):
     return settings, models, codex_model
 
 
-def install(root, mode, non_interactive, *, workprompts=None, field_service=None, wiki_destination=None, wiki_ref=None):
+def install(root, mode, non_interactive, *, workprompts=None, field_service=None):
     home = deployment_home(root)
     require_dedicated_install_parent(home)
     if mode == "check":
@@ -604,9 +573,9 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
         settings_file = home / "dashboard.env"
         if setup:
             settings, models, codex_model = setup_settings(root, home, env, non_interactive)
-            wiki = configure_wiki(home, non_interactive, wiki_destination, wiki_ref)
+            approvals = desired_approvals(home)
             refresh_workflow(root, env, models, codex_model)
-            configure_approvals(root, home, wiki)
+            configure_approvals(root, approvals)
             if not settings_file.is_file() or read_dashboard_settings(settings_file) != settings:
                 save_settings(settings_file, settings)
         else:
@@ -668,8 +637,6 @@ def main(argv=None):
     parser.add_argument("--workflow-branch", help="project workflow starting branch (default: main)")
     parser.add_argument("--enable-field-service-upstream", action="store_true", default=None)
     parser.add_argument("--enable-field-service-downstream", action="store_true", default=None)
-    parser.add_argument("--wiki-url", help="literal HTTPS GitHub Wiki URL, or off to disable reporting")
-    parser.add_argument("--wiki-branch", help="branch of the configured GitHub Wiki")
     parser.add_argument("--non-interactive", action="store_true", help="use defaults for new settings")
     argv = list(sys.argv[1:] if argv is None else argv)
     # The updater running during the first refresh may still pass its previous positional path.
@@ -704,10 +671,7 @@ def main(argv=None):
                      if getattr(args, f"enable_field_service_{key}")}
         if requested and args.mode != "init":
             parser.error("Field Service directions can only be enabled during init")
-        if args.mode != "init" and (args.wiki_url is not None or args.wiki_branch is not None):
-            parser.error("Wiki reporting can only be configured during init")
-        install(root, args.mode, not interactive, workprompts=workprompts, field_service=requested,
-                wiki_destination=args.wiki_url, wiki_ref=args.wiki_branch)
+        install(root, args.mode, not interactive, workprompts=workprompts, field_service=requested)
     except (EOFError, KeyboardInterrupt):
         print("\nInstallation cancelled.", file=sys.stderr)
         return 1

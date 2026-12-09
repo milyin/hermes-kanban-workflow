@@ -171,6 +171,19 @@ hermes -p default cron list
 
 Project updates register the proxy if it is missing. To suspend all project jobs, pause the native proxy. To change one job's cadence or pause it, edit its entry in the project `cron.yaml`.
 
+## Configure command approvals
+
+Keep project-specific instructions and any publication destination in the relevant profile prompt or scheduled job prompt in your project workflow repository. If Hermes requires approval for a command used by that prompt, add its exact text under the profile that runs it in `command-approvals.yaml` at the root of the project workflow repository.
+
+```yaml
+architect:
+  - 'rsync -a ./reports/ docs.example.org:/srv/project-reports/'
+```
+
+Setup reads this file in both guided and unattended installs and displays the installed rules. Only use declarations from a project workflow repository you trust. Use literal commands without glob characters, and keep credentials out of commands because setup prints them. Leave the file absent when no project commands need exceptions. Authentication and destination access are configured separately by the project.
+
+After editing the declarations, rerun `install.sh init`. Setup removes obsolete entries it added and preserves operator entries, including an identical entry that was already present when setup first saw the declaration. Routine template updates do not apply new project approvals.
+
 ## Verify template changes
 
 Run the regression suites from the template checkout with Python from the workflow virtual environment, or another Python environment with `workflow/requirements.txt` installed. These commands create disposable Git checkouts. The second command also exercises registration and card inheritance using the installed Hermes CLI.

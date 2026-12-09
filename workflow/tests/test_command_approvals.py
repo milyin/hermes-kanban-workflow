@@ -23,10 +23,12 @@ from profile_names import profile_directory
 from project_policy import read_yaml
 from runtime_sources import capture_runtime
 from template_update import INSTALLED_REF, PENDING_REF, SOURCE_REF, verify_runtime_capture
+import workprompts
 
 
-WIKI = "https://github.com/example/disposable.wiki.git"
-RULE = f"git push -- {WIKI} HEAD:reports/current"
+DESTINATION = "https://git.example.test/team/docs.git"
+RULE = f"git push -- {DESTINATION} HEAD:reports/current"
+SYNC = "rsync -a ./reports/ docs.example.test:/srv/reports/"
 PROFILES = ("default", "architect", "coordinator", "developer", "reviewer", "custom")
 
 
@@ -116,40 +118,43 @@ class CommandApprovalsTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         return json.loads(result.stdout)["context"]
 
-    def check_installed_approval(self, output):
-        self.assertIn(f"  architect: {RULE}", output)
-        self.assertIn("needs GitHub App settings and a host PEM key", output)
-        self.assertIn("GitHub Wiki access is unverified", output)
-        for profile in PROFILES:
-            self.assertEqual([RULE] if profile == "architect" else [], self.allowlist(profile))
-        self.assertNotIn(WIKI, self.config("architect").with_name("SOUL.md").read_text())
-        self.assertIn(RULE, self.project_context())
-        self.assertNotIn(WIKI, self.project_context("coordinator"))
+    def project_approvals(self, declarations, *, prompt=None):
+        project = self.root / install.WORKPROMPTS_NAME
+        if not project.exists():
+            workprompts.initialize(project, templates={} if prompt is None else {"architect": prompt})
+        (project / command_approvals.SETTINGS).write_text(json.dumps(declarations))
+        workprompts._git(project, "add", command_approvals.SETTINGS)
+        workprompts._git(project, "commit", "-m", "Set project command approvals")
 
-    def test_guided_init_installs_only_the_architect_wiki_rule(self):
+    def test_guided_init_applies_project_declarations_to_the_selected_profiles(self):
         self.set_allowlist("custom", [])
-        # Repository, base branch, two Field Service options, dashboard access, then Wiki settings.
-        output = self.run_init([], guided_answers=["", "", "", "", "local", WIKI, "reports/current"])
-        self.check_installed_approval(output)
+        self.project_approvals({"architect": [RULE, RULE], "custom": [SYNC], "reviewer": []})
+        output = self.run_init([], guided_answers=["", "", "", "", "local"])
+        self.assertIn(f"  architect: {RULE}", output)
+        self.assertEqual(1, output.count(RULE))
+        self.assertIn(f"  custom: {SYNC}", output)
+        for profile in PROFILES:
+            self.assertEqual({"architect": [RULE], "custom": [SYNC]}.get(profile, []), self.allowlist(profile))
+        self.assertNotIn(RULE, self.project_context())
 
     def test_unattended_init_keeps_approval_and_operator_entries_on_repeat(self):
-        self.set_allowlist("custom", [])
-        output = self.run_init(["--non-interactive", "--workflow-repo", "", "--wiki-url", WIKI,
-                                "--wiki-branch", "reports/current"])
-        self.check_installed_approval(output)
+        self.project_approvals({"architect": [RULE]})
+        output = self.run_init(["--non-interactive", "--workflow-repo", ""])
+        self.assertIn(f"  architect: {RULE}", output)
+        self.assertEqual([RULE], self.allowlist("architect"))
         self.set_allowlist("architect", ["operator-fixture", RULE])
         self.set_allowlist("developer", ["developer-fixture"])
         self.assertIn(RULE, self.run_init(["--non-interactive"]))
         self.assertEqual(["operator-fixture", RULE], self.allowlist("architect"))
         self.assertEqual(["developer-fixture"], self.allowlist("developer"))
 
-        replacement = self.run_init(["--non-interactive", "--wiki-url", WIKI, "--wiki-branch", "reports/next"])
-        self.assertIn(f"git push -- {WIKI} HEAD:reports/next", replacement)
-        self.assertEqual(["operator-fixture", f"git push -- {WIKI} HEAD:reports/next"], self.allowlist("architect"))
-        self.run_init(["--non-interactive", "--wiki-url", "off"])
+        self.project_approvals({"architect": [SYNC]})
+        self.assertIn(SYNC, self.run_init(["--non-interactive"]))
+        self.assertEqual(["operator-fixture", SYNC], self.allowlist("architect"))
+        self.project_approvals({})
+        self.run_init(["--non-interactive"])
         self.assertEqual(["operator-fixture"], self.allowlist("architect"))
         self.assertEqual(["developer-fixture"], self.allowlist("developer"))
-        self.assertNotIn(WIKI, self.project_context())
 
     def test_configured_field_service_capture_and_refresh_preserve_only_prompt_edits(self):
         def git(*args):
@@ -164,8 +169,8 @@ class CommandApprovalsTest(unittest.TestCase):
         git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
             "-c", "commit.gpgsign=false", "commit", "-qm", "Installable template")
         self.source = self.template
-        self.run_init(["--non-interactive", "--workflow-repo", "", "--wiki-url", WIKI,
-                       "--wiki-branch", "reports/current"])
+        self.project_approvals({"architect": [RULE]}, prompt=f"Publish reports with `{RULE}`.\n")
+        self.run_init(["--non-interactive", "--workflow-repo", ""])
         baseline = git("rev-parse", "HEAD")
         git("update-ref", PENDING_REF, baseline)
         self.assertEqual(baseline, capture_runtime(self.template, self.home, baseline))
@@ -183,7 +188,7 @@ class CommandApprovalsTest(unittest.TestCase):
         captured = capture_runtime(self.template, self.home, baseline)
         self.assertEqual("workflow/architect.md", git("diff", "--name-only", baseline, captured))
         self.assertEqual(edit.decode().strip(), git("show", f"{captured}:workflow/architect.md"))
-        self.assertNotIn(WIKI, git("show", f"{captured}:workflow/architect.md"))
+        self.assertNotIn(DESTINATION, git("show", f"{captured}:workflow/architect.md"))
         git("reset", "--hard", captured)
         for ref in (SOURCE_REF, PENDING_REF, INSTALLED_REF):
             git("update-ref", ref, captured)
@@ -194,14 +199,15 @@ class CommandApprovalsTest(unittest.TestCase):
         verify_runtime_capture(self.template, self.home)
         self.assertIn(RULE, self.project_context())
 
-        changed = "https://github.com/example/alternate.wiki.git"
-        self.run_init(["--non-interactive", "--wiki-url", changed, "--wiki-branch", "reports/next"])
-        self.assertNotIn(WIKI, self.project_context())
-        self.assertIn(f"git push -- {changed} HEAD:reports/next", self.project_context())
-        self.assertEqual([f"git push -- {changed} HEAD:reports/next"], self.allowlist("architect"))
+        self.project_approvals({"architect": [SYNC]})
+        with patch.dict(os.environ, {"HERMES_TEMPLATE_UPDATE_COMMIT": captured}):
+            self.run_install("update", ["--non-interactive"])
+        self.assertEqual([RULE], self.allowlist("architect"))
+        self.run_init(["--non-interactive"])
+        self.assertEqual([SYNC], self.allowlist("architect"))
         self.assertEqual(captured, capture_runtime(self.template, self.home, captured))
-        self.run_init(["--non-interactive", "--wiki-url", "off"])
-        self.assertNotIn(changed, self.project_context())
+        self.project_approvals({})
+        self.run_init(["--non-interactive"])
         self.assertEqual([], self.allowlist("architect"))
         self.assertEqual(edit, live.read_bytes())
         self.assertEqual(edit, staged.read_bytes())
@@ -209,9 +215,7 @@ class CommandApprovalsTest(unittest.TestCase):
 
     def test_unconfigured_init_adds_no_exceptions(self):
         output = self.run_init(["--non-interactive", "--workflow-repo", ""])
-        self.assertIn("No workflow exceptions are required", output)
-        self.assertIn("needs a destination URL and branch", output)
-        self.assertNotIn("GitHub Wiki access is unverified", output)
+        self.assertIn("No project command exceptions are configured", output)
         for profile in ("default", "architect", "coordinator", "developer", "reviewer"):
             self.assertEqual([], self.allowlist(profile))
 
@@ -223,29 +227,13 @@ class CommandApprovalsTest(unittest.TestCase):
         hermes.assert_not_called()
         self.assertEqual(["local-fixture", RULE], json.loads(self.allowlist("architect")))
 
-    def test_remote_status_does_not_depend_on_an_access_probe(self):
-        wiki = {"url": WIKI, "branch": "reports/current"}
-        with patch.object(command_approvals, "read_project_config",
-                          return_value={"repositories": ["example/disposable"]}), \
-                patch.object(command_approvals, "_project_key", side_effect=ValueError("private-key diagnostic")):
-            self.assertIn("private host PEM key", command_approvals.wiki_prerequisites(self.home, wiki))
-        with patch.object(command_approvals, "read_project_config",
-                          return_value={"repositories": ["example/disposable"]}), \
-                patch.object(command_approvals, "_project_key"), \
-                patch.object(install, "reconcile_approvals"), redirect_stdout(StringIO()) as output:
-            install.configure_approvals(self.root, self.home, wiki)
-        self.assertIn(RULE, output.getvalue())
-        self.assertIn("GitHub Wiki access is unverified", output.getvalue())
-        self.assertNotIn("needs GitHub App", output.getvalue())
-
-    def test_literal_rule_rejects_nonwiki_urls_and_branch_patterns(self):
-        for url in ("https://user:secret@github.com/example/wiki.wiki.git", WIKI + "?x=y",
-                    "https://github.com/example/disposable.git", "https://github.com/example/*.wiki.git"):
-            with self.subTest(url=url), self.assertRaisesRegex(ValueError, "literal GitHub HTTPS Wiki URL"):
-                command_approvals.desired_approvals({"url": url, "branch": "master"})
-        for branch in ("*", "refs/tags/master", "bad..ref", "master && echo unexpected"):
-            with self.subTest(branch=branch), self.assertRaisesRegex(ValueError, "Wiki branch name"):
-                command_approvals.desired_approvals({"url": WIKI, "branch": branch})
+    def test_project_declarations_require_profiles_and_literal_commands(self):
+        for declarations in ({"../architect": [RULE]}, {"architect": RULE}, {"architect": ["git push *"]},
+                             {"architect": ["git push origin\ntrue"]}, {"architect": [None]}):
+            with self.subTest(declarations=declarations), \
+                    patch.object(command_approvals, "read_project_setting", return_value=declarations):
+                with self.assertRaises(ValueError):
+                    command_approvals.desired_approvals(self.home)
 
     @unittest.skipUnless(os.environ.get("TEST_HERMES_APPROVALS_CLI") == "1", "requires Hermes approvals test")
     def test_native_hermes_matches_only_the_literal_rule(self):

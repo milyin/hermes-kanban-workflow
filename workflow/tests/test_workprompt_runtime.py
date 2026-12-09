@@ -260,19 +260,6 @@ class WorkpromptRuntimeTest(unittest.TestCase):
                                   if tool["toolset"] == role_plugin.DELIVERY_TOOLSET})
                 self.assertNotIn("hermes_kanban_role", plugin.tools)
 
-    def test_architect_hook_reads_current_wiki_settings_for_each_turn(self):
-        architect = self.plugin("architect").hooks["pre_llm_call"]
-        coordinator = self.plugin("coordinator").hooks["pre_llm_call"]
-        settings = self.runtime / "kanban-workflow/wiki-report.yaml"
-        url = "https://github.com/example/disposable.wiki.git"
-
-        self.assertNotIn(url, architect()["context"])
-        settings.write_text(json.dumps({"url": url, "branch": "reports/current"}))
-        self.assertIn(f"git push -- {url} HEAD:reports/current", architect()["context"])
-        self.assertNotIn(url, coordinator()["context"])
-        settings.unlink()
-        self.assertNotIn(url, architect()["context"])
-
     def test_operator_prompt_commit_is_loaded_and_profiles_cannot_commit_prompts(self):
         plugin = self.plugin("coordinator")
         baseline = workprompts.prompt_commit(self.repo)

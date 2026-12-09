@@ -47,21 +47,7 @@ git ls-remote --exit-code https://github.com/example/private-probe.git HEAD
 
 In each session, verify that the installation repository list includes the private repository and Git returns its HEAD. A saved thread that requires the App reports an authentication error if the App is unavailable. These probes check managed Codex authentication.
 
-## Configure Architect Wiki reporting
-
-Enter the explicit HTTPS Wiki clone URL and the Wiki’s branch in the setup wizard, or pass `--wiki-url` and `--wiki-branch` to `install.sh init --non-interactive`. Setup stores these two public values in the local deployment and adds the literal command to Architect’s Hermes `command_allowlist`. Architect receives the command in its project context for scheduled and interactive sessions. The workflow loads it from the host at runtime, so Field Service can capture edits to the shared Architect prompt without capturing the deployment’s Wiki destination.
-
-```sh
-git push -- https://github.com/example/service.wiki.git HEAD:master
-```
-
-Use the command on its own from the Wiki checkout. The GitHub wrapper checks the destination again after Git applies URL rewrites. Setup displays the exact rule, reports missing App configuration or credentials separately, and leaves remote access for a live check. The Wiki’s source repository must be listed in the App settings and the App must have Contents write permission where you publish.
-
-Rerun setup to keep or change the values. Enter `off` at the Wiki URL prompt or pass `--wiki-url off` to disable the feature. Setup removes the obsolete rule it added and preserves existing operator entries, including an identical rule already present when the feature was first configured. If you previously used the all-profile `approve-writes` command, remove its old entries from the profiles where you no longer want them using Hermes configuration. [Hermes approval configuration](https://hermes-agent.nousresearch.com/docs/user-guide/security#permanent-allowlist)
-
-## Verify an Architect Wiki write
-
-Use an explicitly authorized disposable repository and branch with an initialized Wiki and scoped GitHub App access. Ask the scheduled Architect run to clone the Wiki over HTTPS, commit a uniquely named report, push with its configured command, and read the report back from a fresh clone. Record any Hermes refusal before the command runs separately from a GitHub response returned by the Git transport. [GitHub App installation authentication](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-an-app-installation)
+For unattended GitHub commands that require Hermes approval, declare the exact command under the profile that runs it. Setup applies the project’s declared approvals. GitHub App access and repository permissions are checked when the command runs. See [Project command approvals](PROJECT.md#configure-command-approvals).
 
 ## Draft pull requests
 

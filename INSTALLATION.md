@@ -75,14 +75,7 @@ The installer seeds new worker sandbox policies with limited network access to G
 
 Use the optional App wizard during interactive setup to give all profiles a GitHub identity, including scheduled runs. You can register a new App in your browser, configure one you already own, or skip setup. Rerun `./install.sh init` from the installed template checkout to open the wizard later and keep or change the current settings. `update` and non-interactive installation skip the wizard. The wizard commits the public settings on the installation branch and pushes them if there is a remote. The settings file is `.hermes-kanban-project-workflow/github-app.yaml`. Give it the path to the PEM on the Hermes host, or defer the key until you need publication. [GitHub App setup](doc/GITHUB_APP.md)
 
-To enable Architect Wiki reporting, enter the Wiki’s HTTPS clone URL and its branch during setup. In unattended setup, pass both options to the installed workflow’s installer.
-
-```bash
-.hermes-local/kanban-workflow/source/install.sh init --non-interactive --workflow-repo '' \
-  --wiki-url https://github.com/example/service.wiki.git --wiki-branch master
-```
-
-Omit `--workflow-repo` when rerunning setup for an existing deployment. Setup remembers the Wiki destination and branch on this host and displays the exact command it adds to Architect’s allowlist. [Architect Wiki reporting](doc/GITHUB_APP.md#configure-architect-wiki-reporting)
+If a project prompt or scheduled job needs a terminal command that Hermes gates, declare the command in the project workflow repository. Guided and unattended setup apply the declared rules to the selected profiles. See [Project command approvals](doc/PROJECT.md#configure-command-approvals).
 
 ## 5. Run a card
 

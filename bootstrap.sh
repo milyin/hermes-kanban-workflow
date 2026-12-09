@@ -115,7 +115,7 @@ main() {
                 [[ $# -ge 2 ]] || fail "$1 requires a value"
                 installer_args+=("$1" "$2")
                 shift 2 ;;
-            --workflow-branch|--wiki-url|--wiki-branch)
+            --workflow-branch)
                 [[ $# -ge 2 && -n $2 ]] || fail "$1 requires a value"
                 installer_args+=("$1" "$2")
                 shift 2 ;;
@@ -127,7 +127,7 @@ main() {
                 if [[ $1 == --parent ]]; then parent=$2; else ref=$2; fi
                 shift 2 ;;
             -h|--help)
-                printf 'Usage: bootstrap.sh [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH] [--wiki-url HTTPS_WIKI_URL --wiki-branch BRANCH] [--enable-field-service-upstream] [--enable-field-service-downstream]\n'
+                printf 'Usage: bootstrap.sh [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH] [--enable-field-service-upstream] [--enable-field-service-downstream]\n'
                 return ;;
             *) fail "Unknown option: $1" ;;
         esac

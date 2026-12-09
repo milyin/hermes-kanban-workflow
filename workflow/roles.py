@@ -15,7 +15,6 @@ from websockets.exceptions import WebSocketException
 
 from board_settings import board_settings
 from codex_session import WorkflowError
-from command_approvals import PROFILE_REQUIREMENTS, desired_approvals, read_wiki_settings
 from kanban import (CARD_PATTERN, SESSION_RESTART, card_dir, emit, hermes_home, load, lock,
                     pending_session_restart, references_db, save, saved_thread, workprompt_context,
                     workprompt_repository, workprompt_snapshot)
@@ -394,11 +393,8 @@ def role_document(args):
     if args.action.endswith("-read"):
         snapshot = workprompt_snapshot(args.profile, include_logs=memory)
         if not memory:
-            context = [workprompt_context(snapshot), f"Default review target for new work: {configured_review_target()}."]
-            if args.profile in PROFILE_REQUIREMENTS:
-                rules = desired_approvals(read_wiki_settings(hermes_home())).get(args.profile, ())
-                context.extend(f"The configured Wiki publication command is `{rule}`." for rule in rules)
-            snapshot["context"] = "\n\n".join(filter(None, context))
+            guidance = f"Default review target for new work: {configured_review_target()}."
+            snapshot["context"] = "\n\n".join(filter(None, (workprompt_context(snapshot), guidance)))
         if snapshot["status"] == "ready":
             stored_memory = snapshot.pop("memory")
             if memory:

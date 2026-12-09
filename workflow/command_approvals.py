@@ -1,72 +1,32 @@
-"""Resolve shipped command requirements and reconcile their profile allowlists."""
+"""Read project command requirements and reconcile their profile allowlists."""
 # Copyright (c) 2026
 
 import json
 import subprocess
 
 from deployment import deployment_home, hermes
-from github_app import _project_key, read_project_config
-from profile_github import PUSH_REF, PUSH_URL, repository_for_url
-from profile_names import installed_profile_names, profile_directory
+from profile_names import installed_profile_names, profile_directory, profile_name
 from project import write_runtime_text
-from project_policy import read_yaml
+from project_policy import read_project_setting, read_yaml
 from runtime_packages import check_parents
 
 
-WIKI_SETTINGS = "kanban-workflow/wiki-report.yaml"
+SETTINGS = "command-approvals.yaml"
 OWNERSHIP = "kanban-workflow/command-approvals.json"
 
-# The Architect prompt is also used by the scheduled strategic/plan job.
-# The other profiles and built-in jobs require no additional terminal exceptions.
-PROFILE_REQUIREMENTS = {"architect": ("wiki-report",)}
 
-
-def wiki_url(value):
-    if (not isinstance(value, str) or not PUSH_URL.fullmatch(value) or not value.endswith(".wiki.git")
-            or value.rsplit("/", 1)[-1].removesuffix(".wiki.git") in {"", ".", ".."}):
-        raise ValueError("Provide the literal GitHub HTTPS Wiki URL, ending in .wiki.git")
-    return value
-
-
-def wiki_branch(value):
-    if (not isinstance(value, str) or value.startswith("refs/") or not PUSH_REF.fullmatch(f"HEAD:{value}")
-            or subprocess.run(["git", "check-ref-format", f"refs/heads/{value}"], capture_output=True).returncode):
-        raise ValueError("Provide the Wiki branch name (for example master)")
-    return value
-
-
-def read_wiki_settings(home):
-    path = home / WIKI_SETTINGS
-    check_parents(home, path)
-    settings = read_yaml(path)
-    if settings is None:
-        return None
-    if settings.keys() != {"url", "branch"}:
-        raise ValueError("Wiki reporting requires both url and branch")
-    return {"url": wiki_url(settings["url"]), "branch": wiki_branch(settings["branch"])}
-
-
-def desired_approvals(wiki):
-    """Return profile-to-command requirements for the supplied local configuration."""
-    if wiki is None:
-        return {}
-    command = f"git push -- {wiki_url(wiki['url'])} HEAD:{wiki_branch(wiki['branch'])}"
-    return {role: (command,) for role, features in PROFILE_REQUIREMENTS.items() if "wiki-report" in features}
-
-
-def wiki_prerequisites(home, wiki):
-    if wiki is None:
-        return "Wiki reporting needs a destination URL and branch."
-    try:
-        config = read_project_config(home)
-        if config is None:
-            return "Wiki reporting needs GitHub App settings and a host PEM key."
-        if repository_for_url(wiki["url"]) not in config["repositories"]:
-            return "Wiki reporting needs its repository listed in the GitHub App settings."
-        _project_key(home)
-    except (OSError, ValueError):
-        return "Wiki reporting needs valid GitHub App settings and a private host PEM key."
-    return None
+def desired_approvals(home):
+    """Read the operator's literal profile-to-command declarations."""
+    settings = read_project_setting(home, SETTINGS) or {}
+    for profile, commands in settings.items():
+        profile_name(profile)
+        if not isinstance(commands, list) or any(
+            not isinstance(command, str) or not command or command != command.strip()
+            or not command.isprintable() or any(char in command for char in "*?[")
+            for command in commands
+        ):
+            raise ValueError(f"{SETTINGS} requires a list of literal, single-line commands for {profile}")
+    return {profile: tuple(dict.fromkeys(commands)) for profile, commands in settings.items() if commands}
 
 
 def _allowlist(config, profile):

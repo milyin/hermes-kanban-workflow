@@ -11,7 +11,6 @@ jobs:
   strategic:
     schedule: "5 3 * * *"
     elements:
-      # Wiki reporting, when configured, uses the Architect profile's literal command.
       plan:
         profile: architect
         mode: plan
