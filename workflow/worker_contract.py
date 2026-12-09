@@ -76,23 +76,15 @@ def card_link_section(body):
         raise WorkflowError("Supply exactly one Worker links section in the card description")
     index, (start, end, level, _) = sections[0]
     limit = next((pos for pos, _, depth, _ in headings[index + 1:] if depth <= level), len(body))
-    block = re.fullmatch(r"\s*```json[ \t]*\r?\n(.*?)\r?\n```[ \t]*\s*", body[end:limit], re.S)
-    if block:
-        try:
-            links = normalize_links(json.loads(block[1], object_pairs_hook=unique_fields))
-        except json.JSONDecodeError as error:
-            raise WorkflowError(f"Invalid Worker links JSON: {error.msg} at line {error.lineno}") from error
-    else:
-        keys = {label: key for key, label in LABELS.items()}
-        parsed = {key: [] for key in LINK_NAMES}
-        for line in body[end:limit].splitlines():
-            if not line.strip():
-                continue
-            if not (row := LINK_ROW.fullmatch(line.strip())):
-                raise WorkflowError("Worker links must be typed Markdown link bullets or a legacy fenced JSON object")
-            parsed[keys[row[1]]].append(row[2] or row[3])
-        links = normalize_links(parsed)
-    return start, limit, links
+    keys = {label: key for key, label in LABELS.items()}
+    parsed = {key: [] for key in LINK_NAMES}
+    for line in body[end:limit].splitlines():
+        if not line.strip():
+            continue
+        if not (row := LINK_ROW.fullmatch(line.strip())):
+            raise WorkflowError("Worker links must be typed Markdown link bullets")
+        parsed[keys[row[1]]].append(row[2] or row[3])
+    return start, limit, normalize_links(parsed)
 
 
 def card_links(body):
@@ -103,7 +95,7 @@ def replace_card_links(body, expected, links):
     start, end, current = card_link_section(body)
     if current != expected:
         raise WorkflowError("Worker links changed while this run was active")
-    if current == links and not re.search(r"(?m)^\s*```json[ \t]*$", body[start:end]):
+    if current == links:
         return body
     rows = []
     for key, urls in normalize_links(links).items():
