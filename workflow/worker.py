@@ -169,7 +169,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                     "source_run": args.run_id, "worker": args.worker, "original_links": links,
                     "result": result, "pull_requests": pulls,
                 })
-            save(card / "work.json", {**work, "reported_prs": pulls})
+            save(run_dir / "worker-work.json", {**work, "reported_prs": pulls})
         elif result["status"] == "approved":
             if (set(current["pull_requests"]) != set(reviewed) or candidate_heads(current, env) != reviewed):
                 raise WorkflowError("The review candidates changed during review. Request a fresh review.")
@@ -177,7 +177,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         return result, metadata
 
 
-def update_links(args, original, links):
+def update_links(args, original, links, *, work=None):
     with closing(sqlite3.connect(references_db(args).resolve().as_uri() + "?mode=rw", uri=True, timeout=5)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT body FROM tasks WHERE id = ? AND status = 'running' AND current_run_id = ? AND assignee = ?",
@@ -189,12 +189,19 @@ def update_links(args, original, links):
             db.execute("UPDATE tasks SET body = ? WHERE id = ?", (updated, args.card))
             db.execute("INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, ?, 'edited', ?, ?)",
                        (args.card, args.run_id, '{"fields":["body"]}', int(time.time())))
+        if work is not None:
+            # Claims are serialized by this transaction while the worker holds its card lease.
+            save(card_dir(args) / "work.json", work)
 
 
 def pending_candidate(card, show):
+    superseded = {event["payload"]["source_run"] for event in show["events"]
+                  if event["kind"] == "worker_handoff_superseded"}
     for run in sorted(show["runs"], key=lambda item: item["id"], reverse=True):
         if run.get("outcome") in {"review", "review_requested"}:
             break
+        if run["id"] in superseded:
+            continue
         if candidate := load(card / "runs" / str(run["id"]) / "worker-candidate.json"):
             return candidate
     return None
@@ -205,9 +212,12 @@ def recovery_instruction(args, candidate):
             f"Developer {candidate['worker']}, source run {candidate['source_run']}")
 
 
-def queue_recovery(args):
+def decide_recovery(args, *, supersede=False):
+    reason = " ".join(args.reason.split()) if supersede else None
+    if supersede and not reason:
+        raise WorkflowError("Give the reason the verified publication cannot be handed off")
     if os.environ.get("HERMES_KANBAN_TASK") or os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT"):
-        raise WorkflowError("Queue handoff recovery from the project host")
+        raise WorkflowError("Manage handoff recovery from the project host")
     card = card_dir(args, create=False)
     with lock(card / "run.lock", blocking=False) as lease:
         if lease is None:
@@ -222,23 +232,37 @@ def queue_recovery(args):
             if (task is None or task["status"] not in {"blocked", "triage", "ready", "todo"}
                     or task["current_run_id"] is not None or task["claim_lock"] or task["assignee"] != args.worker):
                 raise WorkflowError("Recovery requires a settled card assigned to the original Developer")
-            links = card_links(task["body"])
-            if links not in (candidate["original_links"], candidate["result"]["links"]):
-                raise WorkflowError("Worker links changed since the publication. Resolve its scope before recovery.")
+            if not supersede:
+                links = card_links(task["body"])
+                if links not in (candidate["original_links"], candidate["result"]["links"]):
+                    raise WorkflowError("Worker links changed since the publication. Resolve its scope before recovery.")
             prior = db.execute("SELECT id, status FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT 1",
                                (args.card,)).fetchone()
             if (prior is None or prior["status"] == "running"
                     or prior["id"] != max((run["id"] for run in show["runs"]), default=None)):
                 raise WorkflowError("The card run changed while preparing handoff recovery")
-            board_event(db, args.card, "worker_handoff_recovery", {
-                "source_run": args.run_id, "after_run": prior["id"], "worker": args.worker,
-                "pull_requests": candidate["pull_requests"],
-            })
-        emit({"status": "recovery_queued", "source_run": args.run_id, "lane": task["status"],
+            decision = {"source_run": args.run_id, "after_run": prior["id"], "worker": args.worker,
+                        "pull_requests": candidate["pull_requests"]}
+            if supersede:
+                actor = os.environ.get("HERMES_PROFILE") or "project_host"
+                board_event(db, args.card, "worker_handoff_superseded",
+                            {**decision, "reason": reason, "actor": actor})
+            else:
+                board_event(db, args.card, "worker_handoff_recovery", decision)
+        status = "recovery_superseded" if supersede else "recovery_queued"
+        emit({"status": status, "source_run": args.run_id, "lane": task["status"],
               "pull_requests": candidate["pull_requests"]})
 
 
-def recover_candidate(args, show, workspace, links, candidate):
+def queue_recovery(args):
+    decide_recovery(args)
+
+
+def supersede_recovery(args):
+    decide_recovery(args, supersede=True)
+
+
+def recover_candidate(args, show, workspace, links, candidate, run_dir):
     source = candidate["source_run"]
     previous = max((run["id"] for run in show["runs"] if run["id"] < args.run_id), default=None)
     queued = next((event["payload"] for event in reversed(show["events"])
@@ -277,6 +301,7 @@ def recover_candidate(args, show, workspace, links, candidate):
             if (pr["headRefOid"], pr["baseRefName"], remote_head) != (
                     pull["head_sha"], pull["base_branch"], pull["head_sha"]):
                 raise WorkflowError(f"The live PR or branch changed during verification for {url}")
+    save(run_dir / "worker-work.json", {**work, "reported_prs": pulls})
     return result, {"pull_requests": pulls, "recovered_from_run": source}
 
 
@@ -364,7 +389,7 @@ def run(args):
                 workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
             candidate = pending_candidate(card, show) if role == "developer" else None
             if candidate:
-                result, metadata = recover_candidate(args, show, workspace, links, candidate)
+                result, metadata = recover_candidate(args, show, workspace, links, candidate, run_dir)
             else:
                 restarting = bool(pending_session_restart(card, saved_thread(directory)))
                 expected_review = review_receipt(show) if role == "reviewer" else None
@@ -377,7 +402,8 @@ def run(args):
                 (directory / "live.json").unlink(missing_ok=True)
         try:
             if result["status"] not in ("blocked", "operator_intervened"):
-                update_links(args, links, result["links"] or links)
+                update_links(args, links, result["links"] or links,
+                             work=load(run_dir / "worker-work.json") if result["status"] == "ready" else None)
             else:
                 active_card(args)
             route(args, show, role, result, metadata)
@@ -494,19 +520,22 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
-    for name in ("run", "recover", "connect"):
+    for name in ("run", "recover", "supersede", "connect"):
         action = actions.add_parser(name, allow_abbrev=name != "connect")
         action.add_argument("worker", type=profile_name)
         action.add_argument("card")
-        if name in ("run", "recover"):
+        if name in ("run", "recover", "supersede"):
             action.add_argument("run_id", type=int)
+            if name == "supersede":
+                action.add_argument("reason")
         else:
             action.description = "View a worker's live or saved Codex transcript. Use --take for interactive control."
             action.add_argument("--take", action="store_true", help="open an exclusive interactive Codex session")
         action.add_argument("--board", default=os.environ.get("HERMES_KANBAN_BOARD") or "default")
     args = parser.parse_args()
     try:
-        return {"run": run, "recover": queue_recovery, "connect": connect}[args.action](args) or 0
+        handlers = {"run": run, "recover": queue_recovery, "supersede": supersede_recovery, "connect": connect}
+        return handlers[args.action](args) or 0
     except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error, WebSocketException) as error:
         emit({"status": "blocked", "reason": str(error)})
         return 1

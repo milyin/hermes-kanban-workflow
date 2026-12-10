@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import role_plugin
+import roles
 import worker
 from codex_session import WorkflowError
 from worker_contract import card_links
@@ -99,6 +100,9 @@ class LatePublicationTest(unittest.TestCase):
     def test_newer_claim_is_fenced_before_recovery(self):
         self.exercise("newer")
 
+    def test_moved_head_requires_explicit_supersession_before_restart(self):
+        self.exercise("moved")
+
     def exercise(self, scenario):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
             home = Path(temporary)
@@ -118,6 +122,10 @@ class LatePublicationTest(unittest.TestCase):
                 db.execute("UPDATE tasks SET workspace_path = ? WHERE id = ?", (str(workspace), card))
             original = board.claim_task(db, card, expect_assignee="developer").current_run_id
             args = SimpleNamespace(card=card, run_id=original, board="test", worker="developer")
+            card_dir = worker.card_dir(args)
+            shared_work = card_dir / "work.json"
+            worker.save(shared_work, {"run_id": 0, "reported_prs": []})
+            prior_work = shared_work.read_bytes()
 
             def show(_):
                 with kanban_db_connect.connect_closing(db_path=database) as conn:
@@ -131,6 +139,9 @@ class LatePublicationTest(unittest.TestCase):
                         self.assertTrue(board.request_review(conn, task, reviewer=options[1],
                                                              summary=options[3], metadata=json.loads(options[5]),
                                                              expected_run_id=run_args.run_id))
+                    elif action == "block":
+                        self.assertTrue(board.block_task(conn, card, reason=options[-1],
+                                                         expected_run_id=run_args.run_id))
                     else:
                         self.assertEqual("complete", action)
                         self.assertTrue(board.complete_task(conn, task, summary=options[1],
@@ -197,19 +208,31 @@ class LatePublicationTest(unittest.TestCase):
                 self.assertEqual("blocked", outcome["status"])
                 self.assertIn("verified publication is saved", outcome["reason"])
                 self.assertEqual(BODY, board.get_task(db, card).body)
+                self.assertEqual(prior_work, shared_work.read_bytes())
+                receipt = card_dir / "runs" / str(original) / "worker-candidate.json"
+                self.assertEqual([PUBLICATION], worker.load(receipt)["pull_requests"])
                 with patch.dict(os.environ, {"HERMES_KANBAN_TASK": ""}):
                     if scenario == "newer":
                         self.assertEqual(before_late_result, show(args))
                         with self.assertRaisesRegex(WorkflowError, "settled card"):
                             worker.queue_recovery(args)
+                        with self.assertRaisesRegex(WorkflowError, "settled card"):
+                            worker.supersede_recovery(SimpleNamespace(**vars(args), reason="Synthetic decision"))
                         self.assertEqual(newer, board.get_task(db, card).current_run_id)
                         self.assertTrue(board.reclaim_task(db, card, reason="Settle synthetic newer claim"))
                     worker.queue_recovery(args)
-                if scenario == "settled":
+                if scenario in {"settled", "moved"}:
                     self.assertTrue(board.unblock_task(db, card))
+                if scenario == "moved":
+                    pr["headRefOid"] = "b" * 40
                 recovery = board.claim_task(db, card, expect_assignee="developer").current_run_id
                 with patch.dict(os.environ, {"HERMES_KANBAN_RUN_ID": str(recovery)}):
                     worker.run(SimpleNamespace(**{**vars(args), "run_id": recovery}))
+                if scenario == "moved":
+                    self.assertIn("live PR head or base differs", emitted[-1]["reason"])
+                    self.assertEqual(prior_work, shared_work.read_bytes())
+                    self.check_explicit_restart(db, args, show, database, client, emitted, receipt, publications)
+                    return
                 self.assertEqual("ready", emitted[-1]["status"])
                 branch_read.assert_called_once()
                 self.assertEqual(original, board.latest_run(db, card).metadata["recovered_from_run"])
@@ -220,6 +243,8 @@ class LatePublicationTest(unittest.TestCase):
             self.assertEqual([PUBLICATION], publications)
             client.start_turn.assert_called_once()
             self.assertEqual([PUBLICATION], board.latest_run(db, card).metadata["pull_requests"])
+            self.assertEqual([PUBLICATION], worker.load(shared_work)["reported_prs"])
+            self.assertEqual(board.latest_run(db, card).id, worker.load(shared_work)["run_id"])
             self.assertEqual([PR], card_links(board.get_task(db, card).body)["pull_requests"])
             self.assertIsNone(board.claim_review_task(db, card, expect_assignee="developer"))
             reviewer = board.claim_review_task(db, card, expect_assignee="reviewer")
@@ -235,3 +260,50 @@ class LatePublicationTest(unittest.TestCase):
             self.assertEqual({PR: HEAD}, board.latest_run(db, card).metadata["approved_prs"])
             self.assertEqual([PUBLICATION], publications)
             self.assertEqual(1, sum(event.kind == "review_requested" for event in board.list_events(db, card)))
+
+    def check_explicit_restart(self, db, args, show, database, client, emitted, receipt, publications):
+        def dispatch():
+            claimed = board.claim_task(db, args.card, expect_assignee="developer")
+            self.assertIsNotNone(claimed)
+            with patch.dict(os.environ, {"HERMES_KANBAN_RUN_ID": str(claimed.current_run_id)}):
+                worker.run(SimpleNamespace(**{**vars(args), "run_id": claimed.current_run_id}))
+
+        def restart():
+            request = SimpleNamespace(card=args.card, reason="Open a fresh synthetic session")
+            with patch.dict(os.environ, {"HERMES_KANBAN_TASK": ""}), \
+                    patch.object(roles, "policy", return_value={"board": "test"}), \
+                    patch.object(roles, "show", show), patch.object(roles, "references_db", return_value=database):
+                verification = roles.restart_session(request)
+                result = role_plugin.requeue_session_restart(verification, actor="coordinator")
+                self.assertEqual("ready", result["status"])
+
+        if board.get_task(db, args.card).status == "triage":
+            self.assertTrue(board.specify_triage_task(db, args.card))
+        else:
+            self.assertTrue(board.unblock_task(db, args.card))
+        dispatch()
+        self.assertIn("verified publication awaiting handoff", emitted[-1]["reason"])
+        client.start_turn.assert_called_once()
+        decision = "The live synthetic head moved"
+        source_receipt = receipt.read_bytes()
+        with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "", "HERMES_PROFILE": "coordinator"}):
+            worker.supersede_recovery(SimpleNamespace(**vars(args), reason=decision))
+        invalidation = [event for event in board.list_events(db, args.card)
+                        if event.kind == "worker_handoff_superseded"]
+        self.assertEqual(1, len(invalidation))
+        self.assertEqual(decision, invalidation[0].payload["reason"])
+        self.assertEqual("coordinator", invalidation[0].payload["actor"])
+        self.assertEqual(args.run_id, invalidation[0].payload["source_run"])
+        self.assertEqual([PUBLICATION], invalidation[0].payload["pull_requests"])
+
+        restart()
+        client.messages = {"turn": '{"status":"blocked","links":null,"reason":"Fresh session ran"}'}
+        with patch.object(worker, "wait_for_handoff", return_value=False):
+            dispatch()
+        self.assertEqual("Fresh session ran", emitted[-1]["reason"])
+        self.assertEqual(2, client.open_thread.call_count)
+        client.resume_thread.assert_not_called()
+        self.assertFalse((worker.card_dir(args) / worker.SESSION_RESTART).exists())
+        self.assertEqual(source_receipt, receipt.read_bytes())
+        self.assertEqual([PUBLICATION], publications)
+        self.assertFalse(any(event.kind == "review_requested" for event in board.list_events(db, args.card)))
