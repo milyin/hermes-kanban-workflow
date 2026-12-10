@@ -11,7 +11,7 @@ POLICY_PATH = "codex-sandbox.yaml"
 DEFAULT_POLICY = {
     "version": 1,
     "filesystem": "workspace",
-    "network": {"enabled": False, "direct": False, "allow_local_binding": False, "domains": {}},
+    "network": {"enabled": False, "direct": False, "allow_local_binding": True, "domains": {}},
 }
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 DOMAIN = re.compile(rf"(?:\*\.)?{LABEL}(?:\.{LABEL})*", re.ASCII)
@@ -25,10 +25,11 @@ def validate_policy(data):
     if data["filesystem"] not in ("workspace", "read-only"):
         raise ValueError("Codex sandbox filesystem must be workspace or read-only")
     network = data["network"]
-    required = {"enabled", "allow_local_binding", "domains"}
-    if not isinstance(network, dict) or not required <= network.keys() <= required | {"direct"}:
-        raise ValueError("Codex sandbox network requires enabled, allow_local_binding and domains, with optional direct")
-    if type(network["enabled"]) is not bool or type(network["allow_local_binding"]) is not bool:
+    required = {"enabled", "domains"}
+    if not isinstance(network, dict) or not required <= network.keys() <= required | {"direct", "allow_local_binding"}:
+        raise ValueError("Codex sandbox network requires enabled and domains, with optional direct and allow_local_binding")
+    allow_local_binding = network.get("allow_local_binding", DEFAULT_POLICY["network"]["allow_local_binding"])
+    if type(network["enabled"]) is not bool or type(allow_local_binding) is not bool:
         raise ValueError("Codex sandbox network enabled and allow_local_binding must be boolean")
     direct = network.get("direct", False)
     if type(direct) is not bool:
@@ -46,7 +47,7 @@ def validate_policy(data):
     if network["enabled"] and not direct and "allow" not in domains.values():
         raise ValueError("Enabling the Codex sandbox network requires at least one allowed domain")
     return {**data, "network": {"enabled": network["enabled"], "direct": direct,
-                                "allow_local_binding": network["allow_local_binding"],
+                                "allow_local_binding": allow_local_binding,
                                 "domains": dict(sorted(domains.items()))}}
 
 
