@@ -32,6 +32,17 @@ class WorkerSandboxTest(unittest.TestCase):
                     _, overrides = launch_configuration(policy, home, workspace, inspect_only=inspect_only)
                     self.assertNotIn(str(workspace / ".git"), "\n".join(overrides))
 
+    def test_loopback_defaults_to_allowed_but_honors_explicit_false(self):
+        with TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            network = {"enabled": True, "domains": {"github.com": "allow"}}
+            for setting, rendered in (({}, "true"), ({"allow_local_binding": False}, "false")):
+                with self.subTest(setting=setting):
+                    policy = {**DEFAULT_POLICY, "network": {**network, **setting}}
+                    _, options = launch_configuration(policy, home, home / "card")
+                    self.assertIn(f'"allow_local_binding" = {rendered}', "\n".join(options))
+                    self.assertIn("features.network_proxy=true", options)
+
     def test_domain_and_mode_changes_render_only_validated_permissions(self):
         with TemporaryDirectory() as folder:
             home = Path(folder).resolve()
