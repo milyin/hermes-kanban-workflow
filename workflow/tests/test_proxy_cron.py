@@ -161,6 +161,9 @@ jobs:
             if name.endswith("-memory"):
                 self.assertEqual("skills,hermes_kanban_memory", element["toolsets"])
                 self.assertIn("hermes-kanban-role:project-memory", element["prompt"])
+        self.assertIn("preserve pending merge notifications for the next planning pass",
+                      jobs["strategic"]["elements"]["architect-memory"]["prompt"])
+        self.assertIn("integrate the verified revisions", jobs["strategic"]["elements"]["plan"]["prompt"])
         first = datetime(2026, 12, 4, 3, 5, tzinfo=timezone.utc).timestamp()
         launches = []
 

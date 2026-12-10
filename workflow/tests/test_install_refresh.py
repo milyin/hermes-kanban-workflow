@@ -184,7 +184,8 @@ class InstallRefreshTest(unittest.TestCase):
                                ("coordinator", "Respect the local release freeze.")):
             self.assertEqual(expected, workprompts.read_prompt(project, role).strip())
         code = runtime / "code"
-        for name in ("cron.yaml", "cron-prompts/plan.md", "cron-prompts/cards.md", "cron-prompts/flow.md"):
+        for name in ("cron.yaml", "cron-prompts/plan.md", "cron-prompts/cards.md",
+                     "cron-prompts/flow.md", "cron-prompts/memory.md"):
             self.assertEqual((kanban.SOURCE / "code" / name).read_bytes(), (code / name).read_bytes())
         jobs = effective_jobs(code, project)
         self.assertEqual("architect", jobs["strategic"]["elements"]["plan"]["profile"])

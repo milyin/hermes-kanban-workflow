@@ -3,6 +3,7 @@
 
 from contextlib import nullcontext, redirect_stdout
 from io import StringIO
+import json
 import os
 from pathlib import Path
 import sys
@@ -370,10 +371,12 @@ class RolesTest(unittest.TestCase):
                     ("example/project", "42", {"url": URL, "mergeCommit": {"oid": OLD_HEAD}}),
                     WorkflowError("not merged"),
                 ]) as gate, \
+                patch.object(role_evidence, "notify_architect") as notify, \
                 patch.object(role_evidence, "kanban") as native:
             with self.assertRaisesRegex(WorkflowError, "not merged"):
                 args.handler(args)
         self.assertEqual(gate.call_count, 2)
+        notify.assert_not_called()
         native.assert_not_called()
 
     def test_merge_handoff_ignores_approval_and_records_confirmed_revision_once(self):
@@ -397,8 +400,10 @@ class RolesTest(unittest.TestCase):
                                                           merged if url == URL else approved)), \
                     patch.object(role_evidence, "gh_api", return_value={"status": "diverged"}) as api:
                 baseline = workprompts.prompt_commit(project)
-                with self.assertRaisesRegex(WorkflowError, "absent from develop"):
-                    args.handler(args)
+                result = args.handler(args)
+                self.assertEqual("blocked", result["status"])
+                self.assertIn("absent from develop", result["reason"])
+                self.assertEqual([], result["notified"])
                 self.assertEqual(baseline, workprompts.prompt_commit(project))
                 api.return_value = {"status": "ahead"}
                 self.assertEqual({"status": "checked", "notified": [URL]}, args.handler(args))
@@ -415,6 +420,52 @@ class RolesTest(unittest.TestCase):
                 self.assertEqual({"status": "checked", "notified": []}, args.handler(args))
                 self.assertEqual(integrated, workprompts.prompt_commit(project))
                 api.assert_called_with(f"repos/example/project/compare/{OLD_HEAD}...develop")
+
+    def test_merge_handoff_persists_verified_pr_when_a_sibling_fails(self):
+        secondary = URL.replace("/42", "/43")
+        card = reviewed_card()
+        card["task"]["body"] += f"- <{secondary}>\n"
+        card["runs"][0]["metadata"]["approved_prs"] = {secondary: HEAD, URL: HEAD}
+        card["runs"][1]["metadata"]["pull_requests"].append({"pr_url": secondary})
+        merged = {"url": URL, "state": "MERGED", "mergedAt": "2026-01-03T10:00:00Z",
+                  "baseRefName": "develop", "headRefOid": HEAD, "mergeCommit": {"oid": OLD_HEAD}}
+        secondary_revision = "c" * 40
+        prs = {URL: ("example/project", "42", merged),
+               secondary: ("example/project", "43", {**merged, "url": secondary,
+                                                        "mergeCommit": {"oid": secondary_revision}})}
+
+        def compare(endpoint):
+            if OLD_HEAD in endpoint:
+                return {"status": "ahead"}
+            self.assertIn(secondary_revision, endpoint)
+            return {"status": "diverged"}
+
+        with TemporaryDirectory() as temporary, patch.dict(os.environ):
+            root = Path(temporary)
+            project = workprompts.initialize(root / "project")
+            home = root / "runtime"
+            workprompts.register(home, project)
+            with patch.object(role_evidence, "policy", return_value=MANIFEST), \
+                    patch.object(role_evidence, "show", return_value=card), \
+                    patch.object(role_evidence, "hermes_home", return_value=home), \
+                    patch.object(role_evidence, "pull_request", side_effect=prs.__getitem__), \
+                    patch.object(role_evidence, "gh_api", side_effect=compare), \
+                    patch.object(sys, "argv", ["role_evidence.py", "notify-merges", "t_a"]):
+                revisions = []
+                for expected in ([URL], []):
+                    with redirect_stdout(StringIO()) as output:
+                        self.assertEqual(1, role_evidence.main())
+                    result = json.loads(output.getvalue())
+                    self.assertEqual("blocked", result["status"])
+                    self.assertEqual(expected, result["notified"])
+                    self.assertIn(f"The merge commit for {secondary} is absent from develop", result["reason"])
+                    revision = workprompts.prompt_commit(project)
+                    revisions.append(revision)
+                    facts = workprompts.read_memory(project, "architect", revision)["facts"]
+                    [notification] = facts.values()
+                    self.assertIn(f"example/project#42 at merged revision `{OLD_HEAD}`", notification)
+                    self.assertNotIn(secondary, notification)
+                self.assertEqual(revisions[0], revisions[1])
 
 
 if __name__ == "__main__":

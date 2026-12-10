@@ -323,20 +323,26 @@ def notify_architect(merges):
 
 def notify_merges(args):
     manifest = policy()
+    notified, failures = [], []
     with lock(hermes_home() / "kanban-workflow" / "release.lock"):
         targets = all_reviewed_prs(show(args.card))
-        merges = []
         for url, head in targets.values():
-            repository, number, pr = pull_request(url)
-            if pr["state"] != "MERGED":
-                continue
-            entry = repo_policy(manifest, repository)
-            branch = entry.get("final_branch") or entry.get("base_branch") or gh_api(
-                f"repos/{repository}")["default_branch"]
-            if pr["baseRefName"] != branch or pr["headRefOid"] != head:
-                raise WorkflowError(f"{url} does not match the reviewed head and intended final branch")
-            merges.append((repository, number, pr["url"], confirmed_merge_revision(repository, pr)))
-        return {"status": "checked", "notified": notify_architect(merges)}
+            try:
+                repository, number, pr = pull_request(url)
+                if pr["state"] != "MERGED":
+                    continue
+                entry = repo_policy(manifest, repository)
+                branch = entry.get("final_branch") or entry.get("base_branch") or gh_api(
+                    f"repos/{repository}")["default_branch"]
+                if pr["baseRefName"] != branch or pr["headRefOid"] != head:
+                    raise WorkflowError(f"{url} does not match the reviewed head and intended final branch")
+                sha = confirmed_merge_revision(repository, pr)
+                notified.extend(notify_architect([(repository, number, pr["url"], sha)]))
+            except (WorkflowError, ValueError, OSError, KeyError) as error:
+                failures.append(f"{url}: {error}")
+    if failures:
+        return {"status": "blocked", "notified": notified, "reason": "\n".join(failures)}
+    return {"status": "checked", "notified": notified}
 
 
 def merge(args):
@@ -564,11 +570,12 @@ def main():
     os.environ.update(HERMES_HOME=str(home), HERMES_KANBAN_HOME=str(home),
                       PATH=command_path(os.environ, home)["PATH"])
     try:
-        emit(args.handler(args))
+        result = args.handler(args)
+        emit(result)
     except (WorkflowError, ValueError, OSError, KeyError, RuntimeError, sqlite3.Error) as error:
         emit({"status": "blocked", "reason": str(error)})
         return 1
-    return 0
+    return int(result.get("status") == "blocked")
 
 
 if __name__ == "__main__":

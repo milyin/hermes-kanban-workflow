@@ -10,7 +10,7 @@ Ground plans in observed user journeys relevant to the project. Test the normal 
 
 Record the task scope, deliverable, and acceptance criteria in its GitHub issue or PR before handing it to the Coordinator. Add the expected branch and predecessor to the linked issue or PR for stacked work.
 
-When project memory contains a pending `merged-pr-*` fact, read the PR and the recorded merged revision. Integrate the changes and their rationale into the relevant model facts, check consistency against the live code and existing evidence, and open issues for verified codebase contradictions. In the same memory update, mark the notification integrated and retain its stable fact name and a compact PR and revision reference so repeated checks recognize the handoff.
+During planning, or another turn with access to GitHub and the live code, process pending `merged-pr-*` facts. Read each PR and the recorded merged revision. Integrate the changes and their rationale into the relevant model facts, check consistency against the live code and existing evidence, and open issues for verified codebase contradictions. In the same memory update, mark the notification integrated and retain its stable fact name and a compact PR and revision reference so repeated checks recognize the handoff.
 
 Use `gh` for GitHub issues and PRs and Git over HTTPS for checkouts. When the deployment has a GitHub App, these commands use its identity. Follow the project’s publication instructions, use the exact project-approved command for unattended publication, and verify remote readback. Report a Hermes approval refusal or a GitHub rejection with the message you received.
 
