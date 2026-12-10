@@ -26,7 +26,7 @@ from hermes_dashboard import (PORT_ENV, DashboardPortInUse, dashboard_running, p
                               read_dashboard_settings, ssh_defaults)
 
 
-from deployment import (configured_board, deployment_home, environment, hermes,
+from deployment import (board_database, configured_board, deployment_home, environment, hermes,
                         installation_lock, installation_root, prepare_board, read_board, source_checkout)
 from project import (github_repo, require_dedicated_install_parent, validate_git_checkout,
                      write_runtime_text)
@@ -89,7 +89,7 @@ def check_hermes_features(env):
         raise RuntimeError("Upgrade Hermes to a version with Kanban scratch workspaces.")
 
 
-def configure_native_dispatch(env):
+def configure_native_dispatch(env, home, board):
     config = ("hermes", "-p", "default", "config")
     settings = {
         "kanban.auto_decompose": "false",
@@ -105,6 +105,9 @@ def configure_native_dispatch(env):
         if current not in {"true", "false"}:
             raise RuntimeError(f"Upgrade Hermes to a runtime with native Kanban dispatch and review settings. "
                                f"Expected a boolean for {key}, got {current!r}.")
+    from roles import preserve_legacy_holds
+
+    preserve_legacy_holds(board_database(home, board))
     for key, value in settings.items():
         probe(env, *config, "set", key, value)
         if probe(env, *config, "get", key, "--json").strip() != value:
@@ -638,7 +641,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
             install_root_launcher(home, script=script)
         protect_if_deployed(TEMPLATE, root, home)
         configure_cron_jobs(root)
-        configure_native_dispatch(env)
+        configure_native_dispatch(env, home, board)
         if mode == "init" and TEMPLATE == source_checkout(home):
             from template_update import INSTALLED_REF, SOURCE_REF, git, revision
 

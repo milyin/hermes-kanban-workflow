@@ -28,6 +28,93 @@ import workprompts
 
 @unittest.skipUnless(os.environ.get("TEST_HERMES_PROJECT_CLI") == "1", "requires native Hermes")
 class KanbanConflictReopenTest(unittest.TestCase):
+    def test_upgrade_preserves_legacy_escalations_before_enabling_dispatch(self):
+        import install
+        from gateway.kanban_watchers_dispatcher import _KanbanDispatcher, _resolve_dispatcher_settings
+        from hermes_cli import kanban_db as board, kanban_db_connect, kanban_db_dispatch as native
+
+        with tempfile.TemporaryDirectory() as area, patch.dict(os.environ, {"HERMES_HOME": area}):
+            home = Path(area)
+            path = home / "kanban.db"
+            gateway = _KanbanDispatcher(board, _resolve_dispatcher_settings({}, board))
+            with kanban_db_connect.connect_closing(db_path=path) as connection:
+                parent = board.create_task(connection, title="Prerequisite", initial_status="blocked")
+                self.assertTrue(board.block_task(connection, parent, kind="needs_input"))
+                legacy = board.create_task(connection, title="Legacy issue", assignee="developer", parents=[parent])
+                review = board.create_task(connection, title="Legacy review", assignee="developer")
+                self.assertTrue(board.request_review(connection, review, reviewer="reviewer", summary="Synthetic"))
+                triage = board.create_task(connection, title="Triage hold", assignee="developer", triage=True)
+                sticky = board.create_task(connection, title="Existing native hold", assignee="developer")
+                self.assertTrue(board.block_task(connection, sticky, kind="needs_input", reason="Existing question"))
+                # The old escalation command added a title marker and comment in these lanes.
+                message = "NEEDS YOU: Confirm the fixture choice\n\nRecommendation: Keep the draft\n\nAfter your reply: Resume"
+                for card in (legacy, review, triage, sticky):
+                    task = board.get_task(connection, card)
+                    self.assertTrue(board.edit_task(connection, card, title=roles.MARKER + task.title))
+                    board.add_comment(connection, card, "coordinator", message)
+                self.assertEqual("todo", board.get_task(connection, legacy).status)
+                states = {"kanban.auto_decompose": "true", "kanban.review_dispatch": "false",
+                          "kanban.dispatch_in_gateway": "false"}
+
+                def probe(_, *command):
+                    action, key, value = command[-3:]
+                    if action == "get":
+                        return states[key]
+                    if key == "kanban.dispatch_in_gateway":
+                        self.assertEqual("blocked", board.get_task(connection, legacy).status)
+                        self.assertEqual("blocked", board.get_task(connection, review).status)
+                    states[key] = value
+
+                def block_events(card):
+                    return connection.execute(
+                        "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'blocked' ORDER BY id", (card,),
+                    ).fetchall()
+
+                previous_sticky = block_events(sticky)
+                with patch.object(install, "probe", side_effect=probe):
+                    install.configure_native_dispatch({}, home, "default")
+                    first = block_events(legacy)
+                    self.assertEqual(1, len(first))
+                    install.configure_native_dispatch({}, home, "default")
+                    self.assertEqual(first, block_events(legacy))
+                self.assertEqual(previous_sticky, block_events(sticky))
+                self.assertEqual("triage", board.get_task(connection, triage).status)
+                self.assertEqual(message, connection.execute(
+                    "SELECT body FROM task_comments WHERE task_id = ?", (legacy,),
+                ).fetchone()[0])
+                self.assertTrue(board.complete_task(connection, parent, force=True, summary="Prerequisite satisfied"))
+                with patch.object(native, "_profile_exists_fn", return_value=lambda _: True), \
+                        patch.object(native, "_default_spawn", return_value=None) as launch:
+                    gateway.tick_once_for_board("default")
+                    gateway.tick_once_for_board("default")
+                    launch.assert_not_called()
+                    self.assertTrue(board.unblock_task(connection, legacy))
+                    self.assertTrue(board.unblock_task(connection, review))
+                    gateway.tick_once_for_board("default")
+                    gateway.tick_once_for_board("default")
+                    self.assertCountEqual(
+                        [(legacy, "developer"), (review, "reviewer")],
+                        [(call.args[0].id, call.args[0].assignee) for call in launch.call_args_list],
+                    )
+
+    def test_upgrade_reports_active_legacy_holds_without_enabling_dispatch(self):
+        import install
+        from hermes_cli import kanban_db as board, kanban_db_connect
+
+        with tempfile.TemporaryDirectory() as area:
+            home = Path(area)
+            path = home / "kanban.db"
+            with kanban_db_connect.connect_closing(db_path=path) as connection:
+                ready = board.create_task(connection, title="NEEDS YOU: Settled card", assignee="developer")
+                active = board.create_task(connection, title="NEEDS YOU: Active card", assignee="developer")
+                self.assertIsNotNone(board.claim_task(connection, active))
+                with patch.object(install, "probe", return_value="false") as probe:
+                    with self.assertRaisesRegex(ValueError, "settle the active runs.*" + active):
+                        install.configure_native_dispatch({}, home, "default")
+                self.assertEqual(["get"] * 3, [call.args[-3] for call in probe.call_args_list])
+                self.assertEqual("ready", board.get_task(connection, ready).status)
+                self.assertEqual("running", board.get_task(connection, active).status)
+
     def test_escalation_holds_each_dispatchable_lane_until_explicit_release(self):
         from gateway.kanban_watchers_dispatcher import _KanbanDispatcher, _resolve_dispatcher_settings
         from hermes_cli import kanban_db as board, kanban_db_connect, kanban_db_dispatch as native

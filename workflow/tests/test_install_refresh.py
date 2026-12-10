@@ -133,6 +133,7 @@ class InstallRefreshTest(unittest.TestCase):
             install.install(workspace, "update", True)
         runner.assert_called_once()
         dispatch.assert_called_once()
+        self.assertEqual((home, "example"), dispatch.call_args.args[1:])
         self.assertEqual(18, command.call_count)
         self.assertEqual({"default", *roles, "custom-planning"}, enabled_plugins)
         github_shell = str(home / "kanban-workflow/code/github-shell.sh")
@@ -258,15 +259,15 @@ class NativeDispatchSettingsTest(unittest.TestCase):
         expected = {"kanban.auto_decompose": "false", "kanban.review_dispatch": "true",
                     "kanban.dispatch_in_gateway": "true", "kanban.max_spawn": "4"}
         with patch.object(install, "probe", side_effect=probe):
-            install.configure_native_dispatch({})
+            install.configure_native_dispatch({}, Path("/unused"), "default")
             self.assertEqual(expected, settings)
-            install.configure_native_dispatch({})
+            install.configure_native_dispatch({}, Path("/unused"), "default")
             self.assertEqual(expected, settings)
 
     def test_runtime_missing_review_dispatch_is_rejected_before_config_writes(self):
         with patch.object(install, "probe", side_effect=["true", "null"]) as probe:
             with self.assertRaisesRegex(RuntimeError, "Upgrade Hermes.*kanban.review_dispatch"):
-                install.configure_native_dispatch({})
+                install.configure_native_dispatch({}, Path("/unused"), "default")
         self.assertEqual(["get", "get"], [call.args[5] for call in probe.call_args_list])
 
 

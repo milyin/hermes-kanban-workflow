@@ -134,6 +134,29 @@ def hold_card(db, card, task, reason):
     board_event(db, card, "blocked", {"kind": "needs_input", "source_status": source, "reason": reason})
 
 
+def preserve_legacy_holds(database):
+    """Apply the native hold to cards marked by older workflow versions."""
+    try:
+        database.lstat()
+    except FileNotFoundError:
+        return
+    if not database.is_file() or database.resolve() != database:
+        raise ValueError(f"Cannot preserve legacy operator holds outside the managed board database: {database}")
+    with board_write(database) as db:
+        tasks = db.execute(
+            "SELECT id, status, claim_lock, current_run_id, worker_pid FROM tasks "
+            "WHERE substr(title, 1, ?) = ? AND status NOT IN ('triage', 'done', 'archived') ORDER BY id",
+            (len(MARKER), MARKER),
+        ).fetchall()
+        active = [task["id"] for task in tasks if task["status"] == "running" or task["claim_lock"] is not None
+                  or task["current_run_id"] is not None or task["worker_pid"] is not None]
+        if active:
+            raise ValueError("Stop the gateway and settle the active runs on these operator-held cards "
+                             "before retrying the update: " + ", ".join(active))
+        for task in tasks:
+            hold_card(db, task["id"], task, "Preserved an existing operator escalation during workflow update")
+
+
 def escalate(args):
     database = references_db(SimpleNamespace(board=policy()["board"], card=args.card))
     with board_write(database) as db:
