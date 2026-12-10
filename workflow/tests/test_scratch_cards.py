@@ -18,15 +18,17 @@ class ScratchCardTests(unittest.TestCase):
     def test_create_uses_scratch_without_a_project(self):
         import roles
 
-        args = Namespace(title="Update docs", body="Update the workflow docs.", key="update-docs",
+        args = Namespace(title="Update docs", body="## Worker links\n\n- Issue: [Docs](https://github.com/example/project/issues/1)", key="update-docs",
                          profile="architect", priority=0, parent=[])
-        task = {"id": "t_a1", "status": "triage", "workspace_kind": "scratch", "assignee": None}
+        task = {"id": "t_a1", "status": "ready", "workspace_kind": "scratch", "assignee": "developer"}
         with patch.object(roles, "kanban", return_value=json.dumps(task)) as call, \
                 patch.object(roles, "show", return_value={"task": task, "parents": []}):
             self.assertEqual(roles.create(args), task)
         argv = call.call_args.args
         self.assertEqual(argv[argv.index("--workspace") + 1], "scratch")
         self.assertNotIn("--project", argv)
+        self.assertNotIn("--triage", argv)
+        self.assertEqual("developer", argv[argv.index("--assignee") + 1])
 
     def test_native_scratch_path_isolated_per_board(self):
         import codex_runner

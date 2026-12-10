@@ -89,6 +89,28 @@ def check_hermes_features(env):
         raise RuntimeError("Upgrade Hermes to a version with Kanban scratch workspaces.")
 
 
+def configure_native_dispatch(env):
+    config = ("hermes", "-p", "default", "config")
+    settings = {
+        "kanban.auto_decompose": "false",
+        "kanban.review_dispatch": "true",
+        "kanban.dispatch_in_gateway": "true",
+    }
+    for key in settings:
+        try:
+            current = probe(env, *config, "get", key, "--json").strip()
+        except RuntimeError as err:
+            raise RuntimeError("Upgrade Hermes to a runtime with native Kanban dispatch and review settings.\n"
+                               f"{err}") from err
+        if current not in {"true", "false"}:
+            raise RuntimeError(f"Upgrade Hermes to a runtime with native Kanban dispatch and review settings. "
+                               f"Expected a boolean for {key}, got {current!r}.")
+    for key, value in settings.items():
+        probe(env, *config, "set", key, value)
+        if probe(env, *config, "get", key, "--json").strip() != value:
+            raise RuntimeError(f"Hermes did not apply {key}={value}. Check deployment configuration overrides.")
+
+
 def profile_model(home, profile, env):
     if not (home / "profiles" / profile / "config.yaml").is_file():
         return None
@@ -540,7 +562,7 @@ def prepare_workflow_branch(home, checkout):
     print(f"Project workflow branch: {branch}")
 
 
-def setup_settings(root, home, env, non_interactive):
+def setup_settings(home, env, non_interactive):
     settings_file = home / "dashboard.env"
     settings = read_dashboard_settings(settings_file)
     if not non_interactive:
@@ -552,8 +574,6 @@ def setup_settings(root, home, env, non_interactive):
     if not non_interactive:
         select_dashboard_port(settings, home)
     models, codex_model = model_settings(home, env, non_interactive)
-    if not (home / "kanban-workflow" / "kanban.py").is_file():
-        hermes(root, "config", "set", "kanban.dispatch_in_gateway", "false")
     return settings, models, codex_model
 
 
@@ -605,7 +625,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
         board = prepare_board(root)
         settings_file = home / "dashboard.env"
         if setup:
-            settings, models, codex_model = setup_settings(root, home, env, non_interactive)
+            settings, models, codex_model = setup_settings(home, env, non_interactive)
             approvals = desired_approvals(home)
             refresh_workflow(root, env, models, codex_model)
             configure_approvals(root, approvals)
@@ -618,6 +638,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
             install_root_launcher(home, script=script)
         protect_if_deployed(TEMPLATE, root, home)
         configure_cron_jobs(root)
+        configure_native_dispatch(env)
         if mode == "init" and TEMPLATE == source_checkout(home):
             from template_update import INSTALLED_REF, SOURCE_REF, git, revision
 

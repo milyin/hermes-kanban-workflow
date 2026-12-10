@@ -82,8 +82,7 @@ def requeue_session_restart(verification, *, actor="workflow"):
         else:
             result.update(codex_session="restart", previous_thread_id=verification["thread_id"])
         if current.status == "ready" and (hold := check_respawn_guard(conn, card, lane="ready")):
-            if not evidence or hold != "active_pr":
-                result["dispatch_hold"] = hold
+            result["dispatch_hold"] = hold
         return result
 
 

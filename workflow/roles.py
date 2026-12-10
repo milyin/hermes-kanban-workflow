@@ -36,8 +36,8 @@ WORKFLOW_TOOLSETS = {
 ROLE_TOOLSETS = f"kanban,terminal,file,skills,{MEMORY_TOOLSET}"
 PROJECT_DOCUMENT_ACTIONS = {"workprompt-read", "memory-read", "memory-commit"}
 BOARD_ACTIONS = {"project", "document", "list", "show", "attachments",
-                 "comment", "create", "assign", "edit", "link", "specify", "promote", "schedule", "unblock",
-                 "reopen-review", "escalate", "clear-escalation", "dispatch", "restart-session"}
+                 "comment", "create", "assign", "edit", "link", "promote", "schedule", "unblock",
+                 "reopen-review", "escalate", "clear-escalation", "restart-session"}
 MARKER = "NEEDS YOU: "
 def installation_root():
     return hermes_home().parent
@@ -66,25 +66,6 @@ def card_id(value):
     if not CARD_PATTERN.fullmatch(value):
         raise argparse.ArgumentTypeError("Provide a Kanban card ID")
     return value
-
-
-def dispatcher():
-    from evidence_only import REQUEST_FILE
-    from deployment import environment
-
-    with lock(hermes_home() / "kanban-workflow" / "dispatch.lock"):
-        if command(["hermes", "-p", "default", "config", "get", "kanban.dispatch_in_gateway", "--json"],
-                   env={**os.environ, "HERMES_HOME": str(hermes_home())}) != "false":
-            raise WorkflowError("Disable gateway Kanban dispatch and restart the gateway before dispatch")
-        native_python = os.environ.get("HERMES_KANBAN_NATIVE_PYTHON")
-        cards = hermes_home() / "kanban-workflow" / "cards"
-        if native_python and any(cards.glob(f"*/*/{REQUEST_FILE}")):
-            script = Path(__file__).with_name("evidence_only.py")
-            output = command([native_python, "-B", str(script), policy()["board"]],
-                             env=environment(installation_root()))
-        else:
-            output = kanban("dispatch", "--json")
-        return {"status": "dispatched", "dispatch": json.loads(output)}
 
 
 def last_event(card, kind):
@@ -146,20 +127,16 @@ def escalate(args):
 
 
 def create(args):
-    from worker_contract import card_links, replace_card_links
+    from worker_contract import card_links
 
     if not args.title.strip() or not args.body.strip() or not args.key.strip():
         raise WorkflowError("Specify a title, an actionable body and a stable idempotency key")
-    body = args.body
-    from references import HEADING, markdown_lines
-    lines, _ = markdown_lines(body)
-    if any((heading := HEADING.fullmatch(line)) and heading[2].strip().casefold() == "worker links"
-           for _, _, line in lines):
-        links = card_links(body)
-        body = replace_card_links(body, links, links)
-    flags = ["--workspace", "scratch", "--triage", "--completion-contract", "local-only",
+    card_links(args.body)
+    if args.title.strip().startswith(MARKER):
+        raise WorkflowError("File a card for dispatch only after the operator hold is resolved")
+    flags = ["--workspace", "scratch", "--assignee", "developer", "--completion-contract", "local-only",
              "--created-by", args.profile or "default",
-             "--idempotency-key", args.key, "--priority", str(args.priority), "--body=" + body]
+             "--idempotency-key", args.key, "--priority", str(args.priority), "--body=" + args.body]
     for parent in args.parent:
         show(parent)
         flags.extend(("--parent", parent))
@@ -167,8 +144,6 @@ def create(args):
     details = show(new_card["id"])
     if details["task"]["workspace_kind"] != "scratch":
         raise WorkflowError("The card already exists with a different workspace kind")
-    if details["task"]["status"] == "triage" and details["task"]["assignee"] is not None:
-        raise WorkflowError("The new Triage card unexpectedly has an assignee")
     if not set(args.parent).issubset(details["parents"]):
         raise WorkflowError("The card does not have the requested dependencies")
     return details["task"]
@@ -237,8 +212,6 @@ def board_action(args):
         if show(args.card)["task"]["title"].startswith(MARKER):
             args.action = "clear-escalation"
             escalate(args)
-    elif action == "specify":
-        kanban("specify", "--", args.card)
     elif action == "reopen-review":
         card = show(args.card)
         if card["task"]["status"] != "review":
@@ -434,7 +407,7 @@ def parser():
     for action in sorted(BOARD_ACTIONS | PROJECT_DOCUMENT_ACTIONS
                          | {"run", "refresh-memory"}):
         p = sub.add_parser(action, allow_abbrev=False)
-        if action in {"show", "attachments", "comment", "assign", "edit", "link", "specify", "promote",
+        if action in {"show", "attachments", "comment", "assign", "edit", "link", "promote",
                       "schedule", "unblock", "reopen-review", "escalate", "clear-escalation", "restart-session"}:
             p.add_argument("card", type=card_id)
         if action == "list":
@@ -498,8 +471,6 @@ def perform(args):
         return create(args)
     if action in {"escalate", "clear-escalation"}:
         return escalate(args)
-    if action == "dispatch":
-        return dispatcher()
     if action == "restart-session":
         return restart_session(args)
     if action == "run":

@@ -12,13 +12,13 @@ Use a supported recovery on the existing card and verify the resulting claim or 
 
 Resolving the immediate blocker is not the same as fixing its cause. Use project memory to record what happened, the evidence, the immediate correction, and the likely underlying cause. Use that record to recognize recurrence and escalate the root cause for a durable fix without keeping otherwise actionable work blocked.
 
-For a worker failure, use that card’s run and the worker’s effective policy. Check model sign-in, workspace writes, and authenticated repository access separately. Confirm the failing step now works in the managed environment.
+For a failed claim or launch, read the card’s latest run and native dispatch events. Use the recorded error and the worker’s effective policy. Check model sign-in, workspace writes, and authenticated repository access separately. Confirm the failing step now works in the managed environment.
 
 For a failed push or draft PR update, read the failing command and error on the card. Fix the underlying configuration or access problem within your authority and return the card to the Developer so Codex can publish from its checkout. Escalate when the fix requires operator action. Record recurring causes and verified fixes in project memory.
 
 A conflict with the configured base is normal rework, not a request for merge authority. When the card, repository, base, and existing work branch remain in scope, return the card to its recorded Developer to integrate the current base, retest, update the same PR through the managed route, and request fresh review. For a Done card with a verified conflict on its accepted PR head, use `hermes_return_merge_conflict`; otherwise use the supported rework transition for the current lane. Do not require separate approval for routine same-PR updates. Honor explicit holds that still cover the work, and escalate any scope change or missing capability. Final merge authority is separate.
 
-Before rerouting a parked card, check its run history and preserve verified outcomes, dependencies, and review evidence. When an operator confirms they have disconnected and asks to continue, check that the prior run ended and that attachment is the only hold. Resume the same card through the supported unblock action; do not ask for a second confirmation or interfere with a new claim. If native gateway dispatch is enabled, let it claim the card and verify the resulting event.
+Before rerouting a parked card, check its run history and preserve verified outcomes, dependencies, and review evidence. When an operator confirms they have disconnected and asks to continue, check that the prior run ended and that attachment is the only hold. Resume the same card through the supported unblock action; do not ask for a second confirmation or interfere with a new claim. Let the gateway claim the card and verify the resulting event.
 
 Use the native `local-only` contract for workflow cards, including those that deliver a PR. Acceptance belongs to the configured independent Reviewer. Keep PR links and exact-head evidence in the workflow handoff, not in a native PR/CI completion contract. Preserve explicit task requirements and separate release rules. Scope and review decisions belong in the linked issue or PR; use the card for routing and blockers.
 
@@ -28,7 +28,7 @@ On each pass, check whether any stacked draft's parent has merged into the confi
 
 ## What your tools can do
 
-- **Hermes Kanban** provides card, run, and attachment details. Its tools and `hermes kanban --board BOARD` CLI can update cards and dependencies, route work between lanes, and dispatch workers.
+- **Hermes Kanban** provides card, run, and attachment details. Its tools and `hermes kanban --board BOARD` CLI can update cards and dependencies and recover exceptions. The gateway claims queued work.
 - **File and terminal tools** give you access to project files. Use Git over HTTPS for GitHub checkouts and `gh` directly for issues and PRs. When configured, the deployment App supplies the GitHub identity.
 - **PR readiness.** On a Done card, use `gh pr view` to confirm that every accepted PR still matches the recorded reviewed head and intended base. Use `gh pr ready PR_URL` for an accepted open draft and verify the resulting head. When approved rework calls for returning a PR to draft, reopen the card first, verify the existing App-authored PR and its reviewed head, then use `gh pr ready PR_URL --undo`.
 - **Codex networking.** You can resolve a justified network blocker by editing and committing the project workflow’s `codex-sandbox.yaml`. For host-filtered networking, set `network.enabled: true` and add the required hosts under `network.domains`. Set `network.direct: true` when the task needs unrestricted networking, such as multicast testing. Retry from the saved checkout and verify the result.

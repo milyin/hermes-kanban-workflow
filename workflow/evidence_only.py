@@ -1,12 +1,7 @@
-"""Pin evidence-only requests and admit them through native Hermes dispatch."""
+"""Pin evidence-only requests for an eligible Hermes run."""
 # Copyright (c) 2026
 
-from argparse import Namespace
-from contextlib import contextmanager
 import json
-import os
-from pathlib import Path
-import sys
 
 from components import COMMIT, component_plans
 from repository import PR_PATTERN, WorkflowError, github_repo, head_repository, read_pr
@@ -79,59 +74,3 @@ def pin_request(card, draft, head, manifest, intake, work):
 
 def applies(request, workspace, run):
     return bool(request and run and workspace and request["after_run"] == run and request["workspace"] == workspace)
-
-
-def admit_evidence_only(native_guard, home, board_slug, conn, task_id, *, lane):
-    from hermes_cli import kanban_db as board
-
-    reason = native_guard(conn, task_id, lane=lane)
-    if reason != "active_pr" or lane != "ready":
-        return reason
-    try:
-        request = load_request(home / "kanban-workflow" / "cards" / board_slug / task_id)
-        if not request or (request.get("board"), request.get("card")) != (board_slug, task_id):
-            return reason
-        if (not PR_PATTERN.fullmatch(request["url"]) or not COMMIT.fullmatch(request["head"])
-                or not request["components"] or any(pin["mode"] != "read_only" for pin in request["components"])):
-            return reason
-        task = board.get_task(conn, task_id)
-        run = board.latest_run(conn, task_id)
-        if (task and task.status == "ready" and task.assignee and not task.current_run_id
-                and run and run.profile == task.assignee and run.ended_at
-                and applies(request, task.workspace_path, run.id)):
-            return None
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    return reason
-
-
-@contextmanager
-def evidence_dispatch(home, board_slug):
-    """Use only in the dedicated dispatcher process or an isolated test."""
-    from hermes_cli import kanban_db_dispatch as native
-    guard = native.check_respawn_guard
-
-    def evidence_guard(conn, task_id, *, lane="ready"):
-        return admit_evidence_only(guard, home, board_slug, conn, task_id, lane=lane)
-
-    native.check_respawn_guard = evidence_guard
-    try:
-        yield
-    finally:
-        native.check_respawn_guard = guard
-
-
-def dispatch_main():
-    # Run a normal Hermes dispatch tick against the deployment home.
-    board_slug, = sys.argv[1:]
-    home = Path(os.environ["HERMES_KANBAN_HOME"])
-    os.environ["HERMES_HOME"] = str(home)
-    from hermes_cli.kanban import kanban_command
-
-    with evidence_dispatch(home, board_slug):
-        return kanban_command(Namespace(kanban_action="dispatch", board=board_slug,
-                                        max=None, dry_run=False, json=True))
-
-
-if __name__ == "__main__":
-    sys.exit(dispatch_main())

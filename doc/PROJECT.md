@@ -87,12 +87,14 @@ cd ..
 ./env.sh
 ```
 
-The board uses the slug set by `board` in the workflow checkout's `board.yaml`, with `default` as the default. Hermes assigns a managed scratch directory when a card starts. To create a Triage card through the workflow, run:
+The board uses the slug set by `board` in the workflow checkout's `board.yaml`, with `default` as the default. Hermes assigns a managed scratch directory when a card starts. To queue an actionable card for the Developer through the workflow, run:
 
 ```sh
 "$HERMES_HOME/workflow-venv/bin/python" "$HERMES_HOME/kanban-workflow/roles.py" \
-  create 'Plan the next approved project increment' --key next-increment \
-  --body 'Read the project plan and identify the next deliverable.'
+  create 'Implement the approved project increment' --key next-increment \
+  --body '## Worker links
+
+- Issue: [Approved increment](https://github.com/owner/repo/issues/123)'
 ```
 
 Run `./session.sh WORKER CARD_ID` from the installation directory to view a named worker’s transcript. Use `--take` to attach interactively or resume the worker’s saved thread. If the original scratch directory has been cleaned up, `--take` uses a separate operator workspace. Record scope decisions in the linked issue or PR and return the card to Ready after the discussion.
@@ -142,7 +144,9 @@ The refresh clears the board's project and default working directory settings. I
 
 ## Run scheduled workflow jobs
 
-Project initialization turns off the gateway's automatic Kanban dispatch so the Coordinator controls when cards dispatch. Set `kanban.max_spawn` in the installation's `.hermes-local/config.yaml` to cap the number of running workers per board. If you adopted a deployment with a running gateway, restart that gateway to load its new setting.
+Install and update set `kanban.dispatch_in_gateway: true`, `kanban.review_dispatch: true`, and `kanban.auto_decompose: false` on the default profile. Run the default gateway for this deployment. Restart it after active runs settle so it starts the dispatcher with the updated settings. If the gateway environment overrides `HERMES_KANBAN_DISPATCH_IN_GATEWAY` to false, remove the override before starting it. Set `kanban.max_spawn` to limit spawns per board on each tick.
+
+Use Hermes with native gateway dispatch, native review dispatch, and a separate automatic decomposition setting. Upgrade an incompatible runtime before installing or updating. Existing Triage cards stay parked. Existing explicit blocks and unfinished prerequisites remain gates. Use the Coordinator for diagnosis and recovery of exceptions. Native dispatch guards also apply to evidence-only continuations. Native decomposition is available to operators outside the normal workflow.
 
 Run the first configured board prompt for a profile from the project shell. Replace `PROFILE` with its Hermes name, or pass `--prompt` with an explicit instruction.
 

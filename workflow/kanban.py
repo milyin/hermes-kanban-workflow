@@ -154,8 +154,6 @@ def cmd_install(args):
     deploy(packages)
     needs_lock = []
     configured_workprompts = (destination / "workprompts-root").is_file()
-    if not args.refresh:
-        command(["hermes", "-p", "default", "config", "set", "kanban.auto_decompose", "false"], env=env)
     plugin_id = "hermes-kanban-role"
     plugin_sources = {"plugin.yaml": (SOURCE / "role-plugin.yaml").read_text(),
                       "__init__.py": (SOURCE / "role_plugin.py").read_text()}

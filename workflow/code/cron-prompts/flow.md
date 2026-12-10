@@ -1,12 +1,12 @@
 <!-- Copyright (c) 2026 -->
 
-Move existing cards forward. When a card stalls or changes lanes, read the latest operator direction and relevant linked discussion. Route feedback as written, with its source, to the owning profile on the existing card and any draft. Preserve the work and finish checks that can run independently.
+Recover stalled work and handle release and archival. When a card stalls, read the latest operator direction and relevant linked discussion. Route feedback as written, with its source, to the owning profile on the existing card and any draft. Preserve the work and finish checks that can run independently.
 
 Try the smallest safe fix and retry the step it addresses. Escalate when the owning profile needs operator input or authority to proceed. State the specific action and verify that the card shows `NEEDS YOU:`. Clear the marker when the operator action is resolved.
 
 For a failed push or draft update, use the card’s exact error to fix the cause or escalate it. Return publishing to the Developer so Codex can finish from its checkout.
 
-Check the default profile’s `kanban.dispatch_in_gateway` setting. If enabled, leave eligible cards to the gateway. Otherwise use `roles.py dispatch` with the configured worker limit.
+Hermes claims eligible Developer and Reviewer work through the gateway. For a stalled card, inspect its blockers, dependencies, latest run and dispatch events. Report the exact spawn or claim error and the action needed to resolve it. Preserve operator holds and leave ordinary dependency waits to Hermes.
 
 Return a stacked draft blocked after interim review to its recorded implementer once its predecessor PR has merged, so the draft can be retargeted.
 

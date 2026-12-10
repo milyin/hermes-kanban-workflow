@@ -371,7 +371,9 @@ def resume_stack(args):
     from kanban import verified_stack_base
 
     manifest = policy()
-    with lock(hermes_home() / "kanban-workflow" / "dispatch.lock"):
+    with lock(card_dir(SimpleNamespace(card=args.card, board=manifest["board"])) / "run.lock", blocking=False) as lease:
+        if lease is None:
+            raise WorkflowError("Wait for the current card launcher to finish")
         card = show(args.card)
         task = card["task"]
         handoff = implementation_handoff(card)
