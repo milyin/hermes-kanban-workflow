@@ -6,14 +6,16 @@ Hermes dispatches work, tracks assignments and dependencies, and moves one card 
 
 | Profile | Work performed |
 | --- | --- |
-| `architect` | Plans project work, records its scope in external sources, and files Triage cards with the named links. |
+| `architect` | Plans project work, records its scope in external sources, and files actionable cards with the named links in the native Developer queue. |
 | `developer` | Calls the named worker to implement, verify, and publish the task. |
 | `reviewer` | Calls its own named worker to independently review the current deliverable. |
-| `coordinator` | Routes cards, diagnoses and escalates blockers, and handles release and archival. |
+| `coordinator` | Diagnoses and recovers exceptions, escalates blockers, and handles release and archival. |
 
 The Developer and Reviewer each run the worker named after their assigned profile. The launcher gets the agent, model, and prompt from that profile’s project settings and applies system defaults for omitted values. [Worker settings](PROJECT.md#configure-named-workers)
 
 ## Card links and worker results
+
+The Hermes gateway claims eligible Developer cards and Reviewer handoffs. Queue actionable cards with the workflow intake command. Hermes waits for prerequisites, and Triage stays parked until an operator explicitly moves a card.
 
 Summarize the intended outcome in a short `## Purpose` section. In `## Worker links`, supply at least one typed Markdown link bullet. Repeat a type as needed and omit unused types (`Repository`, `Issue`, `Pull request`, `Wiki page`). Those links are both clickable in the card and the source of the worker’s structured input. Other card text and comments stay in Hermes.
 

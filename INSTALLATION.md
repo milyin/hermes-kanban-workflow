@@ -81,13 +81,13 @@ If a project prompt or scheduled job needs a terminal command that Hermes gates,
 
 After authenticating, start the Hermes gateway with `hermes gateway run` from the project shell if it is stopped. The native **Kanban Schedule Proxy** wakes every five minutes and runs the jobs defined by the layered `cron.yaml` files. Use `hermes -p default cron list` to inspect the native schedule. [Project schedules](doc/PROJECT.md#run-scheduled-workflow-jobs)
 
-Create a card in the dashboard or with `hermes kanban create` and assign it to the profile that will implement it. Record the goal, deliverable, and target branch in the linked issue or PR. Put the named URLs in the card’s Worker links section. For longer tasks or operator sessions, set an appropriate card runtime limit. [Card links and worker results](doc/WORKFLOW.md#card-links-and-worker-results)
+Record the goal, deliverable, and target branch in the linked issue or PR before filing a card. Put the named URLs in the card’s Worker links section. For longer tasks or operator sessions, set an appropriate card runtime limit. [Card links and worker results](doc/WORKFLOW.md#card-links-and-worker-results)
 
 Use the Scratch workspace for cards. From the CLI, pass `--workspace scratch`. Codex clones the source repositories it needs inside the card directory and reuses the checkouts on retry. Publish PRs and link other deliverables from the issue or Wiki before completion so Hermes can clean up the scratch directory.
 
-To create a card from a GitHub issue, run `roles.py create` from the project shell. The card enters Triage. Reuse the same key if you run the command again for the same issue.
+To create a card from a GitHub issue, run `roles.py create` from the project shell. The card enters the native Developer queue and waits for any unfinished prerequisites. Reuse the same key if you run the command again for the same issue.
 
-````bash
+```bash
 card_body=$(cat <<'EOF'
 ## Worker links
 
@@ -99,9 +99,9 @@ EOF
 "$HERMES_KANBAN_HOME/workflow-venv/bin/python" \
   "$HERMES_KANBAN_HOME/kanban-workflow/roles.py" create "Work on owner/repo issue #123" \
   --key "github-issue:owner/repo:123" --body "$card_body"
-````
+```
 
-To verify a fresh installation, use a disposable issue with a small deliverable. Assign its Scratch card to the Developer. Check that the Developer records the result in the linked issue or draft, the Reviewer verifies it, and the card reaches Done with the Developer assigned.
+To verify a fresh installation, use a disposable issue with a small deliverable. File its Scratch card with the workflow command above. Check that the gateway claims it for the Developer, the Developer records the result in the linked issue or draft, the Reviewer verifies it, and the card reaches Done with the Developer assigned.
 
 On the Hermes host, run `./session.sh WORKER CARD_ID` from the installation directory, alongside `env.sh` and `update.sh`. Use the profile’s worker name, such as `developer` or `reviewer`. It uses the bound board unless you pass `--board BOARD`. It connects to the live worker or resumes its saved thread after the worker stops. After an operator dialogue, record decisions in the linked issue or PR and move the card to Ready to resume the workflow.
 

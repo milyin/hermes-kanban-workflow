@@ -15,7 +15,8 @@ from websockets.exceptions import WebSocketException
 
 from board_settings import board_settings
 from codex_session import WorkflowError
-from kanban import (CARD_PATTERN, SESSION_RESTART, card_dir, emit, hermes_home, load, lock,
+from kanban import (CARD_PATTERN, SESSION_RESTART, board_comment, board_event, board_write, card_dir,
+                    emit, hermes_home, load, lock,
                     pending_session_restart, references_db, save, saved_thread, workprompt_context,
                     workprompt_repository, workprompt_snapshot)
 from profile_names import installed_profile_names, profile_name
@@ -36,8 +37,8 @@ WORKFLOW_TOOLSETS = {
 ROLE_TOOLSETS = f"kanban,terminal,file,skills,{MEMORY_TOOLSET}"
 PROJECT_DOCUMENT_ACTIONS = {"workprompt-read", "memory-read", "memory-commit"}
 BOARD_ACTIONS = {"project", "document", "list", "show", "attachments",
-                 "comment", "create", "assign", "edit", "link", "specify", "promote", "schedule", "unblock",
-                 "reopen-review", "escalate", "clear-escalation", "dispatch", "restart-session"}
+                 "comment", "create", "assign", "edit", "link", "promote", "schedule", "unblock",
+                 "reopen-review", "escalate", "clear-escalation", "restart-session"}
 MARKER = "NEEDS YOU: "
 def installation_root():
     return hermes_home().parent
@@ -66,25 +67,6 @@ def card_id(value):
     if not CARD_PATTERN.fullmatch(value):
         raise argparse.ArgumentTypeError("Provide a Kanban card ID")
     return value
-
-
-def dispatcher():
-    from evidence_only import REQUEST_FILE
-    from deployment import environment
-
-    with lock(hermes_home() / "kanban-workflow" / "dispatch.lock"):
-        if command(["hermes", "-p", "default", "config", "get", "kanban.dispatch_in_gateway", "--json"],
-                   env={**os.environ, "HERMES_HOME": str(hermes_home())}) != "false":
-            raise WorkflowError("Disable gateway Kanban dispatch and restart the gateway before dispatch")
-        native_python = os.environ.get("HERMES_KANBAN_NATIVE_PYTHON")
-        cards = hermes_home() / "kanban-workflow" / "cards"
-        if native_python and any(cards.glob(f"*/*/{REQUEST_FILE}")):
-            script = Path(__file__).with_name("evidence_only.py")
-            output = command([native_python, "-B", str(script), policy()["board"]],
-                             env=environment(installation_root()))
-        else:
-            output = kanban("dispatch", "--json")
-        return {"status": "dispatched", "dispatch": json.loads(output)}
 
 
 def last_event(card, kind):
@@ -116,50 +98,111 @@ def review_target(card, implementer):
     return target
 
 
+def hold_card(db, card, task, reason):
+    status = task["status"]
+    if status == "triage":
+        return
+    if status == "blocked":
+        prior = db.execute(
+            "SELECT kind FROM task_events WHERE task_id = ? AND kind IN ('blocked', 'unblocked') "
+            "ORDER BY id DESC LIMIT 1", (card,),
+        ).fetchone()
+        if prior and prior["kind"] == "blocked":
+            return
+
+    # Hermes restores the review queue from the newest lifecycle event on unblock.
+    source = status
+    if status in {"todo", "blocked"}:
+        latest = db.execute(
+            "SELECT payload FROM task_events WHERE task_id = ? AND kind IN "
+            "('blocked', 'block_loop_detected', 'dependency_wait', 'gave_up', 'unblocked', "
+            "'changes_requested', 'review_reopened', 'status', 'reclaimed', 'stale', "
+            "'timed_out', 'crashed', 'spawn_failed', 'rate_limited') ORDER BY id DESC LIMIT 1",
+            (card,),
+        ).fetchone()
+        try:
+            payload = json.loads(latest["payload"] or "{}") if latest else {}
+        except json.JSONDecodeError:
+            payload = {}
+        if isinstance(payload, dict) and any(
+            payload.get(key) == "review" for key in ("resume_status", "retry_status", "source_status")
+        ):
+            source = "review"
+
+    db.execute("UPDATE tasks SET status = 'blocked', block_kind = 'needs_input', "
+               "block_recurrences = MAX(1, block_recurrences), scheduled_until = NULL WHERE id = ?", (card,))
+    board_event(db, card, "blocked", {"kind": "needs_input", "source_status": source, "reason": reason})
+
+
+def preserve_legacy_holds(database):
+    """Apply the native hold to cards marked by older workflow versions."""
+    try:
+        database.lstat()
+    except FileNotFoundError:
+        return
+    if not database.is_file() or database.resolve() != database:
+        raise ValueError(f"Cannot preserve legacy operator holds outside the managed board database: {database}")
+    with board_write(database) as db:
+        tasks = db.execute(
+            "SELECT id, status, claim_lock, current_run_id, worker_pid FROM tasks "
+            "WHERE substr(title, 1, ?) = ? AND status NOT IN ('triage', 'done', 'archived') ORDER BY id",
+            (len(MARKER), MARKER),
+        ).fetchall()
+        active = [task["id"] for task in tasks if task["status"] == "running" or task["claim_lock"] is not None
+                  or task["current_run_id"] is not None or task["worker_pid"] is not None]
+        if active:
+            raise ValueError("Stop the gateway and settle the active runs on these operator-held cards "
+                             "before retrying the update: " + ", ".join(active))
+        for task in tasks:
+            hold_card(db, task["id"], task, "Preserved an existing operator escalation during workflow update")
+
+
 def escalate(args):
-    card = show(args.card)
-    title = card["task"]["title"]
-    if args.action == "clear-escalation":
-        if title.startswith(MARKER):
-            kanban("edit", args.card, "--title=" + title.removeprefix(MARKER))
-        return show(args.card)["task"]
-    if card["task"]["status"] not in {"triage", "todo", "ready", "scheduled", "blocked", "review"}:
-        raise WorkflowError("Escalation requires a settled, unfinished card")
-    message = (f"{MARKER}{args.question}\n\nRecommendation: {args.recommendation}"
-               f"\n\nAfter your reply: {args.after_reply}")
-    if card["task"]["status"] == "ready":
-        kanban("block", "--kind", "needs_input", "--", args.card)
-    if not title.startswith(MARKER):
-        kanban("edit", args.card, "--title=" + MARKER + title)
-    latest = show(args.card)
-    last_escalation = next((comment for comment in reversed(latest["comments"])
-                            if comment["body"].startswith(MARKER)), {})
-    if last_escalation.get("body") != message or not title.startswith(MARKER):
-        kanban("comment", "--author", args.profile or "operator", "--", args.card, message)
-    updated = show(args.card)
-    if not updated["task"]["title"].startswith(MARKER):
-        raise WorkflowError("The escalation title was not confirmed by the board")
-    result = {"task": updated["task"], "blocked": updated["task"]["status"] == "blocked"}
-    if not result["blocked"]:
-        result["lane_detail"] = "Hermes cannot move this lane directly to Blocked. The operator question is recorded."
-    return result
+    database = references_db(SimpleNamespace(board=policy()["board"], card=args.card))
+    with board_write(database) as db:
+        task = db.execute("SELECT title, status, claim_lock, current_run_id FROM tasks WHERE id = ?",
+                          (args.card,)).fetchone()
+        if task is None:
+            raise WorkflowError("The card is unavailable")
+        title = task["title"]
+        marked = title.startswith(MARKER)
+        clearing = args.action == "clear-escalation"
+        if clearing:
+            updated_title = title.removeprefix(MARKER)
+        else:
+            if (task["status"] not in {"triage", "todo", "ready", "scheduled", "blocked", "review"}
+                    or task["claim_lock"] or task["current_run_id"] is not None):
+                raise WorkflowError("Escalation requires a settled, unfinished card")
+            message = (f"{MARKER}{args.question}\n\nRecommendation: {args.recommendation}"
+                       f"\n\nAfter your reply: {args.after_reply}")
+            hold_card(db, args.card, task, args.question)
+            updated_title = title if marked else MARKER + title
+            last = db.execute(
+                "SELECT body FROM task_comments WHERE task_id = ? AND body LIKE ? ORDER BY id DESC LIMIT 1",
+                (args.card, MARKER + "%"),
+            ).fetchone()
+            if not marked or not last or last["body"] != message:
+                board_comment(db, args.card, args.profile or "operator", message)
+        if title != updated_title:
+            db.execute("UPDATE tasks SET title = ? WHERE id = ?", (updated_title, args.card))
+            board_event(db, args.card, "edited", {"fields": ["title"]})
+        updated = dict(db.execute("SELECT * FROM tasks WHERE id = ?", (args.card,)).fetchone())
+    if clearing:
+        return updated
+    return {"task": updated, "held": True, "blocked": updated["status"] == "blocked"}
 
 
 def create(args):
-    from worker_contract import card_links, replace_card_links
+    from worker_contract import card_links
 
     if not args.title.strip() or not args.body.strip() or not args.key.strip():
         raise WorkflowError("Specify a title, an actionable body and a stable idempotency key")
-    body = args.body
-    from references import HEADING, markdown_lines
-    lines, _ = markdown_lines(body)
-    if any((heading := HEADING.fullmatch(line)) and heading[2].strip().casefold() == "worker links"
-           for _, _, line in lines):
-        links = card_links(body)
-        body = replace_card_links(body, links, links)
-    flags = ["--workspace", "scratch", "--triage", "--completion-contract", "local-only",
+    card_links(args.body)
+    if args.title.strip().startswith(MARKER):
+        raise WorkflowError("File a card for dispatch only after the operator hold is resolved")
+    flags = ["--workspace", "scratch", "--assignee", "developer", "--completion-contract", "local-only",
              "--created-by", args.profile or "default",
-             "--idempotency-key", args.key, "--priority", str(args.priority), "--body=" + body]
+             "--idempotency-key", args.key, "--priority", str(args.priority), "--body=" + args.body]
     for parent in args.parent:
         show(parent)
         flags.extend(("--parent", parent))
@@ -167,8 +210,6 @@ def create(args):
     details = show(new_card["id"])
     if details["task"]["workspace_kind"] != "scratch":
         raise WorkflowError("The card already exists with a different workspace kind")
-    if details["task"]["status"] == "triage" and details["task"]["assignee"] is not None:
-        raise WorkflowError("The new Triage card unexpectedly has an assignee")
     if not set(args.parent).issubset(details["parents"]):
         raise WorkflowError("The card does not have the requested dependencies")
     return details["task"]
@@ -237,8 +278,6 @@ def board_action(args):
         if show(args.card)["task"]["title"].startswith(MARKER):
             args.action = "clear-escalation"
             escalate(args)
-    elif action == "specify":
-        kanban("specify", "--", args.card)
     elif action == "reopen-review":
         card = show(args.card)
         if card["task"]["status"] != "review":
@@ -434,7 +473,7 @@ def parser():
     for action in sorted(BOARD_ACTIONS | PROJECT_DOCUMENT_ACTIONS
                          | {"run", "refresh-memory"}):
         p = sub.add_parser(action, allow_abbrev=False)
-        if action in {"show", "attachments", "comment", "assign", "edit", "link", "specify", "promote",
+        if action in {"show", "attachments", "comment", "assign", "edit", "link", "promote",
                       "schedule", "unblock", "reopen-review", "escalate", "clear-escalation", "restart-session"}:
             p.add_argument("card", type=card_id)
         if action == "list":
@@ -498,8 +537,6 @@ def perform(args):
         return create(args)
     if action in {"escalate", "clear-escalation"}:
         return escalate(args)
-    if action == "dispatch":
-        return dispatcher()
     if action == "restart-session":
         return restart_session(args)
     if action == "run":

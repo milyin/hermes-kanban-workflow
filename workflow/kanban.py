@@ -2,7 +2,7 @@
 """Install the workflow and verify Hermes Kanban card handoffs."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import fcntl
 import json
 import os
@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import time
 
 from websockets.exceptions import WebSocketException
 
@@ -154,8 +155,6 @@ def cmd_install(args):
     deploy(packages)
     needs_lock = []
     configured_workprompts = (destination / "workprompts-root").is_file()
-    if not args.refresh:
-        command(["hermes", "-p", "default", "config", "set", "kanban.auto_decompose", "false"], env=env)
     plugin_id = "hermes-kanban-role"
     plugin_sources = {"plugin.yaml": (SOURCE / "role-plugin.yaml").read_text(),
                       "__init__.py": (SOURCE / "role_plugin.py").read_text()}
@@ -277,6 +276,26 @@ def references_db(args):
         if board["slug"] == args.board and not board.get("archived"):
             return Path(board["db_path"]).expanduser()
     raise WorkflowError("The selected Kanban board is unavailable")
+
+
+@contextmanager
+def board_write(database):
+    """Serialize a workflow transition with Hermes claims on the same board."""
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True, timeout=5)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN IMMEDIATE")
+        yield db
+
+
+def board_event(db, card, kind, payload):
+    db.execute("INSERT INTO task_events (task_id, kind, payload, created_at) VALUES (?, ?, ?, ?)",
+               (card, kind, json.dumps(payload), int(time.time())))
+
+
+def board_comment(db, card, actor, message):
+    db.execute("INSERT INTO task_comments (task_id, author, body, created_at) VALUES (?, ?, ?, ?)",
+               (card, actor, message, int(time.time())))
+    board_event(db, card, "commented", {"author": actor, "len": len(message)})
 
 
 def verified_reference_urls(result):

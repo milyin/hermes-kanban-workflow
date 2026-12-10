@@ -6,7 +6,7 @@ Use the fixture to check that an installed workflow can reach the native gateway
 
 Install the workflow revision under test into a new directory outside any Git checkout. Use a local project workflow repository with no remote, select the local dashboard, and leave GitHub App setup unused. Use a runner with native Hermes and the workflow dependencies already provisioned, or with access to their dependency sources. The fixture uses the workflow virtual environment's Python and PyYAML.
 
-In the fixture installation, ensure that default profile config has `kanban.dispatch_in_gateway: false`, and leave messaging adapters and Field Service publication disabled. Pause the one installed **Kanban Schedule Proxy** with `hermes -p default cron pause JOB_ID` in the fixture shell. Use `hermes -p default cron list` to see the ID. Stop any gateway already serving that fixture.
+After install or update, explicitly set `kanban.dispatch_in_gateway: false` in the fixture’s default profile config, and leave messaging adapters and Field Service publication disabled. Pause the one installed **Kanban Schedule Proxy** with `hermes -p default cron pause JOB_ID` in the fixture shell. Use `hermes -p default cron list` to see the ID. Stop any gateway already serving that fixture.
 
 Invoke the harness from the workflow checkout containing `scripts/hermes_fixture.py`.
 

@@ -159,6 +159,7 @@ def run(home, binary, scheduled, timeout):
             "HERMES_KANBAN_HOME": str(home),
             "CODEX_HOME": str(home / "codex"),
             "HERMES_ENABLE_PROJECT_PLUGINS": "0",
+            "HERMES_KANBAN_DISPATCH_IN_GATEWAY": "0",
             "PYTHONDONTWRITEBYTECODE": "1",
         }
         if os.environ.get("HERMES_INSTALL_STATE_DIR"):

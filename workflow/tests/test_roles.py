@@ -106,14 +106,6 @@ class RolesTest(unittest.TestCase):
                 with self.assertRaisesRegex(WorkflowError, "independent review"):
                     roles.review_target({"events": []}, "qa-checker")
 
-    def test_dispatch_uses_native_dispatch_without_a_quota_precheck(self):
-        args = roles.parser().parse_args(["dispatch"])
-        with patch.object(roles, "lock", return_value=nullcontext()), \
-                patch.object(roles, "command", return_value="false"), \
-                patch.object(roles, "kanban", return_value='{"spawned": []}') as native:
-            self.assertEqual(roles.perform(args), {"status": "dispatched", "dispatch": {"spawned": []}})
-        native.assert_called_once_with("dispatch", "--json")
-
     def test_human_approval_must_be_current_and_exact(self):
         self.assertTrue(role_evidence.exact_approval([review()], "operator", HEAD))
         self.assertTrue(role_evidence.exact_approval([review(), review("COMMENTED", review_id=2)], "operator", HEAD))

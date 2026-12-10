@@ -15,10 +15,10 @@ from types import SimpleNamespace
 from urllib.parse import quote
 
 from codex_session import WorkflowError
-from kanban import card_dir, emit, hermes_home, load, lock, read_intake, references_db, save
+from kanban import board_comment, board_event, board_write, card_dir, emit, hermes_home, load, lock, read_intake, references_db, save
 from references import add_references
 from repository import PR_PATTERN, command, github_repo
-from roles import board_action, card_id, implementation_handoff, kanban, last_event, policy, show
+from roles import MARKER, card_id, implementation_handoff, kanban, last_event, policy, show
 from worker_contract import card_links
 
 
@@ -371,28 +371,65 @@ def resume_stack(args):
     from kanban import verified_stack_base
 
     manifest = policy()
-    with lock(hermes_home() / "kanban-workflow" / "dispatch.lock"):
-        card = show(args.card)
-        task = card["task"]
-        handoff = implementation_handoff(card)
-        reviewer = max(card["runs"], key=lambda run: run["id"], default={})
-        if (task["status"] not in {"blocked", "review"} or not handoff or not task.get("assignee")
-                or task["assignee"] == handoff.get("profile") or task["assignee"] != reviewer.get("profile")
-                or reviewer["id"] <= handoff["id"] or reviewer.get("outcome") != "blocked"
-                or not (reviewer.get("summary") or "").startswith(STACK_REVIEW_ACCEPTED)):
-            raise WorkflowError("The interim stacked draft needs review acceptance before final-base rework")
-        metadata = handoff.get("metadata") or {}
-        stacks = [item for item in metadata.get("pull_requests", [])
-                  if item.get("stack_parent") and not item.get("stack_retargeted")]
-        if not stacks:
-            raise WorkflowError("The implementation handoff has no stacked drafts to resume")
-        for item in stacks:
-            verified_stack_base(SimpleNamespace(card=args.card, board=manifest["board"]),
-                                item["stack_parent"], item["target"], merged=True)
-        if task["status"] == "blocked":
-            kanban("unblock", "--", args.card)
-        return board_action(SimpleNamespace(action="reopen-review", card=args.card,
-            reason="The predecessor merged. Integrate and test the final base, then publish the same draft for fresh review."))
+    scope = SimpleNamespace(card=args.card, board=manifest["board"])
+    card = show(args.card)
+    task = card["task"]
+    handoff = implementation_handoff(card)
+    reviewer = max(card["runs"], key=lambda run: run["id"], default={})
+    if (task["status"] not in {"blocked", "review"} or not handoff or not task.get("assignee")
+            or task["assignee"] == handoff.get("profile") or task["assignee"] != reviewer.get("profile")
+            or reviewer["id"] <= handoff["id"] or reviewer.get("outcome") != "blocked"
+            or not (reviewer.get("summary") or "").startswith(STACK_REVIEW_ACCEPTED)):
+        raise WorkflowError("The interim stacked draft needs review acceptance before final-base rework")
+    metadata = handoff.get("metadata") or {}
+    stacks = [item for item in metadata.get("pull_requests", [])
+              if item.get("stack_parent") and not item.get("stack_retargeted")]
+    if not stacks:
+        raise WorkflowError("The implementation handoff has no stacked drafts to resume")
+    for item in stacks:
+        verified_stack_base(scope, item["stack_parent"], item["target"], merged=True)
+    database = references_db(scope)
+    reason = "The predecessor merged. Integrate and test the final base, then publish the same draft for fresh review."
+    implementer = handoff["profile"]
+    # Release the workflow lock before committing the newly claimable card.
+    with board_write(database) as db, lock(card_dir(scope) / "run.lock", blocking=False) as lease:
+        if lease is None:
+            raise WorkflowError("Wait for the current card launcher or operator session to finish")
+        current = db.execute(
+            "SELECT status, title, assignee, claim_lock, current_run_id FROM tasks WHERE id = ?", (args.card,),
+        ).fetchone()
+        latest = db.execute("SELECT id, outcome FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT 1",
+                            (args.card,)).fetchone()
+        if (current is None or current["status"] != task["status"] or current["assignee"] != task["assignee"]
+                or current["title"].startswith(MARKER) or current["claim_lock"]
+                or current["current_run_id"] is not None or not latest
+                or (latest["id"], latest["outcome"]) != (reviewer["id"], "blocked")):
+            raise WorkflowError("The stacked card changed, has an active claim, or is explicitly held")
+        if current["status"] == "blocked":
+            block = db.execute(
+                "SELECT run_id FROM task_events WHERE task_id = ? AND kind = 'blocked' ORDER BY id DESC LIMIT 1",
+                (args.card,),
+            ).fetchone()
+            if not block or block["run_id"] != reviewer["id"]:
+                raise WorkflowError("The card has a hold separate from its interim review")
+        waits = db.execute(
+            "SELECT 1 FROM task_links JOIN tasks ON tasks.id = task_links.parent_id "
+            "WHERE task_links.child_id = ? AND tasks.status NOT IN ('done', 'archived') LIMIT 1",
+            (args.card,),
+        ).fetchone()
+        status = "todo" if waits else "ready"
+        blocked = current["status"] == "blocked"
+        db.execute(
+            "UPDATE tasks SET status = ?, assignee = ?, scheduled_until = NULL, "
+            "consecutive_failures = CASE WHEN ? THEN 0 ELSE consecutive_failures END, "
+            "last_failure_error = CASE WHEN ? THEN NULL ELSE last_failure_error END WHERE id = ?",
+            (status, implementer, blocked, blocked, args.card),
+        )
+        if blocked:
+            board_event(db, args.card, "unblocked", {"status": status, "resume_status": "ready"})
+        board_comment(db, args.card, "coordinator", reason)
+        board_event(db, args.card, "review_reopened", {"status": status, "implementer": implementer})
+        return dict(db.execute("SELECT * FROM tasks WHERE id = ?", (args.card,)).fetchone())
 
 
 def queue_evidence(args):

@@ -26,7 +26,7 @@ from hermes_dashboard import (PORT_ENV, DashboardPortInUse, dashboard_running, p
                               read_dashboard_settings, ssh_defaults)
 
 
-from deployment import (configured_board, deployment_home, environment, hermes,
+from deployment import (BOARD_SLUG, board_database, configured_board, deployment_home, environment, hermes,
                         installation_lock, installation_root, prepare_board, read_board, source_checkout)
 from project import (github_repo, require_dedicated_install_parent, validate_git_checkout,
                      write_runtime_text)
@@ -87,6 +87,42 @@ def check_hermes_features(env):
         raise RuntimeError("Upgrade Hermes to a version with hermes dashboard --isolated support.")
     if "--workspace" not in probe(env, "hermes", "-p", "default", "kanban", "create", "--help"):
         raise RuntimeError("Upgrade Hermes to a version with Kanban scratch workspaces.")
+
+
+def configure_native_dispatch(env, home):
+    config = ("hermes", "-p", "default", "config")
+    settings = {
+        "kanban.auto_decompose": "false",
+        "kanban.review_dispatch": "true",
+        "kanban.dispatch_in_gateway": "true",
+    }
+    for key in settings:
+        try:
+            current = probe(env, *config, "get", key, "--json").strip()
+        except RuntimeError as err:
+            raise RuntimeError("Upgrade Hermes to a runtime with native Kanban dispatch and review settings.\n"
+                               f"{err}") from err
+        if current not in {"true", "false"}:
+            raise RuntimeError(f"Upgrade Hermes to a runtime with native Kanban dispatch and review settings. "
+                               f"Expected a boolean for {key}, got {current!r}.")
+    from roles import preserve_legacy_holds
+
+    # The gateway scans all live boards. Use the native listing with the same archive filter.
+    boards = json.loads(probe(env, "hermes", "-p", "default", "kanban", "boards", "list", "--json"))
+    if not isinstance(boards, list) or not boards:
+        raise ValueError("Hermes did not return its live Kanban boards. Check board discovery before enabling dispatch.")
+    for entry in boards:
+        slug = entry.get("slug") if isinstance(entry, dict) else None
+        if not isinstance(slug, str) or not BOARD_SLUG.fullmatch(slug):
+            raise ValueError(f"Hermes returned an invalid live Kanban board slug: {slug!r}")
+        try:
+            preserve_legacy_holds(board_database(home, slug))
+        except (OSError, sqlite3.Error, ValueError) as err:
+            raise ValueError(f"Cannot enable native Kanban dispatch on board {slug!r}. {err}") from err
+    for key, value in settings.items():
+        probe(env, *config, "set", key, value)
+        if probe(env, *config, "get", key, "--json").strip() != value:
+            raise RuntimeError(f"Hermes did not apply {key}={value}. Check deployment configuration overrides.")
 
 
 def profile_model(home, profile, env):
@@ -540,7 +576,7 @@ def prepare_workflow_branch(home, checkout):
     print(f"Project workflow branch: {branch}")
 
 
-def setup_settings(root, home, env, non_interactive):
+def setup_settings(home, env, non_interactive):
     settings_file = home / "dashboard.env"
     settings = read_dashboard_settings(settings_file)
     if not non_interactive:
@@ -552,8 +588,6 @@ def setup_settings(root, home, env, non_interactive):
     if not non_interactive:
         select_dashboard_port(settings, home)
     models, codex_model = model_settings(home, env, non_interactive)
-    if not (home / "kanban-workflow" / "kanban.py").is_file():
-        hermes(root, "config", "set", "kanban.dispatch_in_gateway", "false")
     return settings, models, codex_model
 
 
@@ -605,7 +639,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
         board = prepare_board(root)
         settings_file = home / "dashboard.env"
         if setup:
-            settings, models, codex_model = setup_settings(root, home, env, non_interactive)
+            settings, models, codex_model = setup_settings(home, env, non_interactive)
             approvals = desired_approvals(home)
             refresh_workflow(root, env, models, codex_model)
             configure_approvals(root, approvals)
@@ -618,6 +652,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
             install_root_launcher(home, script=script)
         protect_if_deployed(TEMPLATE, root, home)
         configure_cron_jobs(root)
+        configure_native_dispatch(env, home)
         if mode == "init" and TEMPLATE == source_checkout(home):
             from template_update import INSTALLED_REF, SOURCE_REF, git, revision
 

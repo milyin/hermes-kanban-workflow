@@ -85,6 +85,10 @@ def read_board(root, board):
     return next((entry for entry in boards if entry["slug"] == board), None)
 
 
+def board_database(home, board):
+    return home / "kanban.db" if board == "default" else home / "kanban" / "boards" / board / "kanban.db"
+
+
 def convert_pending_cards(database):
     """Move cards with no materialized work to scratch before removing the board binding."""
     if not database.is_file():
@@ -122,8 +126,7 @@ def prepare_board(root):
         if path.resolve() != path:
             raise ValueError(f"Board metadata must be inside the deployment: {path}")
         metadata = json.loads(path.read_text(encoding="utf-8-sig"))
-        database = home / "kanban.db" if board == "default" else path.with_name("kanban.db")
-        convert_pending_cards(database)
+        convert_pending_cards(board_database(home, board))
         metadata.pop("project_id", None)
         metadata.pop("default_workdir", None)
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as output:

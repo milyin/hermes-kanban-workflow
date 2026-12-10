@@ -92,7 +92,7 @@ class CommandApprovalsTest(unittest.TestCase):
     def run_install(self, mode, args=(), *, guided_answers=None, status=0):
         with ExitStack() as context:
             for name in ("initialize_workflow", "check_hermes_features", "protect_if_deployed",
-                         "show_next_steps", "configure_cron_jobs", "select_github_app", "select_dashboard_port"):
+                         "show_next_steps", "configure_cron_jobs", "configure_native_dispatch", "select_github_app", "select_dashboard_port"):
                 context.enter_context(patch.object(install, name))
             context.enter_context(patch.object(install, "TEMPLATE", self.template))
             context.enter_context(patch.object(install, "check_prerequisites", return_value=environment(self.root)))
