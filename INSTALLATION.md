@@ -35,9 +35,9 @@ Put the project's source repositories and target branches in `repositories.yaml`
 
 Choose **local** if the browser runs on the Hermes host, or **ssh** if the browser connects through a tunnel from another machine. The dashboard binds to loopback in both modes. For SSH access, the installer also asks for the connection details used to build the tunnel command.
 
-The installer creates four profiles using the `openai-codex` provider. The Developer runs Codex on assigned cards. The Reviewer checks the results. The Architect and Coordinator use the same project's workflow settings and Kanban board.
+The installer creates four profiles using the `openai-codex` provider. The Developer uses Codex by default on assigned cards. The Reviewer checks the results. The Architect and Coordinator use the same project's workflow settings and Kanban board.
 
-First choose the Hermes model that manages cards for the Developer profile. The next prompt selects the default model for named Codex workers. Set a profile’s worker model in its project `worker.yaml`. [Configure named workers](doc/PROJECT.md#configure-named-workers)
+First choose the Hermes model that manages cards for the Developer profile. The next prompt selects the default model for named Codex workers. Fresh interactive setup can also set a worker and model for the Developer and Reviewer. After installation, run `./setup.sh --help` to change worker presets or edit the project cron YAML. [Configure named workers](doc/PROJECT.md#configure-named-workers)
 
 Setup offers two separate Field Service options. Enable downstream updates to merge changes from the shared repository into this installation. Enable upstream publication to capture local workflow edits and explain them in draft PRs. Both default to off. Upstream PRs require Git push access to the shared repository and a signed-in `gh`. [Field Service setup](doc/PROJECT.md#maintain-the-installed-workflow)
 
@@ -103,6 +103,6 @@ EOF
 
 To verify a fresh installation, use a disposable issue with a small deliverable. File its Scratch card with the workflow command above. Check that the gateway claims it for the Developer, the Developer records the result in the linked issue or draft, the Reviewer verifies it, and the card reaches Done with the Developer assigned.
 
-On the Hermes host, run `./session.sh WORKER CARD_ID` from the installation directory, alongside `env.sh` and `update.sh`. Use the profile’s worker name, such as `developer` or `reviewer`. It uses the bound board unless you pass `--board BOARD`. It connects to the live worker or resumes its saved thread after the worker stops. After an operator dialogue, record decisions in the linked issue or PR and move the card to Ready to resume the workflow.
+On the Hermes host, run `./session.sh WORKER CARD_ID` from the installation directory, alongside `env.sh` and `update.sh`. Use the profile’s worker name, such as `developer` or `reviewer`. It uses the bound board unless you pass `--board BOARD`. For Codex, view a live or saved transcript and use `--take` to open an interactive session. For Copilot, view the final response of the most recent dispatch. After an operator dialogue, record decisions in the linked issue or PR and move the card to Ready to resume the workflow.
 
 Set `HERMES_WORKFLOW_PYTHON` if the session launcher should use a Python interpreter outside the installed workflow virtual environment.

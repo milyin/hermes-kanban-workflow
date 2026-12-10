@@ -17,21 +17,22 @@ from uuid import UUID
 
 from websockets.exceptions import WebSocketException
 
-from codex_runner import (attach_live, cancel_run, card_scratch_workspace, codex_env, files_for_run,
+from codex_runner import (attach_live, card_scratch_workspace, codex_env, files_for_run,
                           prepare_reported_workspace, resume_saved, wait_for_handoff, worker_sandbox_policy)
-from codex_session import WorkflowError, app_server
+from codex_session import Cancelled, WorkflowError, app_server
+from copilot_runner import LOGIN_TOKEN, isolated_environment, run_copilot
 from github_app import configured
-from kanban import (CODEX_MODEL_FILE, COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, card_dir, emit,
+from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, card_dir, emit,
                     hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
                     read_card_data, references_db, reported_pr_links, save, saved_thread)
 from profile_github import codex_environment, repository_for_url, scratch_repository
 from profile_names import profile_name
-from project_policy import read_project_setting
 from references import reference_url
 from repository import PR_PATTERN, command, head_repository, read_pr, verify_draft
 from roles import implementation_handoff, review_target
 from worker_contract import card_links, parse_result, replace_card_links, result_schema
-from worker_sandbox import DEFAULT_POLICY, launch_configuration
+from worker_sandbox import DEFAULT_POLICY, PRIVATE_PATHS, launch_configuration
+from worker_settings import resolve_worker
 
 
 OPERATOR_HOLD = "Operator joined the worker session. Return the card to Ready after updating the linked scope."
@@ -70,21 +71,14 @@ def active_card(args):
 
 
 def worker_preset(args, role):
-    home = hermes_home()
-    settings = read_project_setting(home, f"{args.worker}/worker.yaml") or {}
-    if set(settings) - {"agent", "model", "prompt"} or any(not isinstance(value, str) or not value.strip()
-                                                               for value in settings.values()):
-        raise WorkflowError(f"{args.worker}/worker.yaml accepts nonempty agent, model, and prompt strings")
-    if settings.get("agent", "codex") != "codex":
-        raise WorkflowError("The installed worker adapter supports agent: codex")
-    model = settings.get("model") or (home / "kanban-workflow" / CODEX_MODEL_FILE).read_text().strip()
+    agent, model, extra_prompt = resolve_worker(hermes_home(), args.worker)
     prompts = SOURCE / "worker-prompts"
     if not prompts.is_dir():
         prompts = SOURCE / "code/worker-prompts"
     prompt = (prompts / "common.md").read_text() + "\n" + (prompts / f"{role}.md").read_text()
-    if text := settings.get("prompt"):
-        prompt += "\n\n" + text
-    return model, prompt
+    if extra_prompt:
+        prompt += "\n\n" + extra_prompt
+    return agent, model, prompt
 
 
 def private_paths(args):
@@ -111,15 +105,48 @@ def review_receipt(show):
     return {reference_url(pr["pr_url"]): pr["head_sha"] for pr in pulls if pr.get("head_sha")}
 
 
+def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox, thread,
+               use_app, restarting):
+    profile, overrides = launch_configuration(sandbox, hermes_home(), workspace, private_paths=private_paths(args))
+    with app_server(workspace, env, run_dir / "app-server.log", lease_fd=lease.fileno(),
+                    config_overrides=overrides) as (client, endpoint):
+        if thread:
+            thread_id = client.resume_thread(thread["thread_id"], workspace, model, permissions=profile)
+        else:
+            thread_id = client.open_thread(workspace, model, permissions=profile)
+        if client.permission_profile != profile:
+            raise WorkflowError("Codex did not report the configured worker permissions")
+        (directory / "copilot-run.json").unlink(missing_ok=True)
+        client.output_schema = result_schema(role)
+        turn = client.start_turn(workspace, model, instruction)
+        live = {"thread_id": thread_id, "socket": str(endpoint), "accepting": True}
+        # Publish the live marker before a viewer can find this thread as saved history.
+        save(directory / "live.json", live)
+        save(directory / "thread.json", {"thread_id": thread_id, "cwd": str(workspace),
+                                          "sandbox_profile": profile, "github_app_required": use_app,
+                                          "run_id": args.run_id})
+        if restarting:
+            (card_dir(args) / SESSION_RESTART).unlink(missing_ok=True)
+        if wait_for_handoff(client, turn, directory, live, timeout=780):
+            return None, True
+        completed = client.completed[turn]
+        if completed["status"] != "completed":
+            raise WorkflowError((completed.get("error") or {}).get("message") or "The Codex worker did not complete")
+        return client.messages.get(turn), False
+
+
+
 def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False, expected_review=None):
-    model, prompt = worker_preset(args, role)
+    agent, model, prompt = worker_preset(args, role)
     instruction = f"{prompt}\n\nCurrent named links:\n{json.dumps(links, indent=2)}"
-    thread = None if restarting else saved_thread(directory)
+    thread = saved_thread(directory) if agent == "codex" and not restarting else None
     sandbox = worker_sandbox_policy() or DEFAULT_POLICY
     home = hermes_home()
-    profile, overrides = launch_configuration(sandbox, home, workspace, private_paths=private_paths(args))
     use_app = configured(home) or bool(thread and thread.get("github_app_required"))
     environment = codex_env(workspace, managed=True, named_worker=True)
+    if agent == "copilot":
+        copilot_token = os.environ.get(LOGIN_TOKEN, "")
+        environment = isolated_environment(environment, github=False)
     scratch = scratch_repository(home) if use_app else None
     repositories = {repository_for_url(url) for url in links["repositories"]}
     if scratch and scratch in repositories and repositories != {scratch}:
@@ -129,33 +156,19 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         reviewed = candidate_heads(links, env) if role == "reviewer" else {}
         if any(reviewed.get(url) != head for url, head in (expected_review or {}).items()):
             raise WorkflowError("A PR head changed after the Developer handoff. Request a fresh review.")
-        with app_server(workspace, env, run_dir / "app-server.log", lease_fd=lease.fileno(),
-                        config_overrides=overrides) as (client, endpoint):
-            if thread:
-                thread_id = client.resume_thread(thread["thread_id"], workspace, model, permissions=profile)
-            else:
-                thread_id = client.open_thread(workspace, model, permissions=profile)
-            if client.permission_profile != profile:
-                raise WorkflowError("Codex did not report the configured worker permissions")
-            client.output_schema = result_schema(role)
-            turn = client.start_turn(workspace, model, instruction)
-            live = {"thread_id": thread_id, "socket": str(endpoint), "accepting": True}
-            # Publish the live marker before a viewer can find this thread as saved history.
-            save(directory / "live.json", live)
-            save(directory / "thread.json", {"thread_id": thread_id, "cwd": str(workspace),
-                                              "sandbox_profile": profile, "github_app_required": use_app,
-                                              "run_id": args.run_id})
-            if restarting:
-                (card_dir(args) / SESSION_RESTART).unlink(missing_ok=True)
-            if wait_for_handoff(client, turn, directory, live, timeout=780):
+        if agent == "copilot":
+            save(directory / "copilot-run.json", {"run_id": args.run_id})
+            raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
+                              private_paths=(*private_paths(args), *(home / name for name in PRIVATE_PATHS)),
+                              environment=env, token=copilot_token, schema=result_schema(role))
+        else:
+            raw, intervened = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
+                             thread, use_app, restarting)
+            if intervened:
                 return {"status": "operator_intervened", "reason": OPERATOR_HOLD}, {}
-            completed = client.completed[turn]
-            if completed["status"] != "completed":
-                raise WorkflowError((completed.get("error") or {}).get("message") or "The Codex worker did not complete")
-            raw = client.messages.get(turn)
-            if raw is not None:
-                (run_dir / "worker-response.json").write_text(raw, encoding="utf-8")
-            result = parse_result(raw, role)
+        if raw is not None:
+            (run_dir / "worker-response.json").write_text(raw, encoding="utf-8")
+        result = parse_result(raw, role)
 
         current = result["links"] or links
         metadata = {}
@@ -355,6 +368,10 @@ def route(args, show, role, result, metadata):
             restore_implementer(args, implementation_handoff(show)["profile"], completed=False)
 
 
+def cancel_run(_number, _frame):
+    raise Cancelled("The Kanban worker run was stopped")
+
+
 def run(args):
     require_dispatch(args)
     card = card_dir(args)
@@ -493,6 +510,16 @@ def view_session(directory):
 def connect(args):
     card = card_dir(args, create=False)
     directory = worker_directory(card, args.worker)
+    if copilot := load(directory / "copilot-run.json"):
+        if args.take:
+            raise WorkflowError("Interactive session control is available for Codex workers")
+        run_dir = card / "runs" / str(copilot["run_id"])
+        response = run_dir / "worker-response.json"
+        if not response.is_file():
+            raise WorkflowError(f"No completed Copilot response. See {run_dir / 'copilot.log'}")
+        content = response.read_text(encoding="utf-8")
+        print("".join(char for char in content if char in "\n\t" or not unicodedata.category(char).startswith("C")))
+        return
     if not args.take:
         try:
             return view_session(directory)
@@ -529,7 +556,7 @@ def main():
             if name == "supersede":
                 action.add_argument("reason")
         else:
-            action.description = "View a worker's live or saved Codex transcript. Use --take for interactive control."
+            action.description = "View a saved worker response or live Codex transcript. Use --take for Codex control."
             action.add_argument("--take", action="store_true", help="open an exclusive interactive Codex session")
         action.add_argument("--board", default=os.environ.get("HERMES_KANBAN_BOARD") or "default")
     args = parser.parse_args()

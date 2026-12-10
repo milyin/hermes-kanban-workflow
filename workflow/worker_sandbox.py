@@ -13,6 +13,8 @@ DEFAULT_POLICY = {
     "filesystem": "workspace",
     "network": {"enabled": False, "direct": False, "allow_local_binding": True, "domains": {}},
 }
+PRIVATE_PATHS = ("kanban-workflow", "config.yaml", ".env", "auth.json", "credentials", "state.db",
+                 "profiles", "scripts", "cron", "project-state", "codex/auth.json", "codex/config.toml")
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 DOMAIN = re.compile(rf"(?:\*\.)?{LABEL}(?:\.{LABEL})*", re.ASCII)
 
@@ -78,14 +80,12 @@ def launch_configuration(policy, home, workspace, *, inspect_only=False, previou
     if network["enabled"] and not direct:
         # Network-enabled workers need local IPC even with filtered HTTP(S) egress.
         network["dangerously_allow_all_unix_sockets"] = True
-    private = ("kanban-workflow", "config.yaml", ".env", "auth.json", "credentials", "state.db",
-               "profiles", "scripts", "cron", "project-state", "codex/auth.json", "codex/config.toml")
     permissions = {
         "extends": ":" + filesystem,
         "filesystem": {**workspace_rules,
                        **{str(Path(path).resolve()): "read" for path in evidence_paths},
                        **{str(Path(path).resolve()): "deny" for path in private_paths},
-                       **{str((home / path).resolve()): "deny" for path in private}},
+                       **{str((home / path).resolve()): "deny" for path in PRIVATE_PATHS}},
         "network": network,
     }
     encoded = toml_table(permissions)

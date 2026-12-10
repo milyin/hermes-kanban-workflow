@@ -58,6 +58,7 @@ def codex_cli(*args):
 
 def codex_env(workspace=None, *, managed=False, named_worker=False):
     env = {**os.environ, "CODEX_HOME": str(hermes_home() / "codex"), "GIT_TERMINAL_PROMPT": "0"}
+    env.pop("COPILOT_GITHUB_TOKEN", None)
     if managed or workprompt_repository() is not None:
         for key in ("GH_TOKEN", "GH_REPO", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
                     "HERMES_GITHUB_APP_CONFIG", "HERMES_GITHUB_APP_KEY"):
