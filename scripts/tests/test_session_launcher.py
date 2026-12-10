@@ -163,3 +163,12 @@ class SessionLauncherTest(unittest.TestCase):
         (self.worker / "thread.json").unlink()
         self.assertIn("Check the board, card, and worker", self.finish(self.open_session(), 1))
         self.assertFalse((self.card / "run.lock").exists())
+
+    def test_abbreviated_take_is_rejected_before_taking_control(self):
+        process = self.open_session("--t")
+        stdout, stderr = process.communicate(timeout=5)
+        self.assertEqual(2, process.returncode, (stdout, stderr))
+        self.assertIn("unrecognized arguments: --t", stderr)
+        self.assertFalse((self.card / "run.lock").exists())
+        self.assertFalse((self.worker / "operator.lock").exists())
+        self.assertFalse((self.home / "kanban/operator-workspaces").exists())

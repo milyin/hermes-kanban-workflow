@@ -366,7 +366,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     for name in ("run", "connect"):
-        action = actions.add_parser(name)
+        action = actions.add_parser(name, allow_abbrev=name != "connect")
         action.add_argument("worker", type=profile_name)
         action.add_argument("card")
         if name == "run":
