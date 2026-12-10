@@ -17,11 +17,10 @@ import sqlite3
 TEMPLATE = Path(__file__).resolve().parents[1]
 sys.path.insert(1, str(TEMPLATE / "workflow"))
 
-from command_approvals import desired_approvals, reconcile_approvals
+from command_approvals import desired_approvals, reconcile_approvals, report_approval_prerequisites
 from cron_setup import ensure_default_jobs
-from github_app import load_config as load_app_config, private_file
-from github_app_setup import (PROJECT_KEY, configure_github_app, read_project_config, validate_private_key,
-                              validate_project_config)
+from github_app_setup import (PROJECT_KEY, configure_github_app, read_project_config,
+                              validate_private_key, validate_project_config)
 from hermes_dashboard import (PORT_ENV, DashboardPortInUse, dashboard_running, parse_port,
                               read_dashboard_settings, ssh_defaults)
 
@@ -32,13 +31,13 @@ from project import (github_repo, require_dedicated_install_parent, validate_git
                      write_runtime_text)
 from project_policy import project_repositories
 from field_service_settings import SETTINGS as FIELD_SERVICE_SETTINGS, directions
-from profile_github import is_preapproved_push, repository_for_url, scratch_transport
 from profile_names import installed_profile_names
 from runtime_packages import profile_distributions, write_atomic
 from template_guard import protect_if_deployed
 from workprompts import edit_lock, initialize, prompt_commit, register as register_workprompts
 from workprompts import registered_repository
 from project_branches import configure_branch, project_branch, sync_project_branch
+from wiki_approvals import add_wiki_options, reconcile_wiki_approvals, wiki_update_args
 from workspace_setup import (WORKPROMPTS_NAME, acquire_workprompts, branch_name, git_commit,
                              github_clone_url, validate_download_checkout, workprompts_destination)
 
@@ -496,36 +495,6 @@ def select_github_app(home):
         print("GitHub App publication is unavailable until a host PEM key is installed.")
 
 
-def report_approval_prerequisites(home, desired):
-    pushes = {}
-    for profile, rules in desired.items():
-        for rule in rules:
-            try:
-                args = shlex.split(rule)
-            except ValueError:
-                continue
-            if args and args[0] == "git" and is_preapproved_push(args[1:]):
-                pushes.setdefault(profile, set()).add(repository_for_url(args[3]))
-    if not pushes:
-        return
-
-    try:
-        scratch = scratch_transport(home)
-        if scratch is not None:
-            profiles = [profile for profile, repositories in pushes.items()
-                        if repositories - {scratch[0]}]
-        else:
-            config = load_app_config(home / "kanban-workflow/github-app.yaml")
-            validate_private_key(private_file(config["private_key"]))
-            profiles = []
-    except (OSError, ValueError):
-        profiles = list(pushes)
-    if profiles:
-        print("GitHub App publication prerequisite for approved pushes "
-              f"({', '.join(profiles)}): configure deployment App settings and a host PEM key, "
-              "or supply the managed scratch credential for the test destination.")
-
-
 def configure_approvals(root, desired):
     reconcile_approvals(root, desired)
     print("Project command approvals:")
@@ -591,7 +560,7 @@ def setup_settings(home, env, non_interactive):
     return settings, models, codex_model
 
 
-def install(root, mode, non_interactive, *, workprompts=None, field_service=None):
+def install(root, mode, non_interactive, *, workprompts=None, field_service=None, wiki_options=()):
     home = deployment_home(root)
     require_dedicated_install_parent(home)
     if mode == "check":
@@ -647,6 +616,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
                 save_settings(settings_file, settings)
         else:
             refresh_workflow(root, env)
+            reconcile_wiki_approvals(root, home, options=wiki_options)
         launcher = install_root_launcher(home)
         for script in ("update.sh", "session.sh", "quota.sh"):
             install_root_launcher(home, script=script)
@@ -706,11 +676,16 @@ def main(argv=None):
     parser.add_argument("--enable-field-service-upstream", action="store_true", default=None)
     parser.add_argument("--enable-field-service-downstream", action="store_true", default=None)
     parser.add_argument("--non-interactive", action="store_true", help="use defaults for new settings")
+    add_wiki_options(parser)
     argv = list(sys.argv[1:] if argv is None else argv)
     # The updater running during the first refresh may still pass its previous positional path.
-    if len(argv) == 2 and argv[0] == "update" and os.environ.get("HERMES_TEMPLATE_UPDATE_COMMIT"):
+    if (len(argv) == 2 and argv[0] == "update" and not argv[1].startswith("-")
+            and os.environ.get("HERMES_TEMPLATE_UPDATE_COMMIT")):
         argv = argv[:1]
     args = parser.parse_args(argv)
+    wiki_options = wiki_update_args(args)
+    if wiki_options and args.mode != "update":
+        parser.error("Wiki reporting options require update")
     try:
         root = installation_root(TEMPLATE)
         specified = os.environ.get("HERMES_INSTALL_PARENT")
@@ -727,7 +702,7 @@ def main(argv=None):
             raise ValueError(f"Finish the interrupted setup with ./install.sh init at {root} first")
         if args.mode == "update" and not os.environ.get("HERMES_TEMPLATE_UPDATE_COMMIT"):
             launcher = home / "kanban-workflow/update.sh"
-            return subprocess.run([str(launcher), "--deployment-root", str(root)], cwd=root).returncode
+            return subprocess.run([str(launcher), "--deployment-root", str(root), *wiki_options], cwd=root).returncode
         interactive = not args.non_interactive and sys.stdin.isatty()
         supplied = args.workflow_repo is not None or args.workflow_branch is not None
         workprompts = None
@@ -739,7 +714,8 @@ def main(argv=None):
                      if getattr(args, f"enable_field_service_{key}")}
         if requested and args.mode != "init":
             parser.error("Field Service directions can only be enabled during init")
-        install(root, args.mode, not interactive, workprompts=workprompts, field_service=requested)
+        install(root, args.mode, not interactive, workprompts=workprompts, field_service=requested,
+                wiki_options=wiki_options)
     except (EOFError, KeyboardInterrupt):
         print("\nInstallation cancelled.", file=sys.stderr)
         return 1

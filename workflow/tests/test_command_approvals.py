@@ -16,6 +16,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 import command_approvals
+import field_service
 import install
 import kanban
 from deployment import environment, source_checkout
@@ -24,10 +25,14 @@ from project_policy import read_yaml
 from runtime_sources import capture_runtime
 from template_update import INSTALLED_REF, PENDING_REF, SOURCE_REF, verify_runtime_capture
 import workprompts
+import wiki_approvals
 
 
 DESTINATION = "https://git.example.test/team/docs.git"
 RULE = f"git push -- {DESTINATION} HEAD:reports/current"
+WIKI = "https://github.com/example/reports.wiki.git"
+WIKI_RULE = f"git push -- {WIKI} HEAD:master"
+WIKI_OPT_IN = ["--approve-wiki-push", WIKI, "master"]
 SYNC = "rsync -a ./reports/ docs.example.test:/srv/reports/"
 PROFILES = ("default", "architect", "coordinator", "developer", "reviewer", "custom")
 
@@ -162,7 +167,7 @@ class CommandApprovalsTest(unittest.TestCase):
 
     def test_unattended_init_reports_github_push_prerequisites_separately(self):
         rule = "git push -- https://github.com/example/test.wiki.git HEAD:master"
-        diagnostic = "GitHub App publication prerequisite for approved pushes (architect)"
+        diagnostic = "GitHub App publication prerequisite for configured pushes (architect)"
         self.project_approvals({"architect": [rule], "developer": [RULE]})
         output = self.run_init(["--non-interactive", "--workflow-repo", ""])
         self.assertIn(f"  architect: {rule}", output)
@@ -190,6 +195,80 @@ class CommandApprovalsTest(unittest.TestCase):
         self.assertIn(f"  architect: {rule}", output)
         self.assertNotIn(diagnostic, output)
         self.assertEqual([rule], self.allowlist("architect"))
+
+    def upgrade(self, args=(), *, status=0):
+        with patch.dict(os.environ, {"HERMES_TEMPLATE_UPDATE_COMMIT": "fixture"}), \
+                patch("template_update.verify_runtime_capture"):
+            return self.run_install("update", args, status=status)
+
+    def test_upgrade_reports_missing_wiki_approval_without_opting_in(self):
+        self.run_init(["--non-interactive", "--workflow-repo", ""])
+        self.set_allowlist("architect", ["operator-fixture"])
+        self.project_approvals({"architect": [WIKI_RULE]})
+        output = self.upgrade()
+        self.assertIn("Local Wiki push approval missing for architect", output)
+        self.assertIn(f"./update.sh --approve-wiki-push {WIKI} master", output)
+        self.assertIn("GitHub App publication prerequisite", output)
+        self.assertIn("Remote Wiki write access is unverified", output)
+        self.assertNotIn("Verified local Wiki push approval", output)
+        self.assertEqual(["operator-fixture"], self.allowlist("architect"))
+        self.assertFalse((self.home / wiki_approvals.AUTHORIZATION).exists())
+
+    def test_upgrade_reconciles_exact_opt_in_for_newly_installed_profiles(self):
+        self.run_init(["--non-interactive", "--workflow-repo", ""])
+        other_branch = WIKI_RULE.replace("master", "main")
+        other_wiki = WIKI_RULE.replace("/reports.", "/other.")
+        self.project_approvals({"architect": [WIKI_RULE], "custom": [WIKI_RULE, other_branch, other_wiki],
+                                "developer": [SYNC]})
+        output = self.upgrade(WIKI_OPT_IN)
+        self.assertIn("install custom", output)
+        self.assertEqual([WIKI_RULE], self.allowlist("architect"))
+        self.set_allowlist("custom", ["custom-fixture"])
+
+        output = self.upgrade()
+        self.assertIn("Verified local Wiki push approval for architect, custom", output)
+        self.assertEqual(["custom-fixture", WIKI_RULE], self.allowlist("custom"))
+        self.assertEqual([], self.allowlist("developer"))
+        self.assertEqual([], self.allowlist("default"))
+
+    def test_repeated_upgrades_preserve_other_entries_and_revoked_wiki_approval(self):
+        self.run_init(["--non-interactive", "--workflow-repo", ""])
+        self.project_approvals({"architect": [WIKI_RULE], "developer": [WIKI_RULE]})
+        self.set_allowlist("architect", json.dumps(["local-fixture", SYNC]))
+        self.set_allowlist("developer", ["developer-fixture", WIKI_RULE])
+        self.upgrade(WIKI_OPT_IN)
+        self.set_allowlist("architect", [SYNC, "operator-fixture"])
+        for _ in range(2):
+            output = self.upgrade()
+            self.assertIn("Local Wiki push approval missing for architect", output)
+            self.assertEqual([SYNC, "operator-fixture"], self.allowlist("architect"))
+            self.assertEqual(["developer-fixture", WIKI_RULE], self.allowlist("developer"))
+
+        self.upgrade(WIKI_OPT_IN)
+        self.assertEqual([SYNC, "operator-fixture", WIKI_RULE], self.allowlist("architect"))
+
+    def test_requested_wiki_reporting_requires_a_literal_wiki_declaration(self):
+        self.run_init(["--non-interactive", "--workflow-repo", ""])
+        output = self.upgrade(["--check-wiki-reporting"])
+        self.assertIn("Unattended Wiki reporting needs configuration", output)
+        self.assertIn(command_approvals.SETTINGS, output)
+        self.assertIn("Expected declaration", self.upgrade(WIKI_OPT_IN, status=1))
+        self.assertIn("a valid branch", self.upgrade(["--approve-wiki-push", WIKI, "refs/tags/invalid.lock"],
+                                                    status=1))
+        self.assertIn("literal GitHub HTTPS Wiki URL",
+                      self.upgrade(["--approve-wiki-push", WIKI.replace(".wiki.git", ".git"), "master"], status=1))
+        self.assertFalse((self.home / wiki_approvals.AUTHORIZATION).exists())
+
+    def test_field_service_can_opt_in_without_a_template_refresh(self):
+        self.run_init(["--non-interactive", "--workflow-repo", ""])
+        self.project_approvals({"architect": [WIKI_RULE]})
+        with patch.object(command_approvals, "hermes", side_effect=self.hermes), \
+                patch.object(command_approvals, "native_approval_probe", return_value=["ok"]), \
+                patch.object(sys, "argv", ["update.sh", "--deployment-root", str(self.root), *WIKI_OPT_IN]), \
+                redirect_stdout(StringIO()) as output:
+            self.assertEqual(0, field_service.main())
+        self.assertIn("Verified local Wiki push approval for architect", output.getvalue())
+        self.assertEqual([WIKI_RULE], self.allowlist("architect"))
 
     def test_configured_field_service_capture_and_refresh_preserve_only_prompt_edits(self):
         def git(*args):
@@ -325,7 +404,7 @@ print("workflow-approval-results:" + json.dumps({
 }))
 """
         flagged = "git reset --hard"
-        exact = f"git push -- {DESTINATION} HEAD:main"
+        exact = WIKI_RULE
         with patch.dict(os.environ, isolated, clear=True):
             guard_env = {**environment(self.root, home=self.config("architect").parent),
                          "HERMES_CRON_SESSION": "1"}
@@ -349,7 +428,9 @@ print("workflow-approval-results:" + json.dumps({
             self.assertEqual(["operator-fixture"], self.allowlist("architect"))
             self.assertFalse((self.home / command_approvals.OWNERSHIP).exists())
 
-            command_approvals.reconcile_approvals(self.root, {"architect": (RULE, exact)})
+            command_approvals.reconcile_approvals(self.root, {"architect": (RULE,)})
+            with patch.object(wiki_approvals, "desired_approvals", return_value={"architect": (exact,)}):
+                wiki_approvals.reconcile_wiki_approvals(self.root, self.home, options=WIKI_OPT_IN)
             approved = evaluate()
             self.assertTrue(approved["blocked"])
             self.assertTrue(approved["exact"])
@@ -357,6 +438,7 @@ print("workflow-approval-results:" + json.dumps({
         self.assertEqual(["operator-fixture", RULE, exact], self.allowlist("architect"))
         commands = (
             ("architect", RULE, 0, "matches command_allowlist"),
+            ("architect", exact, 0, "matches command_allowlist"),
             ("architect", RULE.replace("reports/current", "reports/other"), 0, "no guard matched"),
             ("default", RULE, 0, "no guard matched"),
             ("architect", flagged, 2, "dangerous-command pattern"),

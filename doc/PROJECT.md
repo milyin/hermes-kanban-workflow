@@ -205,7 +205,24 @@ architect:
 
 Setup reads this file in both guided and unattended installs and displays the installed rules. Only use declarations from a project workflow repository you trust. Use exact command text without glob characters. Setup checks declarations with the installed Hermes launcher and rejects approval categories, aliases, URL userinfo, and text Hermes identifies as credentials before displaying any rules. Keep credentials in the project’s authentication configuration. Leave the file absent when no project commands need exceptions. Authentication and destination access are configured separately by the project.
 
-After editing the declarations, rerun `install.sh init`. Setup removes obsolete entries it added and preserves operator entries, including an identical entry that was already present when setup first saw the declaration. Routine template updates do not apply new project approvals.
+After editing general command declarations, rerun `install.sh init`. Setup removes obsolete entries it added and preserves operator entries, including an identical entry that was already present when setup first saw the declaration.
+
+### Unattended GitHub Wiki reporting on upgrade
+
+Declare the literal Wiki push under each profile whose prompt uses it. Use the actual Wiki HTTPS URL and branch. Field Service does not infer a branch from the repository's default branch or grant an approval from a declaration alone.
+
+```yaml
+architect:
+  - 'git push -- https://github.com/example/project.wiki.git HEAD:master'
+```
+
+`./update.sh` reports missing local approvals, profiles and GitHub App configuration for declared Wiki pushes. Run `./update.sh --check-wiki-reporting` to request the diagnostic before a declaration exists. To authorize this exact push on the deployment during an update, run:
+
+```sh
+./update.sh --approve-wiki-push https://github.com/example/project.wiki.git master
+```
+
+Field Service verifies the saved local allowlist and remembers the exact rule so later updates can apply it to newly installed profiles that declare it. Other destinations, branch spellings, and commands require separate authorization. A manually added rule is recognized on its current profile. Use the explicit opt-in to authorize reconciliation on future profiles. If you remove a rule from an existing profile, routine updates respect that removal. Rerun the explicit opt-in to authorize a missing rule again, including after an interrupted allowlist write. Local approval and the local GitHub App configuration check do not verify remote Wiki write access.
 
 ## Verify template changes
 

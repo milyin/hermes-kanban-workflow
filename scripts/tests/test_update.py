@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 sys.path.insert(0, str(ROOT / "scripts"))
+from runtime_packages import deploy, prepare
 from template_guard import protect_if_deployed
 
 
@@ -124,7 +125,7 @@ class TemplateUpdateTest(unittest.TestCase):
         (path / "memory").write_bytes(b"preserve local memory")
         return path
 
-    def run_update(self, *, downstream=True, publish=False, install_status=None, partial_copy=False, keep_local=()):
+    def run_update(self, *, downstream=True, publish=False, install_status=None, partial_copy=False, keep_local=(), wiki_options=()):
         env = dict(os.environ, UPDATE_TEST_RECEIPT=str(self.receipt))
         if install_status is not None:
             env["UPDATE_TEST_INSTALL_STATUS"] = str(install_status)
@@ -132,12 +133,13 @@ class TemplateUpdateTest(unittest.TestCase):
             env["UPDATE_TEST_PARTIAL_COPY"] = "1"
         return subprocess.run(
             [sys.executable, "-B", "-c",
-             "import json, sys; sys.path[:0] = sys.argv[1:3]; from template_update import update; "
+             "import json, sys; sys.path[:0] = [*sys.argv[1:3], sys.argv[8]]; from template_update import update; "
              "describe = (lambda *args: ('Describe change', 'Observed runtime edit')) if sys.argv[6] == '1' else None; "
              "raise SystemExit(update(*sys.argv[3:5], downstream=sys.argv[5] == '1', describe=describe, "
-             "keep_local=json.loads(sys.argv[7]), on_conflict=lambda result: print(result.paths)))",
+             "keep_local=json.loads(sys.argv[7]), wiki_options=json.loads(sys.argv[9]), on_conflict=lambda result: print(result.paths)))",
              str(self.fixture_modules), str(ROOT / "scripts"), str(self.template), str(self.root),
-             str(int(downstream)), str(int(publish)), json.dumps(keep_local)],
+             str(int(downstream)), str(int(publish)), json.dumps(keep_local), str(ROOT / "workflow"),
+             json.dumps(wiki_options)],
             cwd=self.area, env=env, capture_output=True, text=True,
         )
 
@@ -243,9 +245,7 @@ else:
         python = home / "workflow-venv/bin/python"
         python.parent.mkdir(parents=True)
         python.symlink_to(sys.executable)
-        code = home / "kanban-workflow/code"
-        code.mkdir()
-        (code / "field_service.py").symlink_to(ROOT / "scripts/field_service.py")
+        deploy(prepare(ROOT, home))
         for arguments, status, message in ((["--help"], 0, "usage:"),
                                            (["--create-pr"], 2, "unrecognized arguments"),
                                            (["--deployment-root"], 1, "requires a directory")):
@@ -253,6 +253,14 @@ else:
                                     capture_output=True, text=True)
             self.assertEqual(status, result.returncode, result.stderr)
             self.assertIn(message, result.stdout + result.stderr)
+
+    def test_forwards_explicit_wiki_opt_in_to_the_refresh_installer(self):
+        self.runtime(self.root)
+        self.next_release()
+        options = ("--approve-wiki-push", "https://github.com/example/reports.wiki.git", "master")
+        result = self.run_update(wiki_options=options)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["updated installer", "update", *options], self.receipt.read_text().splitlines())
 
     def test_refuses_a_dirty_template(self):
         self.runtime(self.root)
