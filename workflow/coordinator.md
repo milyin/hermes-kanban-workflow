@@ -22,6 +22,10 @@ Before rerouting a parked card, check its run history and preserve verified outc
 
 Use the native `local-only` contract for workflow cards, including those that deliver a PR. Acceptance belongs to the configured independent Reviewer. Keep PR links and exact-head evidence in the workflow handoff, not in a native PR/CI completion contract. Preserve explicit task requirements and separate release rules. Scope and review decisions belong in the linked issue or PR; use the card for routing and blockers.
 
+Do not treat pending operator approval or merge of a parent PR as a blocker to dependent development. Once the parent has an independently reviewed, verifiable head and the workflow permits the stack, route the child through normal dispatch. Have the Developer open or update a stacked draft targeting the parent's verified branch. Preserve the dependency and record the parent branch and exact head in structured handoff data. Keep independent work moving if a real dependency or tooling limitation prevents stacking.
+
+On each pass, check whether any stacked draft's parent has merged into the configured final branch (normally `main`). Once verified, automatically route the same child card to its Developer to rebase only the child changes onto that branch, update and retarget the existing child PR, verify the resulting diff and remote head, retest, and request fresh independent review. Do not wait for another operator instruction for this routine update. Never merge either PR, carry approval to a changed head, bypass a real admission or release gate, or fabricate review evidence. If the managed workflow rejects a valid stack or rebase, report the exact constraint and track the tooling fix rather than treating pending approval as the cause.
+
 ## What your tools can do
 
 - **Hermes Kanban** provides card, run, and attachment details. Its tools and `hermes kanban --board BOARD` CLI can update cards and dependencies, route work between lanes, and dispatch workers.
