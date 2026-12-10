@@ -205,7 +205,24 @@ architect:
 
 Setup reads this file in both guided and unattended installs and displays the installed rules. Only use declarations from a project workflow repository you trust. Use exact command text without glob characters. Setup checks declarations with the installed Hermes launcher and rejects approval categories, aliases, URL userinfo, and text Hermes identifies as credentials before displaying any rules. Keep credentials in the project’s authentication configuration. Leave the file absent when no project commands need exceptions. Authentication and destination access are configured separately by the project.
 
-After editing the declarations, rerun `install.sh init`. Setup removes obsolete entries it added and preserves operator entries, including an identical entry that was already present when setup first saw the declaration. Routine template updates do not apply new project approvals.
+After editing general command declarations, rerun `install.sh init`. Setup removes obsolete entries it added and preserves operator entries, including an identical entry that was already present when setup first saw the declaration.
+
+### Reconcile project requirements on upgrade
+
+Declare each exact terminal command under the profiles that use it in `command-approvals.yaml`. Keep the publishing instructions and the destination in your project workflow. Field Service compares declarations with local approvals after an upgrade and reports any missing profile or approval. It prints an operator command for each missing approval.
+
+```sh
+./update.sh --approve-command='rsync -a ./reports/ docs.example.org:/srv/project-reports/'
+```
+
+This opts in to that exact command for its declared profiles on the deployment, including profiles installed later that declare the same command. Field Service preserves existing entries, verifies any change to the saved local allowlist, and reports remote access as unverified. A change to the literal command requires separate consent. Removing a local entry from a previously seen profile or a profile whose rule was applied by setup keeps it revoked on routine upgrades. Run the explicit opt-in again to restore it.
+
+Declare optional host tool prerequisites in the project workflow's `upgrade-prerequisites.yaml`. The updater checks the deployment's executable search path and prints the project's instruction for each missing tool. Instructions are displayed as text for the operator.
+
+```yaml
+executables:
+  rsync: Install rsync on the Hermes host using the project runbook.
+```
 
 ## Verify template changes
 
