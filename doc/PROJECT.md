@@ -68,6 +68,8 @@ If an existing `codex-sandbox.yaml` has a `network.mode` key, remove it before s
 
 The developer launcher reads `codex-sandbox.yaml` when it starts a worker process. The operator session launcher also reads it when opening a saved thread. A running process keeps its current permissions. For a blocked card, save any required policy edits before asking the Coordinator to unblock it. [Codex permission profiles](https://learn.chatgpt.com/docs/permissions)
 
+Network-enabled Codex workers can create and connect to Unix-domain sockets by default. In filtered mode, the HTTP(S) hostname rules still apply. Unix sockets are not restricted by those rules: run tests in isolation if reachable host sockets provide sensitive services. Network-disabled and inspection sessions do not gain this permission.
+
 For tasks that need direct networking, such as multicast tests, set `network.enabled: true` and `network.direct: true`. Direct networking bypasses the proxy and its hostname rules. The filesystem profile still applies. [Codex network proxy](https://github.com/openai/codex/tree/main/codex-rs/network-proxy)
 
 ### Configure a GitHub App
