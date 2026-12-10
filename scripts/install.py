@@ -26,7 +26,7 @@ from hermes_dashboard import (PORT_ENV, DashboardPortInUse, dashboard_running, p
                               read_dashboard_settings, ssh_defaults)
 
 
-from deployment import (board_database, configured_board, deployment_home, environment, hermes,
+from deployment import (BOARD_SLUG, board_database, configured_board, deployment_home, environment, hermes,
                         installation_lock, installation_root, prepare_board, read_board, source_checkout)
 from project import (github_repo, require_dedicated_install_parent, validate_git_checkout,
                      write_runtime_text)
@@ -89,7 +89,7 @@ def check_hermes_features(env):
         raise RuntimeError("Upgrade Hermes to a version with Kanban scratch workspaces.")
 
 
-def configure_native_dispatch(env, home, board):
+def configure_native_dispatch(env, home):
     config = ("hermes", "-p", "default", "config")
     settings = {
         "kanban.auto_decompose": "false",
@@ -107,7 +107,18 @@ def configure_native_dispatch(env, home, board):
                                f"Expected a boolean for {key}, got {current!r}.")
     from roles import preserve_legacy_holds
 
-    preserve_legacy_holds(board_database(home, board))
+    # The gateway scans all live boards. Use the native listing with the same archive filter.
+    boards = json.loads(probe(env, "hermes", "-p", "default", "kanban", "boards", "list", "--json"))
+    if not isinstance(boards, list) or not boards:
+        raise ValueError("Hermes did not return its live Kanban boards. Check board discovery before enabling dispatch.")
+    for entry in boards:
+        slug = entry.get("slug") if isinstance(entry, dict) else None
+        if not isinstance(slug, str) or not BOARD_SLUG.fullmatch(slug):
+            raise ValueError(f"Hermes returned an invalid live Kanban board slug: {slug!r}")
+        try:
+            preserve_legacy_holds(board_database(home, slug))
+        except (OSError, sqlite3.Error, ValueError) as err:
+            raise ValueError(f"Cannot enable native Kanban dispatch on board {slug!r}. {err}") from err
     for key, value in settings.items():
         probe(env, *config, "set", key, value)
         if probe(env, *config, "get", key, "--json").strip() != value:
@@ -641,7 +652,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
             install_root_launcher(home, script=script)
         protect_if_deployed(TEMPLATE, root, home)
         configure_cron_jobs(root)
-        configure_native_dispatch(env, home, board)
+        configure_native_dispatch(env, home)
         if mode == "init" and TEMPLATE == source_checkout(home):
             from template_update import INSTALLED_REF, SOURCE_REF, git, revision
 
