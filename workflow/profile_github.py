@@ -20,6 +20,49 @@ INSTALLATION_TOKENS = "HERMES_GITHUB_INSTALLATION_TOKENS"
 PUSH_DESTINATION = "HERMES_GITHUB_PUSH_DESTINATION"
 PUSH_URL = re.compile(r"https://github\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+")
 PUSH_REF = re.compile(r"HEAD:(?:refs/heads/)?[A-Za-z0-9_][A-Za-z0-9_./-]*")
+SCRATCH_SESSION_FILE = ".test-github-session.json"
+
+
+def verify_session_token(repository, token, environment):
+    import github_app
+
+    if not github_app.valid_repo(repository) or not token or any(char.isspace() for char in token):
+        raise ValueError("Provide a repository and a managed GitHub App installation token")
+    try:
+        with gh_environment(environment, token) as env:
+            result = subprocess.run(
+                ["gh", "api", "--paginate", "installation/repositories?per_page=100",
+                 "--jq", ".repositories[].full_name"], env=env,
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
+            )
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("Could not verify the GitHub App installation repositories") from None
+    if result.returncode:
+        raise ValueError(f"Could not verify the GitHub App installation repositories (gh exited {result.returncode})")
+    if repository.casefold() not in result.stdout.casefold().splitlines():
+        raise ValueError("The managed GitHub App token has no access to the named test repository")
+
+
+def scratch_transport(home):
+    import github_app
+
+    credential_file = home / SCRATCH_SESSION_FILE
+    try:
+        credential_file.lstat()
+    except FileNotFoundError:
+        return None
+    try:
+        github_app.private_file(credential_file)
+        settings = json.loads(credential_file.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except json.JSONDecodeError:
+        raise ValueError("Invalid isolated GitHub test credential file") from None
+    repository = settings.get("repository") if isinstance(settings, dict) else None
+    token = settings.get("token") if isinstance(settings, dict) else None
+    if not github_app.valid_repo(repository) or not isinstance(token, str):
+        raise ValueError("Invalid isolated GitHub test credential file")
+    return repository.casefold(), token
 
 
 def command_path(environment, home, *, enabled=True):
@@ -158,12 +201,16 @@ def check_gh_token_output(args):
         raise ValueError("Displaying the GitHub App token is disabled")
 
 
-def https_transport(token, remote, url):
+def https_transport(token, remote, url, *, scratch_target=None):
     executable = str(Path(os.environ["HERMES_GIT_EXEC_PATH"]) / "git-remote-https")
     parsed = urlsplit(url)
     env = {key: value for key, value in os.environ.items() if key != INSTALLATION_TOKENS}
     if (expected := env.pop(PUSH_DESTINATION, None)) and expected != url:
         raise ValueError("Git rewrote the pre-approved GitHub push URL; use the approved destination")
+    if scratch_target is not None and url.casefold() not in {
+        f"{GITHUB}/{scratch_target}.git", f"{GITHUB}/{scratch_target}.wiki.git",
+    }:
+        raise ValueError("GitHub destination is outside the isolated test repository")
     if parsed.scheme == "https" and parsed.hostname == "github.com" and parsed.port in (None, 443):
         # Authenticate before starting the transport, including for public Wiki reads.
         # Strip credentials in the URL so curl uses the App identity.
@@ -223,6 +270,11 @@ def codex_environment(environment, home, *, require_app=False, repository=None):
         ))
 
 
+def is_preapproved_push(args):
+    return (args[:2] == ["push", "--"] and len(args) == 4
+            and PUSH_URL.fullmatch(args[2]) is not None and PUSH_REF.fullmatch(args[3]) is not None)
+
+
 def cli(home, name, args):
     import github_app
 
@@ -230,9 +282,9 @@ def cli(home, name, args):
     binary = shutil.which(name, path=real_path)
     if not binary:
         raise ValueError(f"Install {name} on the Hermes host")
-    approved_push = (name == "git" and args[:2] == ["push", "--"] and len(args) == 4
-                     and PUSH_URL.fullmatch(args[2]) and PUSH_REF.fullmatch(args[3]))
-    configured = github_app.configured(home)
+    approved_push = name == "git" and is_preapproved_push(args)
+    scratch = scratch_transport(home)
+    configured = scratch is not None or github_app.configured(home)
     if approved_push and not configured:
         raise ValueError("The pre-approved GitHub push requires the deployment App")
     if not configured:
@@ -247,40 +299,16 @@ def cli(home, name, args):
             env.update(GIT_ALLOW_PROTOCOL="https", **{PUSH_DESTINATION: args[2]})
         os.execve(binary, [binary, *args], env)
     check_gh_token_output(args)
-    token = mint(home, gh_repository(args, {**os.environ, "PATH": real_path}))
+    repository = gh_repository(args, {**os.environ, "PATH": real_path})
+    if scratch is not None:
+        target, token = scratch
+        if repository != target:
+            raise ValueError("GitHub destination is outside the isolated test repository")
+    else:
+        token = mint(home, repository)
     with gh_environment(os.environ, token) as env:
         status = subprocess.run([binary, *args], env=env).returncode
     return status if status >= 0 else 128 - status
-
-
-def approve_writes(home, url, branch):
-    import yaml
-
-    from deployment import deployment_home, hermes
-    from profile_names import installed_profile_names, profile_directory
-    from project_policy import read_yaml
-
-    if home != deployment_home(home.parent):
-        raise ValueError("Run approve-writes from the installed deployment")
-    if not PUSH_URL.fullmatch(url) or not PUSH_REF.fullmatch(f"HEAD:{branch}"):
-        raise ValueError("Provide a literal GitHub HTTPS repository URL and a branch name")
-    subprocess.run(["git", "check-ref-format", f"refs/heads/{branch.removeprefix('refs/heads/')}"], check=True)
-    rule = f"git push -- {url} HEAD:{branch}"
-    changes = {}
-    for profile in installed_profile_names(home):
-        config = read_yaml(profile_directory(home, profile) / "config.yaml") or {}
-        current = config.get("command_allowlist", [])
-        if isinstance(current, str):
-            try:
-                current = yaml.safe_load(current)
-            except yaml.YAMLError:
-                current = None
-        if not isinstance(current, list) or any(not isinstance(rule, str) for rule in current):
-            raise ValueError(f"Repair command_allowlist for {profile} before adding GitHub approvals")
-        if rule not in current:
-            changes[profile] = [*current, rule]
-    for profile, rules in changes.items():
-        hermes(home.parent, "config", "set", "command_allowlist", json.dumps(rules), profile=profile)
 
 
 def main():
@@ -289,6 +317,9 @@ def main():
     args = sys.argv[2:]
     try:
         if name == "git-remote-https" and len(args) == 2:
+            if scratch := scratch_transport(home):
+                repository, token = scratch
+                return https_transport(lambda _repo: token, *args, scratch_target=repository)
             return https_transport(lambda repo: mint(home, repo), *args)
         if name == "worker-git-remote-https" and len(args) == 2:
             return https_transport(worker_token, *args)
@@ -298,14 +329,9 @@ def main():
             token = worker_token(gh_repository(argv, os.environ))
             env = {key: value for key, value in os.environ.items() if key not in {INSTALLATION_TOKENS, "GH_REPO", "GH_DEBUG"}}
             os.execve(binary, [binary, *argv], {**env, "GH_TOKEN": token})
-        if name == "approve-writes":
-            if len(args) != 2:
-                raise ValueError("Usage: approve-writes https://github.com/OWNER/REPO.git BRANCH")
-            approve_writes(home, *args)
-            return 0
         if name in {"git", "gh"}:
             return cli(home, name, args)
-        raise ValueError("Expected git, gh, or approve-writes")
+        raise ValueError("Expected git or gh")
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:

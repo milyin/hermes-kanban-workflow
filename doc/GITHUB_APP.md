@@ -45,27 +45,9 @@ gh api --paginate /installation/repositories --jq '.repositories[].full_name'
 git ls-remote --exit-code https://github.com/example/private-probe.git HEAD
 ```
 
-In each session, verify that the installation repository list includes the private repository and Git returns its HEAD. A saved thread that requires the App reports an authentication error if the App is unavailable. These probes are independent of the unattended GitHub write opt-in.
+In each session, verify that the installation repository list includes the private repository and Git returns its HEAD. A saved thread that requires the App reports an authentication error if the App is unavailable. These probes check managed Codex authentication.
 
-## Opt in to unattended GitHub writes
-
-From the project shell, the deployment operator can pre-approve a specific GitHub HTTPS push in all installed profiles. Use the Wiki’s actual default branch in the command.
-
-```sh
-"$HERMES_KANBAN_HOME/workflow-venv/bin/python" \
-  "$HERMES_KANBAN_HOME/kanban-workflow/profile_github.py" \
-  approve-writes https://github.com/example/service.wiki.git master
-
-git push -- https://github.com/example/service.wiki.git HEAD:master
-```
-
-Hermes matches the literal Git command in `command_allowlist`. Use the explicit HTTPS URL in the push so the approval stays tied to that destination. If a Git URL rewrite changes it, the push stops with an error. For other GitHub commands Hermes flags, the operator can add individual literal commands through the same Hermes setting. GitHub repository permissions and branch rules still apply. Remove an entry from the profiles’ `command_allowlist` to revoke it. If you tried the earlier draft’s broad approval preset, check your profiles for its category entries and remove any you no longer want. After adding a profile directly in Hermes, refresh the workflow and repeat the opt-in to give that profile the same approval. [Hermes approval configuration](https://hermes-agent.nousresearch.com/docs/user-guide/security#permanent-allowlist)
-
-## Verify an Architect Wiki write
-
-Use a disposable repository with Issues enabled and an initialized Wiki. Give the deployment App Issues write and Contents write on that repository. From an Architect run, create an issue or comment and check its author for the App’s `[bot]` login. `gh api /installation/repositories --jq '.repositories[].full_name'` can also confirm the installation’s repository access.
-
-Run a scheduled Architect test that clones the disposable Wiki over HTTPS, commits a uniquely named report, pushes to the Wiki’s current default branch, and reads the report back from a fresh clone. Record any Hermes refusal before the command runs separately from a GitHub response returned by the Git transport. GitHub documents installation tokens for HTTPS Git access. Wiki write support remains unverified by this workflow’s live tests. [GitHub App installation authentication](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation)
+For unattended GitHub commands that require Hermes approval, declare the exact command under the profile that runs it. Setup applies the project’s declared approvals. GitHub App access and repository permissions are checked when the command runs. See [Project command approvals](PROJECT.md#configure-command-approvals).
 
 ## Draft pull requests
 
@@ -76,3 +58,20 @@ If a push or draft update fails, Codex reports the exact error on the card. The 
 ## Optional repository-scoped test credentials
 
 For an isolated repository already admitted in the project's App configuration, set `repository: OWNER/REPOSITORY` in the project workflow's `scratch-credentials.yaml`. On a named-worker card, put that repository in Worker links as the sole repository target. The launch environment gives managed HTTPS Git and `gh` a token limited to that repository, without alternate installation tokens. An explicit profile GitHub destination for that repository, including its `.wiki.git` remote, also uses a scoped token. Other destinations retain their existing credential behavior. Setting credential scope does not grant GitHub permissions or approve shell commands; verify these separately before unattended writes.
+
+### Run an ephemeral Hermes test with a worker credential
+
+Start from a managed worker session with access to the disposable test repository. Use a fresh installation directory outside any Git checkout and install the candidate workflow normally, including the project schedule and command declarations. Keep the candidate checkout separate from the installation directory. Configure Hermes model access for the test profile and leave the deployment App wizard unused.
+
+From the candidate checkout, start the test gateway with the session's managed credential.
+
+```bash
+python3 scripts/scratch_session.py \
+  --home /path/to/isolated-test/.hermes-local \
+  --repository OWNER/SCRATCH-REPOSITORY \
+  -- hermes gateway run
+```
+
+The launcher uses the installation token already supplied as `GH_TOKEN` and verifies that the requested repository is on its GitHub installation list. The launcher writes the short-lived token to an owner-only file in the test home and removes it when the gateway exits. The installed wrapper uses it for HTTPS Git to the named repository and its Wiki. Use a trusted test home and trusted job content because the token retains its GitHub grants. Command approval, GitHub write permissions, and model authentication still apply.
+
+Let the due job run, record its scheduler result, and use a fresh clone to verify any committed synthetic Wiki content. Stop the test gateway after collecting the result.
