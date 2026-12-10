@@ -237,11 +237,12 @@ def cmd_install(args):
     print(f"Installed Hermes Kanban tooling for {', '.join(installed)} in {home}")
 
 
-def card_dir(args):
+def card_dir(args, *, create=True):
     if not CARD_PATTERN.fullmatch(args.card) or not BOARD_PATTERN.fullmatch(args.board):
         raise WorkflowError("Invalid Kanban card ID or board name")
     directory = hermes_home() / "kanban-workflow" / "cards" / args.board / args.card
-    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if create:
+        directory.mkdir(parents=True, mode=0o700, exist_ok=True)
     return directory
 
 

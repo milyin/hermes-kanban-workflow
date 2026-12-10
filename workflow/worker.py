@@ -8,8 +8,11 @@ import os
 from pathlib import Path
 import signal
 import sqlite3
+import stat
 import sys
 import time
+import unicodedata
+from uuid import UUID
 
 from websockets.exceptions import WebSocketException
 
@@ -33,8 +36,8 @@ from worker_sandbox import DEFAULT_POLICY, launch_configuration
 OPERATOR_HOLD = "Operator joined the worker session. Return the card to Ready after updating the linked scope."
 
 
-def worker_directory(args):
-    return card_dir(args) / "workers" / profile_name(args.worker)
+def worker_directory(card, worker):
+    return card / "workers" / profile_name(worker)
 
 
 def active_card(args):
@@ -125,13 +128,14 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                 raise WorkflowError("Codex did not report the configured worker permissions")
             client.output_schema = result_schema(role)
             turn = client.start_turn(workspace, model, instruction)
+            live = {"thread_id": thread_id, "socket": str(endpoint), "accepting": True}
+            # Publish the live marker before a viewer can find this thread as saved history.
+            save(directory / "live.json", live)
             save(directory / "thread.json", {"thread_id": thread_id, "cwd": str(workspace),
                                               "sandbox_profile": profile, "github_app_required": use_app,
                                               "run_id": args.run_id})
             if restarting:
                 (card_dir(args) / SESSION_RESTART).unlink(missing_ok=True)
-            live = {"thread_id": thread_id, "socket": str(endpoint), "accepting": True}
-            save(directory / "live.json", live)
             if wait_for_handoff(client, turn, directory, live):
                 return {"status": "operator_intervened", "reason": OPERATOR_HOLD}, {}
             completed = client.completed[turn]
@@ -224,7 +228,7 @@ def route(args, show, role, result, metadata):
 def run(args):
     show, role = active_card(args)
     card = card_dir(args)
-    directory = worker_directory(args)
+    directory = worker_directory(card, args.worker)
     run_dir = files_for_run(card, args.run_id)
     with lock(card / "run.lock", blocking=False) as lease:
         if lease is None:
@@ -258,9 +262,87 @@ def run(args):
         emit(result)
 
 
+def live_thread(directory):
+    live = load(directory / "live.json", {})
+    if live.get("accepting") and Path(live["socket"]).is_socket():
+        return live["thread_id"]
+    return None
+
+
+def open_rollout(thread_id):
+    codex = hermes_home() / "codex"
+    name = f"rollout-*-{thread_id}.jsonl"
+    for pattern in (f"sessions/*/*/*/{name}", f"archived_sessions/{name}"):
+        for path in codex.glob(pattern):
+            try:
+                descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError:
+                continue  # Codex may be moving the rollout to the archive.
+            history = os.fdopen(descriptor, "rb")
+            if stat.S_ISREG(os.fstat(history.fileno()).st_mode):
+                return history
+            history.close()
+    return None
+
+
+def print_messages(history):
+    while True:
+        offset = history.tell()
+        line = history.readline()
+        if not line.endswith(b"\n"):
+            history.seek(offset)  # Retry a partially written record on the next poll.
+            return
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("type") != "response_item":
+            continue
+        item = record.get("payload") or {}
+        role = item.get("role")
+        if item.get("type") != "message" or role not in ("user", "assistant"):
+            continue
+        parts = [part["text"] for part in item["content"] if part["type"] in ("input_text", "output_text")]
+        if parts:
+            text = "\n".join(parts)
+            # Codex stores its generated environment context as a user message.
+            if role == "user" and text.startswith("<environment_context>") and text.rstrip().endswith("</environment_context>"):
+                continue
+            # Keep control characters from the conversation out of the operator's terminal.
+            text = "".join(char for char in text if char in "\n\t" or not unicodedata.category(char).startswith("C"))
+            print(f"{'User' if role == 'user' else 'Codex'}: {text}\n", flush=True)
+
+
+def view_session(directory):
+    thread_id = live_thread(directory) or (saved_thread(directory) or {}).get("thread_id")
+    if not thread_id:
+        raise WorkflowError("No Codex history for this worker. Check the board, card, and worker, or retry after the worker starts.")
+    thread_id = str(UUID(thread_id))
+    deadline = time.monotonic() + 15
+    while (history := open_rollout(thread_id)) is None:
+        if live_thread(directory) != thread_id or time.monotonic() >= deadline:
+            # Check once more in case history was just flushed or moved to the archive.
+            history = open_rollout(thread_id)
+            if history is None:
+                raise WorkflowError(f"No Codex transcript for thread {thread_id}. Check this deployment's "
+                                    "Codex sessions and archived_sessions directories or restore its saved history.")
+            break
+        time.sleep(0.25)
+    with history:
+        while live_thread(directory) == thread_id:
+            print_messages(history)
+            time.sleep(0.25)
+        print_messages(history)
+
+
 def connect(args):
-    card = card_dir(args)
-    directory = worker_directory(args)
+    card = card_dir(args, create=False)
+    directory = worker_directory(card, args.worker)
+    if not args.take:
+        try:
+            return view_session(directory)
+        except KeyboardInterrupt:
+            return 130
     if not directory.is_dir():
         raise WorkflowError("This card has no saved session for the requested worker")
     deadline = time.monotonic() + 15
@@ -270,10 +352,8 @@ def connect(args):
                 workspace = hermes_home().resolve() / "kanban" / "operator-workspaces" / args.board / args.card / args.worker
                 if workspace.resolve() != workspace:
                     raise WorkflowError("Invalid worker operator workspace")
-                links = card_links(read_card_data(args)["task"].get("body"))
-                prompt = ("Use these current named links for this operator dialogue. Wait for the operator's direction. "
-                          "Record agreed scope changes in the linked issue or PR.\n\n" + json.dumps(links, indent=2))
-                return resume_saved(directory, lease, operator_workspace=workspace, operator_prompt=prompt,
+                card_links(read_card_data(args)["task"].get("body"))
+                return resume_saved(directory, lease, operator_workspace=workspace,
                                     private_paths=private_paths(args))
         attach_live(directory)
         if time.monotonic() >= deadline:
@@ -286,11 +366,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     for name in ("run", "connect"):
-        action = actions.add_parser(name)
+        action = actions.add_parser(name, allow_abbrev=name != "connect")
         action.add_argument("worker", type=profile_name)
         action.add_argument("card")
         if name == "run":
             action.add_argument("run_id", type=int)
+        else:
+            action.description = "View a worker's live or saved Codex transcript. Use --take for interactive control."
+            action.add_argument("--take", action="store_true", help="open an exclusive interactive Codex session")
         action.add_argument("--board", default=os.environ.get("HERMES_KANBAN_BOARD") or "default")
     args = parser.parse_args()
     try:

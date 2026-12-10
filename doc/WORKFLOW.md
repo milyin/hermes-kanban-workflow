@@ -48,7 +48,9 @@ For existing cards with a native repository or PR contract, the deployment opera
 
 ## Operator sessions
 
-Run `./session.sh WORKER CARD_ID` from the installation directory. The launcher selects the named worker on the bound board or the board passed with `--board BOARD`. It attaches to a live worker or reopens that worker’s saved thread. If the original scratch directory was cleaned up, the saved thread opens in a separate operator workspace.
+Run `./session.sh WORKER CARD_ID` from the installation directory. The launcher selects the named worker on the bound board or the board passed with `--board BOARD`. It displays persisted user and Codex messages and follows new messages during a live run. Multiple viewers can connect at once without taking a lease or affecting handoff. Press Ctrl-C to leave a live view. A finished transcript exits after display. If history is missing, verify the board, card, and worker and check the deployment’s Codex history.
+
+Add `--take` to give one operator exclusive interactive control until they exit. The launcher attaches to the live worker or resumes its saved thread. If the original scratch directory was cleaned up, the saved thread opens in a separate operator workspace. Connections submit no automatic message. Start the dialogue by entering your own message.
 
 Both worker prompts require the worker to record agreed changes to scope and acceptance criteria in the linked issue or PR during the dialogue. After an operator attaches to an active run, the launcher waits until the operator disconnects and the thread is idle. It parks the card for operator routing and discards the automated verdict. The operator moves the card to Ready after the discussion. The next Developer run reads the updated external context. A standalone conversation leaves routing with the operator.
 

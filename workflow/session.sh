@@ -3,11 +3,12 @@ set -euo pipefail
 
 usage() {
     if [[ -n "$deployment_root" ]]; then
-        printf 'Usage: ./session.sh <worker> <card-id> [--board <board>]\n'
+        printf 'Usage: ./session.sh <worker> <card-id> [--board <board>] [--take]\n'
     else
-        printf 'Usage: %s <worker> <card-id> [--board <board>]\n' "$0"
-        printf '       %s --deployment-root DIRECTORY <worker> <card-id> [--board <board>]\n' "$0"
+        printf 'Usage: %s <worker> <card-id> [--board <board>] [--take]\n' "$0"
+        printf '       %s --deployment-root DIRECTORY <worker> <card-id> [--board <board>] [--take]\n' "$0"
     fi
+    printf '\nView the live or saved transcript by default. Use --take for exclusive interactive control.\n'
 }
 
 deployment_root=
