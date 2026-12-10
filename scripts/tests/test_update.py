@@ -257,7 +257,7 @@ else:
     def test_forwards_explicit_wiki_opt_in_to_the_refresh_installer(self):
         self.runtime(self.root)
         self.next_release()
-        options = ("--approve-wiki-push", "https://github.com/example/reports.wiki.git", "master")
+        options = ("--approve-wiki-push", "https://github.com/example/reports.wiki.git", "refs/heads/master")
         result = self.run_update(wiki_options=options)
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["updated installer", "update", *options], self.receipt.read_text().splitlines())

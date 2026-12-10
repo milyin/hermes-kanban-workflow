@@ -209,17 +209,17 @@ After editing general command declarations, rerun `install.sh init`. Setup remov
 
 ### Unattended GitHub Wiki reporting on upgrade
 
-Declare the literal Wiki push under each profile whose prompt uses it. Use the actual Wiki HTTPS URL and a branch name or a fully qualified `refs/heads/` ref. Field Service does not infer a branch from the repository's default branch or grant an approval from a declaration alone.
+Declare the literal Wiki push under each profile whose prompt uses it. Use the actual Wiki HTTPS URL and a fully qualified `refs/heads/` destination. Field Service does not infer a branch from the repository's default branch or grant an approval from a declaration alone.
 
 ```yaml
 architect:
-  - 'git push -- https://github.com/example/project.wiki.git HEAD:master'
+  - 'git push -- https://github.com/example/project.wiki.git HEAD:refs/heads/master'
 ```
 
-`./update.sh` reports missing local approvals, profiles and GitHub App configuration for declared Wiki pushes. If a committed profile prompt already contains a literal Wiki push, the updater can report the missing approval and show the matching declaration and opt-in command. Add that declaration before opting in. Run `./update.sh --check-wiki-reporting` to request a diagnostic when neither source specifies a push. To authorize this exact push on the deployment during an update, run:
+`./update.sh` reports missing local approvals, profiles and GitHub App configuration for declared Wiki pushes. The updater also checks committed profile prompts and enabled prompts in the effective project schedule. If a prompt or declaration uses a short branch name, the updater prints the branch-qualified replacement. Update the publishing prompt and declare the exact replacement before opting in. Existing local allowlist entries are preserved. Run `./update.sh --check-wiki-reporting` to request a diagnostic when the destination is unknown. To authorize this exact push on the deployment during an update, run:
 
 ```sh
-./update.sh --approve-wiki-push https://github.com/example/project.wiki.git master
+./update.sh --approve-wiki-push https://github.com/example/project.wiki.git refs/heads/master
 ```
 
 Field Service verifies the saved local allowlist and remembers the exact rule so later updates can apply it to newly installed profiles that declare it. Other destinations, branch spellings, and commands require separate authorization. A manually added rule is recognized on its current profile. Use the explicit opt-in to authorize reconciliation on future profiles. If you remove a rule from an existing profile, routine updates respect that removal. Rerun the explicit opt-in to authorize a missing rule again, including after an interrupted allowlist write. Local approval and the local GitHub App configuration check do not verify remote Wiki write access.

@@ -15,7 +15,7 @@ import tempfile
 import sqlite3
 
 TEMPLATE = Path(__file__).resolve().parents[1]
-sys.path.insert(1, str(TEMPLATE / "workflow"))
+sys.path[1:1] = [str(TEMPLATE / "workflow"), str(TEMPLATE / "workflow/code")]
 
 from command_approvals import desired_approvals, reconcile_approvals, report_approval_prerequisites
 from cron_setup import ensure_default_jobs

@@ -4,6 +4,7 @@ from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
+import shlex
 import shutil
 from pathlib import Path
 import subprocess
@@ -31,8 +32,10 @@ import wiki_approvals
 DESTINATION = "https://git.example.test/team/docs.git"
 RULE = f"git push -- {DESTINATION} HEAD:reports/current"
 WIKI = "https://github.com/example/reports.wiki.git"
-WIKI_RULE = f"git push -- {WIKI} HEAD:master"
-WIKI_OPT_IN = ["--approve-wiki-push", WIKI, "master"]
+WIKI_BRANCH = "refs/heads/master"
+WIKI_RULE = f"git push -- {WIKI} HEAD:{WIKI_BRANCH}"
+LEGACY_WIKI_RULE = f"git push -- {WIKI} HEAD:master"
+WIKI_OPT_IN = ["--approve-wiki-push", WIKI, WIKI_BRANCH]
 SYNC = "rsync -a ./reports/ docs.example.test:/srv/reports/"
 PROFILES = ("default", "architect", "coordinator", "developer", "reviewer", "custom")
 
@@ -207,7 +210,7 @@ class CommandApprovalsTest(unittest.TestCase):
         self.project_approvals({"architect": [WIKI_RULE]})
         output = self.upgrade()
         self.assertIn("Local Wiki push approval missing for architect", output)
-        self.assertIn(f"./update.sh --approve-wiki-push {WIKI} master", output)
+        self.assertIn(f"./update.sh --approve-wiki-push {WIKI} {WIKI_BRANCH}", output)
         self.assertIn("GitHub App publication prerequisite", output)
         self.assertIn("Remote Wiki write access is unverified", output)
         self.assertNotIn("Verified local Wiki push approval", output)
@@ -216,14 +219,15 @@ class CommandApprovalsTest(unittest.TestCase):
 
     def test_first_upgrade_reports_legacy_prompt_push_without_granting_approval(self):
         project = self.root / install.WORKPROMPTS_NAME
-        workprompts.initialize(project, templates={"architect": f"Publish reports with `{WIKI_RULE}`.\n"})
+        workprompts.initialize(project, templates={"architect": f"Publish reports with `{LEGACY_WIKI_RULE}`.\n"})
         self.run_init(["--non-interactive", "--workflow-repo", ""])
         for args in ([], ["--check-wiki-reporting"]):
             with self.subTest(args=args):
                 output = self.upgrade(args)
                 self.assertIn("Local Wiki push approval missing for architect", output)
+                self.assertIn(f"Replace `{LEGACY_WIKI_RULE}` with `{WIKI_RULE}`", output)
                 self.assertIn(f"Add `{WIKI_RULE}` under architect in command-approvals.yaml", output)
-                self.assertIn(f"./update.sh --approve-wiki-push {WIKI} master", output)
+                self.assertIn(f"./update.sh --approve-wiki-push {WIKI} {WIKI_BRANCH}", output)
                 self.assertIn("Remote Wiki write access is unverified", output)
                 self.assertNotIn("Verified local Wiki push approval", output)
                 self.assertEqual([], self.allowlist("architect"))
@@ -279,21 +283,76 @@ class CommandApprovalsTest(unittest.TestCase):
         self.assertIn("a valid branch", self.upgrade(["--approve-wiki-push", WIKI, "refs/tags/invalid.lock"],
                                                     status=1))
         self.assertIn("literal GitHub HTTPS Wiki URL",
-                      self.upgrade(["--approve-wiki-push", WIKI.replace(".wiki.git", ".git"), "master"], status=1))
+                      self.upgrade(["--approve-wiki-push", WIKI.replace(".wiki.git", ".git"), WIKI_BRANCH], status=1))
         self.assertFalse((self.home / wiki_approvals.AUTHORIZATION).exists())
 
-    def test_wiki_opt_in_only_accepts_branch_refs(self):
+    def test_upgrade_reports_pushes_from_enabled_effective_scheduled_prompts(self):
         self.run_init(["--non-interactive", "--workflow-repo", ""])
-        refs = ("refs/tags/release", "refs/remotes/origin/release", "refs/heads/release")
-        self.project_approvals({"architect": [f"git push -- {WIKI} HEAD:{ref}" for ref in refs]})
-        for ref in refs[:2]:
-            with self.subTest(ref=ref):
-                output = self.upgrade(["--approve-wiki-push", WIKI, ref], status=1)
-                self.assertIn("a valid branch", output)
+        project = self.root / install.WORKPROMPTS_NAME
+        (project / "cron.yaml").write_text(json.dumps({"jobs": {
+            "strategic": {"elements": {"plan": {"append_prompts": ["scheduled-report.md"]},
+                                       "architect-memory": {"enabled": False, "prompts": ["disabled-report.md"]}}},
+            "operational": {"enabled": False, "elements": {"keep-flowing": {"prompts": ["disabled-report.md"]}}},
+        }}))
+        (project / "scheduled-report.md").write_text(f"Publish the report using `{WIKI_RULE}`.\n")
+        disabled_rule = WIKI_RULE.replace("master", "disabled-test")
+        (project / "disabled-report.md").write_text(disabled_rule + "\n")
+        workprompts._git(project, "add", "cron.yaml", "scheduled-report.md", "disabled-report.md")
+        workprompts._git(project, "commit", "-m", "Configure scheduled reports")
+
+        for args in ([], ["--check-wiki-reporting"]):
+            with self.subTest(args=args):
+                output = self.upgrade(args)
+                self.assertIn("Local Wiki push approval missing for architect", output)
+                self.assertIn(f"Add `{WIKI_RULE}` under architect in command-approvals.yaml", output)
+                self.assertIn(f"./update.sh --approve-wiki-push {WIKI} {WIKI_BRANCH}", output)
+                self.assertNotIn("disabled-test", output)
+                self.assertNotIn("under coordinator", output)
                 self.assertEqual([], self.allowlist("architect"))
                 self.assertFalse((self.home / wiki_approvals.AUTHORIZATION).exists())
-        self.upgrade(["--approve-wiki-push", WIKI, refs[2]])
-        self.assertEqual([f"git push -- {WIKI} HEAD:{refs[2]}"], self.allowlist("architect"))
+
+        # Keep the provisioned interpreter's site-packages when running the installed launcher.
+        python = self.home / "workflow-venv/bin/python"
+        python.unlink()
+        python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+        python.chmod(0o700)
+        env = environment(self.root)
+        env.pop("PYTHONPATH", None)
+        result = subprocess.run([str(self.source / "update.sh"), "--check-wiki-reporting"],
+                                cwd=self.root, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn(f"./update.sh --approve-wiki-push {WIKI} {WIKI_BRANCH}", result.stdout)
+        self.assertEqual([], self.allowlist("architect"))
+
+    def test_wiki_opt_in_only_accepts_fully_qualified_branch_refs(self):
+        self.run_init(["--non-interactive", "--workflow-repo", ""])
+        refs = ("refs/tags/release", "refs/remotes/origin/release", "origin/release", "refs/heads/origin/release")
+        self.project_approvals({"architect": [f"git push -- {WIKI} HEAD:{ref}" for ref in refs]})
+        for ref in refs[:3]:
+            with self.subTest(ref=ref):
+                output = self.upgrade(["--approve-wiki-push", WIKI, ref], status=1)
+                self.assertIn("a valid branch" if ref.startswith("refs/") else
+                              f"./update.sh --approve-wiki-push {WIKI} {refs[3]}", output)
+                self.assertEqual([], self.allowlist("architect"))
+                self.assertFalse((self.home / wiki_approvals.AUTHORIZATION).exists())
+        self.upgrade(["--approve-wiki-push", WIKI, refs[3]])
+        self.assertEqual([f"git push -- {WIKI} HEAD:{refs[3]}"], self.allowlist("architect"))
+
+    def test_upgrade_preserves_legacy_local_approval_without_propagating_it(self):
+        self.run_init(["--non-interactive", "--workflow-repo", ""])
+        self.project_approvals({"architect": [LEGACY_WIKI_RULE], "custom": [LEGACY_WIKI_RULE]})
+        self.set_allowlist("architect", ["operator-fixture", LEGACY_WIKI_RULE])
+        authorization = self.home / wiki_approvals.AUTHORIZATION
+        authorization.write_text(json.dumps({LEGACY_WIKI_RULE: ["architect"]}))
+        self.set_allowlist("custom", [])
+
+        output = self.upgrade()
+        self.assertIn(f"Replace `{LEGACY_WIKI_RULE}` with `{WIKI_RULE}`", output)
+        self.assertIn(f"./update.sh --approve-wiki-push {WIKI} {WIKI_BRANCH}", output)
+        self.assertNotIn("Verified local Wiki push approval", output)
+        self.assertEqual(["operator-fixture", LEGACY_WIKI_RULE], self.allowlist("architect"))
+        self.assertEqual([], self.allowlist("custom"))
+        self.assertEqual({LEGACY_WIKI_RULE: ["architect"]}, json.loads(authorization.read_text()))
 
     def test_field_service_can_opt_in_without_a_template_refresh(self):
         self.run_init(["--non-interactive", "--workflow-repo", ""])
