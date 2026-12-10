@@ -190,6 +190,19 @@ hermes -p default cron list
 
 Project updates register the proxy if it is missing. To suspend all project jobs, pause the native proxy. To change one job's cadence or pause it, edit its entry in the project `cron.yaml`.
 
+## Configure command approvals
+
+Keep project-specific instructions and any publication destination in the relevant profile prompt or scheduled job prompt in your project workflow repository. If Hermes requires approval for a command used by that prompt, add its exact text under the profile that runs it in `command-approvals.yaml` at the root of the project workflow repository.
+
+```yaml
+architect:
+  - 'rsync -a ./reports/ docs.example.org:/srv/project-reports/'
+```
+
+Setup reads this file in both guided and unattended installs and displays the installed rules. Only use declarations from a project workflow repository you trust. Use exact command text without glob characters. Setup checks declarations with the installed Hermes launcher and rejects approval categories, aliases, URL userinfo, and text Hermes identifies as credentials before displaying any rules. Keep credentials in the project’s authentication configuration. Leave the file absent when no project commands need exceptions. Authentication and destination access are configured separately by the project.
+
+After editing the declarations, rerun `install.sh init`. Setup removes obsolete entries it added and preserves operator entries, including an identical entry that was already present when setup first saw the declaration. Routine template updates do not apply new project approvals.
+
 ## Verify template changes
 
 Run the regression suites from the template checkout with Python from the workflow virtual environment, or another Python environment with `workflow/requirements.txt` installed. These commands create disposable Git checkouts. The second command also exercises registration and card inheritance using the installed Hermes CLI.
@@ -197,4 +210,11 @@ Run the regression suites from the template checkout with Python from the workfl
 ```bash
 PYTHONPATH=workflow:scripts python3 -m unittest discover -s workflow/tests
 TEST_HERMES_PROJECT_CLI=1 python3 -m unittest discover -s scripts/tests
+```
+
+To exercise the native approval guard, put a provisioned Hermes CLI on `PATH` and run the focused suite with the workflow Python. The fixture starts with a credential-free home and disables lazy plugin provisioning in its disposable profiles so background installers cannot outlive the test. Hermes still writes the allowlist and evaluates the commands through its native CLI.
+
+```bash
+TEST_HERMES_APPROVALS_CLI=1 PYTHONPATH=workflow:scripts \
+  python3 -m unittest discover -s workflow/tests -p test_command_approvals.py -v
 ```

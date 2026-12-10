@@ -28,6 +28,8 @@ Use a dedicated parent directory for each installation. The parent can be an ord
 
 Interactive setup can guide you through registering a GitHub App, configuring an existing App, or skipping App setup. Use an App for bot-authored PRs and reports. Basic Kanban work can run without one. [GitHub App setup](doc/GITHUB_APP.md)
 
+For disposable development installations, use the [native Hermes fixture](doc/HERMES_FIXTURE.md) to check gateway connectivity and scheduled Architect delivery with a local synthetic model.
+
 Project setup registers one Hermes cron job that runs the schedule proxy every five minutes. It loads the template and project `cron.yaml` files. By default, the Architect plans daily and creates cards four times a day, the Coordinator reconciles the board every ten minutes, and the four shipped profiles review memory daily. Additional Hermes profiles can join the schedule through the project configuration. Run `hermes gateway run` from the project shell to process the schedule.
 
 During setup, enable either Field Service direction independently. **Upstream** captures local edits to managed workflow files and uses the `field_service` profile to explain them in a draft PR. **Downstream** merges upstream changes with local edits and refreshes the installed workflow. Both directions start disabled. The schedule proxy runs maintenance automatically, and `./update.sh` runs it on demand. [Field Service setup](doc/PROJECT.md#maintain-the-installed-workflow)
