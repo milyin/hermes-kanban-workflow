@@ -13,7 +13,7 @@ from field_service_settings import PROFILE, directions
 from profile_names import installed_profile_names
 from project_branches import commit_workflow_edits, sync_project_branch
 from template_update import git, update
-from wiki_approvals import add_wiki_options, reconcile_wiki_approvals, wiki_update_args
+from upgrade_configuration import add_upgrade_options, reconcile_upgrade
 from workprompts import edit_lock, read_prompt, registered_repository
 
 
@@ -102,7 +102,7 @@ def report_conflict(root, home, conflict):
     print(f"Field Service merge decision card: {json.loads(result)['id']}")
 
 
-def maintain(root, wiki_options=()):
+def maintain(root, approve_command=None):
     home = deployment_home(root)
     project_status = 0
     project = None
@@ -119,14 +119,14 @@ def maintain(root, wiki_options=()):
     enabled = directions(home)
     if not any(enabled.values()):
         with installation_lock(root):
-            reconcile_wiki_approvals(root, home, options=wiki_options)
+            reconcile_upgrade(root, home, approve_command=approve_command)
         return project_status
     if PROFILE not in installed_profile_names(home):
         raise ValueError("Run setup with Field Service enabled to install the field_service profile.")
     describe = (lambda checkout, base, head: describe_changes(home, checkout, base, head)) if enabled["upstream"] else None
     downstream = enabled["downstream"]
     status = update(source_checkout(home), root, downstream=downstream, describe=describe,
-                    keep_local=merge_rules(project), wiki_options=wiki_options,
+                    keep_local=merge_rules(project), approve_command=approve_command,
                     on_conflict=lambda conflict: report_conflict(root, home, conflict))
     return status or project_status
 
@@ -135,10 +135,10 @@ def main():
     parser = argparse.ArgumentParser(prog="./update.sh", description=__doc__, allow_abbrev=False)
     default_root = Path(__file__).resolve().parents[3]
     parser.add_argument("--deployment-root", "--root", default=default_root, type=Path, help=argparse.SUPPRESS)
-    add_wiki_options(parser)
+    add_upgrade_options(parser)
     args = parser.parse_args()
     try:
-        return maintain(args.deployment_root.resolve(strict=True), wiki_update_args(args))
+        return maintain(args.deployment_root.resolve(strict=True), args.approve_command)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"Field Service failed: {error}", file=sys.stderr)
         return 1

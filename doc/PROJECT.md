@@ -207,22 +207,22 @@ Setup reads this file in both guided and unattended installs and displays the in
 
 After editing general command declarations, rerun `install.sh init`. Setup removes obsolete entries it added and preserves operator entries, including an identical entry that was already present when setup first saw the declaration.
 
-### Unattended GitHub Wiki reporting on upgrade
+### Reconcile project requirements on upgrade
 
-Declare the literal Wiki push under each profile whose prompt uses it. Use the actual Wiki HTTPS URL and a fully qualified `refs/heads/` destination. Field Service does not infer a branch from the repository's default branch or grant an approval from a declaration alone.
-
-```yaml
-architect:
-  - 'git push -- https://github.com/example/project.wiki.git HEAD:refs/heads/master'
-```
-
-`./update.sh` reports missing local approvals, profiles and GitHub App configuration for declared Wiki pushes. The updater also checks committed profile prompts and enabled prompts in the effective project schedule. If a prompt or declaration uses a short branch name, the updater prints the branch-qualified replacement. Update the publishing prompt and declare the exact replacement before opting in. Existing local allowlist entries are preserved. Run `./update.sh --check-wiki-reporting` to request a diagnostic when the destination is unknown. To authorize this exact push on the deployment during an update, run:
+Declare each exact terminal command under the profiles that use it in `command-approvals.yaml`. Keep the publishing instructions and the destination in your project workflow. Field Service compares declarations with local approvals after an upgrade and reports any missing profile or approval. It prints an operator command for each missing approval.
 
 ```sh
-./update.sh --approve-wiki-push https://github.com/example/project.wiki.git refs/heads/master
+./update.sh --approve-command='rsync -a ./reports/ docs.example.org:/srv/project-reports/'
 ```
 
-Field Service verifies the saved local allowlist and remembers the exact rule so later updates can apply it to newly installed profiles that declare it. Other destinations, branch spellings, and commands require separate authorization. A manually added rule is recognized on its current profile. Use the explicit opt-in to authorize reconciliation on future profiles. If you remove a rule from a profile, routine updates respect that removal even when setup applied the rule before the profile’s first update. Rerun the explicit opt-in to authorize a missing rule again, including after an interrupted allowlist write. Local approval and the local GitHub App configuration check do not verify remote Wiki write access.
+This opts in to that exact command for its declared profiles on the deployment, including profiles installed later that declare the same command. Field Service preserves existing entries, verifies any change to the saved local allowlist, and reports remote access as unverified. A change to the literal command requires separate consent. Removing a local entry from a previously seen profile or a profile whose rule was applied by setup keeps it revoked on routine upgrades. Run the explicit opt-in again to restore it.
+
+Declare optional host tool prerequisites in the project workflow's `upgrade-prerequisites.yaml`. The updater checks the deployment's executable search path and prints the project's instruction for each missing tool. Instructions are displayed as text for the operator.
+
+```yaml
+executables:
+  rsync: Install rsync on the Hermes host using the project runbook.
+```
 
 ## Verify template changes
 

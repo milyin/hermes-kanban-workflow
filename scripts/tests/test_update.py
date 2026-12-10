@@ -125,7 +125,7 @@ class TemplateUpdateTest(unittest.TestCase):
         (path / "memory").write_bytes(b"preserve local memory")
         return path
 
-    def run_update(self, *, downstream=True, publish=False, install_status=None, partial_copy=False, keep_local=(), wiki_options=()):
+    def run_update(self, *, downstream=True, publish=False, install_status=None, partial_copy=False, keep_local=(), approve_command=None):
         env = dict(os.environ, UPDATE_TEST_RECEIPT=str(self.receipt))
         if install_status is not None:
             env["UPDATE_TEST_INSTALL_STATUS"] = str(install_status)
@@ -136,10 +136,10 @@ class TemplateUpdateTest(unittest.TestCase):
              "import json, sys; sys.path[:0] = [*sys.argv[1:3], sys.argv[8]]; from template_update import update; "
              "describe = (lambda *args: ('Describe change', 'Observed runtime edit')) if sys.argv[6] == '1' else None; "
              "raise SystemExit(update(*sys.argv[3:5], downstream=sys.argv[5] == '1', describe=describe, "
-             "keep_local=json.loads(sys.argv[7]), wiki_options=json.loads(sys.argv[9]), on_conflict=lambda result: print(result.paths)))",
+             "keep_local=json.loads(sys.argv[7]), approve_command=json.loads(sys.argv[9]), on_conflict=lambda result: print(result.paths)))",
              str(self.fixture_modules), str(ROOT / "scripts"), str(self.template), str(self.root),
              str(int(downstream)), str(int(publish)), json.dumps(keep_local), str(ROOT / "workflow"),
-             json.dumps(wiki_options)],
+             json.dumps(approve_command)],
             cwd=self.area, env=env, capture_output=True, text=True,
         )
 
@@ -254,13 +254,13 @@ else:
             self.assertEqual(status, result.returncode, result.stderr)
             self.assertIn(message, result.stdout + result.stderr)
 
-    def test_forwards_explicit_wiki_opt_in_to_the_refresh_installer(self):
+    def test_forwards_explicit_command_opt_in_to_the_refresh_installer(self):
         self.runtime(self.root)
         self.next_release()
-        options = ("--approve-wiki-push", "https://github.com/example/reports.wiki.git", "refs/heads/master")
-        result = self.run_update(wiki_options=options)
+        command = "rsync -a ./reports/ reports.example.test:/srv/reports/"
+        result = self.run_update(approve_command=command)
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["updated installer", "update", *options], self.receipt.read_text().splitlines())
+        self.assertEqual(["updated installer", "update", f"--approve-command={command}"], self.receipt.read_text().splitlines())
 
     def test_refuses_a_dirty_template(self):
         self.runtime(self.root)

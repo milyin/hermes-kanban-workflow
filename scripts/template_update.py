@@ -325,8 +325,9 @@ def publish_pull_request(checkout, upstream, head, remote, source, branch, descr
     print(f"Workflow pull request: {pr['url']}")
 
 
-def run_update(template, root, home, *, downstream, describe=None, keep_local=(), wiki_options=()):
+def run_update(template, root, home, *, downstream, describe=None, keep_local=(), approve_command=None):
     from runtime_sources import capture_runtime
+    from upgrade_configuration import approval_args, reconcile_upgrade
 
     if downstream and (target := revision(template, "MERGE_HEAD")):
         raise MergeConflict(template, target, unmerged_paths(template))
@@ -388,7 +389,7 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
         if installer.is_symlink() or not installer.is_file():
             raise ValueError("The updated workflow has no regular install.sh file.")
         git(template, "update-ref", PENDING_REF, installed)
-        result = subprocess.run(["bash", str(installer), "update", *wiki_options],
+        result = subprocess.run(["bash", str(installer), "update", *approval_args(approve_command)],
                                 env={**os.environ, UPDATE_ENV: installed}, cwd=root)
         if result.returncode:
             return result.returncode
@@ -400,17 +401,15 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
         ))
         print(f"Installed workflow revision {installed[:12]}.", flush=True)
     else:
-        from wiki_approvals import reconcile_wiki_approvals
-
         with installation_lock(root):
-            reconcile_wiki_approvals(root, home, options=wiki_options)
+            reconcile_upgrade(root, home, approve_command=approve_command)
     if describe is not None:
         candidate = publication_tip(template, upstream, installed, keep_local)
         publish_pull_request(template, upstream, candidate, remote, source, branch, describe)
     return 0
 
 
-def update(template, root, *, downstream, describe=None, keep_local=(), on_conflict=None, wiki_options=()):
+def update(template, root, *, downstream, describe=None, keep_local=(), on_conflict=None, approve_command=None):
     template, root = Path(template).resolve(), Path(root).resolve()
     try:
         if template != source_checkout(deployment_home(root)):
@@ -425,7 +424,7 @@ def update(template, root, *, downstream, describe=None, keep_local=(), on_confl
             fcntl.flock(lease, fcntl.LOCK_EX)
             try:
                 return run_update(template, root, home, downstream=downstream, describe=describe, keep_local=keep_local,
-                                  wiki_options=wiki_options)
+                                  approve_command=approve_command)
             except MergeConflict as conflict:
                 print(f"Update paused: {conflict}", file=sys.stderr)
                 if downstream and on_conflict is not None:
