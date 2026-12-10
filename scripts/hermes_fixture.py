@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import contextmanager
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -23,6 +24,7 @@ CONTEXT_LENGTH = 64_000
 PROBE = "Synthetic Hermes connectivity check."
 PROBE_REPLY = "Synthetic provider reachable."
 SCHEDULE_MARKER = "HERMES_FIXTURE_SCHEDULE"
+SCHEDULE_ACTION = "strategic/plan (architect)"
 SCHEDULE_REPLY = "Synthetic Architect scheduled turn finished."
 PROFILE = Path("profiles/architect/config.yaml")
 
@@ -113,6 +115,22 @@ def settings(path):
     return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 
 
+def completed_architect_run(result, previous, output_dir, existing_receipts):
+    completed = result.get("last_run_at")
+    if result.get("last_status") != "ok" or not completed or completed == previous:
+        return False
+    completed_at = datetime.fromisoformat(completed).timestamp()
+    receipts = [path for path in output_dir.glob("*.md") if path not in existing_receipts]
+    if not receipts:
+        return False
+    latest = max(receipts, key=lambda path: path.name)
+    if latest.stat().st_mtime > completed_at:
+        return False
+    receipt = latest.read_text(encoding="utf-8")
+    return (f"**Job ID:** {result['id']}\n" in receipt
+            and f"\n{SCHEDULE_ACTION}\n{SCHEDULE_REPLY}\n" in receipt)
+
+
 def run(home, binary, scheduled, timeout):
     if home.name != ".hermes-local" or any((path / ".git").exists() for path in (home, *home.parents)):
         raise ValueError("Use a disposable .hermes-local installation outside Git checkouts")
@@ -177,14 +195,15 @@ def run(home, binary, scheduled, timeout):
                     raise RuntimeError("Architect did not return the synthetic connectivity reply")
                 print(PROBE_REPLY, flush=True)
                 if scheduled:
-                    cli("-p", "default", "cron", "resume", proxy["id"])
+                    output_dir = home / "cron/output" / proxy["id"]
+                    existing_receipts = set(output_dir.glob("*.md"))
                     resumed = True
+                    cli("-p", "default", "cron", "resume", proxy["id"])
                     wait_for(provider.scheduled.is_set, gateway, timeout, "scheduled Architect model request")
-                    wait_for(lambda: jobs()[0].get("last_run_at") != proxy.get("last_run_at"),
-                             gateway, timeout, "native scheduler result")
+                    wait_for(lambda: completed_architect_run(
+                        jobs()[0], proxy.get("last_run_at"), output_dir, existing_receipts),
+                        gateway, timeout, "completed native Architect receipt")
                     result = jobs()[0]
-                    if result.get("last_status") != "ok":
-                        raise RuntimeError(f"Scheduled run failed: {result.get('last_error')}")
                     print(f"{SCHEDULE_REPLY} Cron {result['id']} reported ok at {result['last_run_at']}.")
         finally:
             try:
@@ -194,6 +213,11 @@ def run(home, binary, scheduled, timeout):
                 if gateway is not None:
                     stop_gateway(gateway)
                 profile.write_bytes(original)
+
+
+def terminate(_signum, _frame):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise KeyboardInterrupt
 
 
 def main():
@@ -206,10 +230,15 @@ def main():
     binary = shutil.which(args.hermes)
     if not binary or args.timeout < 1:
         parser.error("provide an executable Hermes launcher and positive timeout")
+    previous = signal.signal(signal.SIGTERM, terminate)
     try:
         run(args.home.resolve(), str(Path(binary).absolute()), args.scheduled, args.timeout)
+    except KeyboardInterrupt:
+        parser.exit(130, "Hermes fixture: cancelled\n")
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Hermes fixture: {error}\n")
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 if __name__ == "__main__":
