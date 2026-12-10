@@ -258,6 +258,28 @@ class CommandApprovalsTest(unittest.TestCase):
         self.assertEqual([], self.allowlist("developer"))
         self.assertEqual([], self.allowlist("default"))
 
+    def test_upgrade_honors_revoked_wiki_approval_first_granted_by_setup(self):
+        self.run_init(["--non-interactive", "--workflow-repo", ""])
+        self.project_approvals({"architect": [WIKI_RULE]})
+        self.upgrade(WIKI_OPT_IN)
+
+        self.set_allowlist("custom", ["operator-fixture"])
+        self.project_approvals({"architect": [WIKI_RULE], "custom": [WIKI_RULE]})
+        self.run_init(["--non-interactive"])
+        self.assertEqual(["operator-fixture", WIKI_RULE], self.allowlist("custom"))
+        self.assertEqual([WIKI_RULE], read_yaml(self.home / command_approvals.OWNERSHIP)["custom"])
+        self.assertNotIn("custom", read_yaml(self.home / wiki_approvals.AUTHORIZATION)[WIKI_RULE])
+        self.set_allowlist("custom", ["operator-fixture"])
+
+        for _ in range(2):
+            output = self.upgrade()
+            self.assertIn("Local Wiki push approval missing for custom", output)
+            self.assertIn(f"./update.sh --approve-wiki-push {WIKI} {WIKI_BRANCH}", output)
+            self.assertEqual(["operator-fixture"], self.allowlist("custom"))
+            self.assertEqual([WIKI_RULE], self.allowlist("architect"))
+        self.upgrade(WIKI_OPT_IN)
+        self.assertEqual(["operator-fixture", WIKI_RULE], self.allowlist("custom"))
+
     def test_repeated_upgrades_preserve_other_entries_and_revoked_wiki_approval(self):
         self.run_init(["--non-interactive", "--workflow-repo", ""])
         self.project_approvals({"architect": [WIKI_RULE], "developer": [WIKI_RULE]})

@@ -140,6 +140,18 @@ def save_allowlist(root, home, profile, entries):
         raise ValueError(f"Hermes did not save command_allowlist for {profile}")
 
 
+def read_owned_approvals(home):
+    """Read the exact approvals previously managed by setup."""
+    state_path = home / OWNERSHIP
+    check_parents(home, state_path)
+    previous = read_yaml(state_path) or {}
+    for profile, entries in previous.items():
+        if (not isinstance(profile, str) or not PROFILE_NAME.fullmatch(profile)
+                or not isinstance(entries, list) or any(not isinstance(entry, str) for entry in entries)):
+            raise ValueError("Invalid workflow command approval ownership")
+    return previous
+
+
 def reconcile_approvals(root, desired):
     """Apply a trusted profile-to-command mapping under the deployment installation lock.
 
@@ -150,11 +162,7 @@ def reconcile_approvals(root, desired):
     check_native_rules(root, desired)
     home = deployment_home(root)
     state_path = home / OWNERSHIP
-    check_parents(home, state_path)
-    previous = read_yaml(state_path) or {}
-    for entries in previous.values():
-        if not isinstance(entries, list) or any(not isinstance(entry, str) for entry in entries):
-            raise ValueError("Invalid workflow command approval ownership")
+    previous = read_owned_approvals(home)
 
     installed = set(installed_profile_names(home))
     if missing := desired.keys() - installed:

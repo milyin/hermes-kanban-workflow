@@ -6,7 +6,7 @@ import re
 import subprocess
 
 from command_approvals import (check_native_rules, desired_approvals, read_allowlist,
-                               report_approval_prerequisites, save_allowlist)
+                               read_owned_approvals, report_approval_prerequisites, save_allowlist)
 from github_app import valid_repo
 from profile_github import GITHUB, is_preapproved_push
 from profile_names import PROFILE_NAME, installed_profile_names
@@ -140,14 +140,16 @@ def reconcile_wiki_approvals(root, home, *, options=()):
         return
 
     path, previous = _authorization(home)
+    setup_owned = read_owned_approvals(home)
     publishing = {profile for profiles in reporting.values() for profile in profiles}
     current = {profile: read_allowlist(home, profile) for profile in installed if profile in publishing}
     authorized = dict(previous)
     additions = {}
     for rule, profiles in rules.items():
-        seen = set(previous.get(rule, ()))
         if rule != explicit and rule not in previous:
             continue
+        seen = set(previous.get(rule, ()))
+        seen.update(profile for profile, entries in setup_owned.items() if rule in entries)
         for profile in sorted(profiles):
             if profile in current and rule not in current[profile] and (rule == explicit or profile not in seen):
                 additions.setdefault(profile, []).append(rule)

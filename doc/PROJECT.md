@@ -222,7 +222,7 @@ architect:
 ./update.sh --approve-wiki-push https://github.com/example/project.wiki.git refs/heads/master
 ```
 
-Field Service verifies the saved local allowlist and remembers the exact rule so later updates can apply it to newly installed profiles that declare it. Other destinations, branch spellings, and commands require separate authorization. A manually added rule is recognized on its current profile. Use the explicit opt-in to authorize reconciliation on future profiles. If you remove a rule from an existing profile, routine updates respect that removal. Rerun the explicit opt-in to authorize a missing rule again, including after an interrupted allowlist write. Local approval and the local GitHub App configuration check do not verify remote Wiki write access.
+Field Service verifies the saved local allowlist and remembers the exact rule so later updates can apply it to newly installed profiles that declare it. Other destinations, branch spellings, and commands require separate authorization. A manually added rule is recognized on its current profile. Use the explicit opt-in to authorize reconciliation on future profiles. If you remove a rule from a profile, routine updates respect that removal even when setup applied the rule before the profile’s first update. Rerun the explicit opt-in to authorize a missing rule again, including after an interrupted allowlist write. Local approval and the local GitHub App configuration check do not verify remote Wiki write access.
 
 ## Verify template changes
 
