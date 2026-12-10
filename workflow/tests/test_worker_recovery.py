@@ -174,7 +174,7 @@ class LatePublicationTest(unittest.TestCase):
 
             for name, value in {
                 "read_card_data": show, "board_command": route, "review_target": lambda *_: "reviewer",
-                "worker_preset": lambda *_: ("model", "Synthetic"), "configured": lambda *_: False,
+                "worker_preset": lambda *_: ("codex", "model", "Synthetic"), "configured": lambda *_: False,
                 "worker_sandbox_policy": lambda: None, "launch_configuration": lambda *_, **__: ("profile", ()),
                 "codex_environment": lambda *_, **__: nullcontext({}), "project_manifest": lambda *_: None,
                 "wait_for_handoff": wait_for_synthetic_turn, "emit": emitted.append,

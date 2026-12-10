@@ -101,7 +101,7 @@ Run `./session.sh WORKER CARD_ID` from the installation directory to view a name
 
 ### Configure named workers
 
-The Developer and Reviewer call the worker with their assigned profile name. Add `<profile>/worker.yaml` at the root of the project workflow checkout to set its agent, model, or project prompt. Each key is optional. The shipped adapter is `codex`, and the default model comes from installation. The workflow supplies the Developer or Reviewer prompt for the dispatched lane and appends the configured project prompt.
+The Developer and Reviewer call the worker with their assigned profile name. Add `<profile>/worker.yaml` at the root of the project workflow checkout to set its agent, model, or project prompt. Each key is optional. Codex is the default worker and uses the model selected during installation. Copilot defaults to `auto`. The workflow supplies the Developer or Reviewer prompt for the dispatched lane and appends the configured project prompt.
 
 ```yaml
 agent: codex
@@ -109,6 +109,18 @@ model: gpt-6.2-sol
 prompt: |
   Apply the repository’s integration test requirements before handing off changes.
 ```
+
+From the installation directory, show or update a profile’s worker preset. Changing the worker resets the previous model override unless you specify a new one. Use `--default-model` to restore the selected worker’s default model.
+
+```sh
+./setup.sh worker developer
+./setup.sh worker developer --agent copilot --model auto
+./setup.sh worker reviewer --agent codex --default-model
+```
+
+These settings control the named worker. Hermes profile models still come from the Hermes profile configuration. Preset changes take effect on the next dispatch and are synchronized like other project workflow edits.
+
+Copilot requires GitHub Copilot CLI 1.0.124 or later and Linux with a working bubblewrap sandbox. Network-enabled runs also require the Copilot CLI sandbox’s Linux networking dependencies. Supply a Copilot-authorized `COPILOT_GITHUB_TOKEN` to the gateway’s process environment. The adapter uses a private, temporary Copilot home and keeps the model token out of shell tools. The deployment GitHub App still supplies the identity for GitHub operations. Copilot runs one unattended turn per dispatch and saves its final response for `session.sh`. Live viewing and interactive control are available on Codex.
 
 Use the card’s Worker links section to point the worker at the current task. Put project-wide worker instructions in the worker preset and requirements for a single task in the linked issue or PR. [Card links and worker results](WORKFLOW.md#card-links-and-worker-results)
 
@@ -165,6 +177,8 @@ Project setup registers **Kanban Schedule Proxy** in the default Hermes profile.
 If a board pass for a profile is already active, the schedule proxy logs the overlapping pass as skipped and continues with any remaining elements. The active pass keeps its private working directory through the role command and removes it during teardown before releasing the profile lock. A role error still causes the proxy to report failure.
 
 An optional `.hermes-kanban-project-workflow/cron.yaml` overrides the system file. A job name identifies its schedule and element mapping. An element name identifies its profile, mode, and prompt list. Set only the fields you want to override. Use `prompts` to replace the inherited list or `append_prompts` to add files after it. Prompt paths are relative to the checkout layer that lists them. Use a new name to add a job or element, `null` or `{}` to remove an inherited entry, or `enabled: false` to pause it. `jobs: {}` clears the entire schedule. `elements: {}` clears every step of that job. Omit a mapping to inherit it.
+
+Run `./setup.sh cron show` to print the project override, or the system defaults when there is no override. Run `./setup.sh cron edit` to open a temporary copy in `VISUAL` or `EDITOR`. When creating an override, the editor starts with an empty YAML mapping. Save and exit successfully to apply valid changes. Quit without changes or exit the editor with an error to cancel.
 
 The top-level `modes` mapping gives each mode its tool list. A project can add a mode with any name using lowercase letters, digits, underscores, and hyphens, starting with a letter. It can replace an inherited list by defining the same mode, remove one with `null` or `{}`, or clear them all with `modes: {}`. Use `toolset:kanban` for native board tools, `toolset:hermes_kanban_delivery` for card recovery and closeout, and `toolset:skills` with `hermes_project_memory` for project memory. Project guidance loads automatically. Hermes exposes other named groups through `toolset:NAME`. A mode with `[]` asks Hermes for an empty tool selection. Set `mode: null` or leave the mode unset for a new element to use the profile's default tool selection.
 

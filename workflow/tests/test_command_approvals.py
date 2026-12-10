@@ -133,7 +133,14 @@ class CommandApprovalsTest(unittest.TestCase):
     def test_guided_init_applies_project_declarations_to_the_selected_profiles(self):
         self.set_allowlist("custom", [])
         self.project_approvals({"architect": [RULE, RULE], "custom": [SYNC], "reviewer": []})
-        output = self.run_init([], guided_answers=["", "", "", "", "local"])
+        output = self.run_init([], guided_answers=["", "", "", "", "local", "yes", "copilot", "fixture-copilot", "", ""])
+        deployed = self.home / "kanban-workflow" / "setup.sh"
+        result = subprocess.run(
+            [str(deployed), "--deployment-root", str(self.root), "worker", "developer"],
+            env=environment(self.root), capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("uses copilot with model fixture-copilot", result.stdout)
         self.assertIn(f"  architect: {RULE}", output)
         self.assertEqual(1, output.count(RULE))
         self.assertIn(f"  custom: {SYNC}", output)
@@ -148,7 +155,12 @@ class CommandApprovalsTest(unittest.TestCase):
         self.assertEqual([RULE], self.allowlist("architect"))
         self.set_allowlist("architect", ["operator-fixture", RULE])
         self.set_allowlist("developer", ["developer-fixture"])
+        preset = self.root / install.WORKPROMPTS_NAME / "developer/worker.yaml"
+        preset.parent.mkdir(exist_ok=True)
+        preset.write_text("agent: copilot\nmodel: fixture-model\n")
+        before = preset.read_bytes()
         self.assertIn(RULE, self.run_init(["--non-interactive"]))
+        self.assertEqual(before, preset.read_bytes())
         self.assertEqual(["operator-fixture", RULE], self.allowlist("architect"))
         self.assertEqual(["developer-fixture"], self.allowlist("developer"))
 
@@ -198,7 +210,7 @@ class CommandApprovalsTest(unittest.TestCase):
         for directory in ("scripts", "workflow"):
             shutil.copytree(self.source / directory, self.template / directory,
                             ignore=shutil.ignore_patterns("__pycache__"))
-        for launcher in ("env.sh", ".hermes-env.sh", "update.sh", "quota.sh"):
+        for launcher in ("env.sh", ".hermes-env.sh", "update.sh", "quota.sh", "setup.sh"):
             shutil.copy2(self.source / launcher, self.template / launcher)
         git("add", ".")
         git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",

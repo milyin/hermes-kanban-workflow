@@ -31,6 +31,7 @@ from deployment import (BOARD_SLUG, board_database, configured_board, deployment
 from project import (github_repo, require_dedicated_install_parent, validate_git_checkout,
                      write_runtime_text)
 from project_policy import project_repositories
+from worker_settings import CODEX_MODEL_FILE
 from field_service_settings import SETTINGS as FIELD_SERVICE_SETTINGS, directions
 from profile_github import is_preapproved_push, repository_for_url, scratch_transport
 from profile_names import installed_profile_names
@@ -278,6 +279,7 @@ def install_root_launcher(home, *, script="env.sh"):
         "update.sh": ("update", "update.sh", "Run ./update.sh to update the Hermes Kanban deployment."),
         "session.sh": ("session", "workflow/session.sh", "Run ./session.sh to open a project session."),
         "quota.sh": ("quota", "quota.sh", "Run ./quota.sh to show the current Codex quota."),
+        "setup.sh": ("setup", "setup.sh", "Run ./setup.sh to configure workers and cron."),
     }[script]
     launcher = parent / script
     template_script = f".hermes-local/kanban-workflow/{script}"
@@ -346,7 +348,7 @@ def show_next_steps(settings_file, launcher=None):
 
 def model_settings(home, env, non_interactive):
     installed = set(installed_profile_names(home))
-    model_file = home / "kanban-workflow" / "default-codex-model"
+    model_file = home / "kanban-workflow" / CODEX_MODEL_FILE
     codex_default = "gpt-6.2-sol"
     saved_codex = model_file.is_file()
     codex = (model_file.read_text().strip() if saved_codex else "") or codex_default
@@ -641,6 +643,10 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
         if setup:
             settings, models, codex_model = setup_settings(home, env, non_interactive)
             approvals = desired_approvals(home)
+            if not non_interactive and not (home / "kanban-workflow" / CODEX_MODEL_FILE).exists():
+                from project_setup import select_initial_workers
+
+                select_initial_workers(checkout, ask, yes_no)
             refresh_workflow(root, env, models, codex_model)
             configure_approvals(root, approvals)
             if not settings_file.is_file() or read_dashboard_settings(settings_file) != settings:
@@ -648,7 +654,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
         else:
             refresh_workflow(root, env)
         launcher = install_root_launcher(home)
-        for script in ("update.sh", "session.sh", "quota.sh"):
+        for script in ("update.sh", "session.sh", "quota.sh", "setup.sh"):
             install_root_launcher(home, script=script)
         protect_if_deployed(TEMPLATE, root, home)
         configure_cron_jobs(root)
