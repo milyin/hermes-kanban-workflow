@@ -67,13 +67,21 @@ class WorkerSandboxTest(unittest.TestCase):
             self.assertIn("features.network_proxy=true", overrides)
             settings = next(value.partition("=")[2] for value in overrides if value.startswith(f"permissions.{profile}="))
             expected_network = {**network, "domains": dict(sorted(domains.items())),
-                                "mode": "full", "allow_upstream_proxy": False}
+                                "mode": "full", "allow_upstream_proxy": False,
+                                "dangerously_allow_all_unix_sockets": True}
             self.assertIn(f'"network" = {toml_table(expected_network)}', settings)
             self.assertIn(f"permissions.{old_profile}={settings}", overrides)
             for purpose in ({"inspect_only": True}, {"evidence_paths": [project / "pinned"]}):
                 _, restricted = launch_configuration(policy, home, project, **purpose)
                 self.assertIn('"enabled" = false', "\n".join(restricted))
                 self.assertIn("features.network_proxy=false", restricted)
+                self.assertNotIn('"dangerously_allow_all_unix_sockets"', "\n".join(restricted))
+
+    def test_network_disabled_does_not_grant_unix_sockets(self):
+        with TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            _, overrides = launch_configuration(DEFAULT_POLICY, home, home / "card")
+            self.assertNotIn('"dangerously_allow_all_unix_sockets"', "\n".join(overrides))
 
     def test_rejects_executable_fields_and_non_hosts(self):
         for policy in ({**DEFAULT_POLICY, "hooks": {}},
