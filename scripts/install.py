@@ -19,6 +19,7 @@ sys.path.insert(1, str(TEMPLATE / "workflow"))
 
 from command_approvals import desired_approvals, reconcile_approvals
 from cron_setup import ensure_default_jobs
+from github_app import load_config as load_app_config, private_file
 from github_app_setup import (PROJECT_KEY, configure_github_app, read_project_config, validate_private_key,
                               validate_project_config)
 from hermes_dashboard import (PORT_ENV, DashboardPortInUse, dashboard_running, parse_port,
@@ -31,6 +32,7 @@ from project import (github_repo, require_dedicated_install_parent, validate_git
                      write_runtime_text)
 from project_policy import project_repositories
 from field_service_settings import SETTINGS as FIELD_SERVICE_SETTINGS, directions
+from profile_github import is_preapproved_push, repository_for_url, scratch_transport
 from profile_names import installed_profile_names
 from runtime_packages import profile_distributions, write_atomic
 from template_guard import protect_if_deployed
@@ -458,6 +460,36 @@ def select_github_app(home):
         print("GitHub App publication is unavailable until a host PEM key is installed.")
 
 
+def report_approval_prerequisites(home, desired):
+    pushes = {}
+    for profile, rules in desired.items():
+        for rule in rules:
+            try:
+                args = shlex.split(rule)
+            except ValueError:
+                continue
+            if args and args[0] == "git" and is_preapproved_push(args[1:]):
+                pushes.setdefault(profile, set()).add(repository_for_url(args[3]))
+    if not pushes:
+        return
+
+    try:
+        scratch = scratch_transport(home)
+        if scratch is not None:
+            profiles = [profile for profile, repositories in pushes.items()
+                        if repositories - {scratch[0]}]
+        else:
+            config = load_app_config(home / "kanban-workflow/github-app.yaml")
+            private_file(config["private_key"])
+            profiles = []
+    except (OSError, ValueError):
+        profiles = list(pushes)
+    if profiles:
+        print("GitHub App publication prerequisite for approved pushes "
+              f"({', '.join(profiles)}): configure deployment App settings and a host PEM key, "
+              "or supply the managed scratch credential for the test destination.")
+
+
 def configure_approvals(root, desired):
     reconcile_approvals(root, desired)
     print("Project command approvals:")
@@ -466,6 +498,7 @@ def configure_approvals(root, desired):
     for profile, rules in desired.items():
         for rule in rules:
             print(f"  {profile}: {rule}")
+    report_approval_prerequisites(deployment_home(root), desired)
 
 
 def configure_cron_jobs(root):

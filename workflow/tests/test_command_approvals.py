@@ -160,6 +160,28 @@ class CommandApprovalsTest(unittest.TestCase):
         self.assertEqual(["operator-fixture"], self.allowlist("architect"))
         self.assertEqual(["developer-fixture"], self.allowlist("developer"))
 
+    def test_unattended_init_reports_github_push_prerequisites_separately(self):
+        rule = "git push -- https://github.com/example/test.wiki.git HEAD:master"
+        diagnostic = "GitHub App publication prerequisite for approved pushes (architect)"
+        self.project_approvals({"architect": [rule], "developer": [RULE]})
+        output = self.run_init(["--non-interactive", "--workflow-repo", ""])
+        self.assertIn(f"  architect: {rule}", output)
+        self.assertIn(diagnostic, output)
+        self.assertEqual([rule], self.allowlist("architect"))
+
+        settings = self.root / install.WORKPROMPTS_NAME / "github-app.yaml"
+        settings.write_text(json.dumps({"slug": "fixture-app", "app_id": 123,
+                                        "repositories": ["example/test"]}))
+        self.assertIn(diagnostic, self.run_init(["--non-interactive"]))
+        host_key = self.home / install.PROJECT_KEY
+        host_key.parent.mkdir(mode=0o700, exist_ok=True)
+        host_key.write_text("Synthetic key placeholder; setup does not mint a token.\n")
+        host_key.chmod(0o600)
+        output = self.run_init(["--non-interactive"])
+        self.assertIn(f"  architect: {rule}", output)
+        self.assertNotIn(diagnostic, output)
+        self.assertEqual([rule], self.allowlist("architect"))
+
     def test_configured_field_service_capture_and_refresh_preserve_only_prompt_edits(self):
         def git(*args):
             return subprocess.check_output(["git", "-C", self.template, *args], text=True).strip()

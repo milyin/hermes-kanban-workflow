@@ -270,6 +270,11 @@ def codex_environment(environment, home, *, require_app=False, repository=None):
         ))
 
 
+def is_preapproved_push(args):
+    return (args[:2] == ["push", "--"] and len(args) == 4
+            and PUSH_URL.fullmatch(args[2]) is not None and PUSH_REF.fullmatch(args[3]) is not None)
+
+
 def cli(home, name, args):
     import github_app
 
@@ -277,8 +282,7 @@ def cli(home, name, args):
     binary = shutil.which(name, path=real_path)
     if not binary:
         raise ValueError(f"Install {name} on the Hermes host")
-    approved_push = (name == "git" and args[:2] == ["push", "--"] and len(args) == 4
-                     and PUSH_URL.fullmatch(args[2]) and PUSH_REF.fullmatch(args[3]))
+    approved_push = name == "git" and is_preapproved_push(args)
     scratch = scratch_transport(home)
     configured = scratch is not None or github_app.configured(home)
     if approved_push and not configured:
