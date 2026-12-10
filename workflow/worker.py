@@ -145,7 +145,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
     use_app = configured(home) or bool(thread and thread.get("github_app_required"))
     environment = codex_env(workspace, managed=True, named_worker=True)
     if agent == "copilot":
-        copilot_token = environment.pop(LOGIN_TOKEN, "")
+        copilot_token = os.environ.get(LOGIN_TOKEN, "")
         environment = isolated_environment(environment, github=False)
     scratch = scratch_repository(home) if use_app else None
     repositories = {repository_for_url(url) for url in links["repositories"]}

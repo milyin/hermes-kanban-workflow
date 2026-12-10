@@ -120,7 +120,23 @@ From the installation directory, show or update a profile’s worker preset. Cha
 
 These settings control the named worker. Hermes profile models still come from the Hermes profile configuration. Preset changes take effect on the next dispatch and are synchronized like other project workflow edits.
 
-Copilot requires GitHub Copilot CLI 1.0.124 or later and Linux with a working bubblewrap sandbox. Network-enabled runs also require the Copilot CLI sandbox’s Linux networking dependencies. Supply a Copilot-authorized `COPILOT_GITHUB_TOKEN` to the gateway’s process environment. The adapter uses a private, temporary Copilot home and keeps the model token out of shell tools. The deployment GitHub App still supplies the identity for GitHub operations. Copilot runs one unattended turn per dispatch and saves its final response for `session.sh`. Live viewing and interactive control are available on Codex.
+Copilot requires GitHub Copilot CLI 1.0.124 or later and Linux with a working bubblewrap sandbox. Network-enabled runs also require the Copilot CLI sandbox’s Linux networking dependencies.
+
+Ask the host administrator to include these keys in `/etc/github-copilot/managed-settings.json`. The file and its parent directories must be root-owned and protected against modification by other users. Copilot loads this policy at startup and blocks the turn if it cannot enforce the sandbox. Workflow setup leaves device policy under administrator control.
+
+```json
+{
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowBypass": false
+  }
+}
+```
+
+[Deploy Copilot managed settings](https://docs.github.com/en/copilot/how-tos/administer-copilot/manage-for-enterprise/use-managed-settings/deploy-managed-settings)
+
+Supply a Copilot-authorized `COPILOT_GITHUB_TOKEN` to the gateway’s process environment. The adapter uses a private, temporary Copilot home and keeps the model token out of shell tools. The deployment GitHub App still supplies the identity for GitHub operations. Copilot runs one unattended turn per dispatch and saves its final response for `session.sh`. Live viewing and interactive control are available on Codex.
 
 Use the card’s Worker links section to point the worker at the current task. Put project-wide worker instructions in the worker preset and requirements for a single task in the linked issue or PR. [Card links and worker results](WORKFLOW.md#card-links-and-worker-results)
 

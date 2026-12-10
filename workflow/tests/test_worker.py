@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 from contextlib import closing, nullcontext
 from pathlib import Path
@@ -60,15 +61,18 @@ class WorkerRunTest(unittest.TestCase):
             client.start_turn.return_value = "initial"
             client.open_thread.return_value = "thread"
             client.messages = {"initial": json.dumps({"status": "approved", "links": None, "reason": None})}
-            with patch.object(worker, "worker_preset", return_value=("codex", "model", "Review policy")), \
+            with patch.dict(os.environ, {"COPILOT_GITHUB_TOKEN": "synthetic-copilot-token"}), \
+                    patch.object(worker, "worker_preset", return_value=("codex", "model", "Review policy")), \
                     patch.object(worker, "configured", return_value=False), \
                     patch.object(worker, "private_paths", return_value=()), \
                     patch.object(worker, "worker_sandbox_policy", return_value=None), \
                     patch.object(worker, "launch_configuration", return_value=("profile", ())), \
-                    patch.object(worker, "codex_environment", return_value=nullcontext({})), \
-                    patch.object(worker, "app_server", return_value=nullcontext((client, root / "socket"))), \
+                    patch.object(worker, "codex_environment",
+                                 side_effect=lambda environment, *_args, **_kwargs: nullcontext(environment)), \
+                    patch.object(worker, "app_server", return_value=nullcontext((client, root / "socket"))) as server, \
                     patch.object(worker, "wait_for_handoff", return_value=True):
                 result, metadata = worker.execute(args, "reviewer", root, root, root, card_links(BODY), Mock())
+            self.assertNotIn("COPILOT_GITHUB_TOKEN", server.call_args.args[1])
             self.assertEqual("operator_intervened", result["status"])
             self.assertEqual({}, metadata)
             prompt = client.start_turn.call_args.args[2]

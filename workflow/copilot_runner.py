@@ -7,21 +7,51 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 
 from codex_session import WorkflowError, signal_group
 from profile_github import INSTALLATION_TOKENS
+from worker_contract import unique_fields
 from worker_sandbox import validate_policy
 
 
 MIN_VERSION = (1, 0, 124)
 LOGIN_TOKEN = "COPILOT_GITHUB_TOKEN"
+MANAGED_SETTINGS = Path("/etc/github-copilot/managed-settings.json")
 SANDBOX_ERROR = re.compile(
     r"sandbox[^\n]*(?:unavailable|unsupported|not supported|not enabled|failed to (?:start|initialize))",
     re.IGNORECASE,
 )
+
+
+def reject_non_json_constant(value):
+    raise ValueError(f"Invalid JSON constant {value}")
+
+
+def require_managed_sandbox():
+    # The CLI consumes this root-controlled policy at startup. The workspace probe
+    # and user settings alone cannot make Copilot refuse a failed sandbox.
+    diagnostic = (
+        f"Managed Copilot isolation requires an administrator policy at {MANAGED_SETTINGS} with "
+        "sandbox.enabled and sandbox.failIfUnavailable set to true and sandbox.allowBypass set to false"
+    )
+    try:
+        for path in reversed((MANAGED_SETTINGS, *MANAGED_SETTINGS.parents)):
+            entry = path.lstat()
+            regular = stat.S_ISREG if path == MANAGED_SETTINGS else stat.S_ISDIR
+            if entry.st_uid != 0 or entry.st_mode & 0o022 or not regular(entry.st_mode):
+                raise ValueError(f"Expected a root-owned policy path protected from group and other writes at {path}")
+        settings = json.loads(MANAGED_SETTINGS.read_text(encoding="utf-8"), object_pairs_hook=unique_fields,
+                              parse_constant=reject_non_json_constant)
+    except (OSError, ValueError, WorkflowError) as error:
+        raise WorkflowError(f"{diagnostic} ({error})") from error
+    sandbox = settings.get("sandbox") if isinstance(settings, dict) else None
+    if (not isinstance(sandbox, dict) or "overridable" in sandbox or sandbox.get("enabled") is not True
+            or sandbox.get("failIfUnavailable") is not True or sandbox.get("allowBypass") is not False):
+        raise WorkflowError(diagnostic)
 
 
 def check_cli(env, token):
@@ -123,6 +153,7 @@ def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, privat
                    "--disable-builtin-mcps", "--disable-mcp-server=computer-use", "--sync-session=off",
                    "--trust-folder", "--sandbox", "--disallow-temp-dir", "--available-tools=bash",
                    "--allow-tool=shell", f"--secret-env-vars={LOGIN_TOKEN}"]
+        require_managed_sandbox()
         log = run_dir / "copilot.log"
         with log.open("wb") as errors, subprocess.Popen(
             command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
