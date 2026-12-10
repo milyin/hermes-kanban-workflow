@@ -2,10 +2,11 @@
 check_quota: false
 
 modes:
-  plan: [toolset:kanban, toolset:terminal, toolset:file, toolset:skills, hermes_project_memory]
-  cards: [toolset:kanban, toolset:terminal, toolset:file, toolset:skills, hermes_project_memory]
-  coordinate: [toolset:kanban, toolset:terminal, toolset:file, toolset:skills, toolset:hermes_kanban_delivery, hermes_project_memory]
-  memory: [toolset:skills, hermes_project_memory]
+  plan: ['toolset:kanban', 'toolset:terminal', 'toolset:file', 'toolset:skills', hermes_project_memory]
+  cards: ['toolset:kanban', 'toolset:terminal', 'toolset:file', 'toolset:skills', hermes_project_memory]
+  coordinate: ['toolset:kanban', 'toolset:terminal', 'toolset:file', 'toolset:skills', 'toolset:hermes_kanban_delivery', hermes_project_memory]
+  memory: ['toolset:skills', hermes_project_memory]
+  reviewer-memory: ['toolset:kanban', 'toolset:terminal', 'toolset:skills', hermes_project_memory]
 
 jobs:
   strategic:
@@ -25,11 +26,11 @@ jobs:
         prompts: [cron-prompts/memory.md]
       developer-memory:
         profile: developer
-        mode: memory
+        mode: reviewer-memory
         prompts: [cron-prompts/memory.md]
       reviewer-memory:
         profile: reviewer
-        mode: memory
+        mode: reviewer-memory
         prompts: [cron-prompts/memory.md]
   tactical:
     schedule: "5 */6 * * *"
