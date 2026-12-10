@@ -151,7 +151,7 @@ class ExternalLayoutTest(unittest.TestCase):
                "HERMES_HOME": str(other), "HERMES_KANBAN_HOME": str(other), "HERMES_KANBAN_WORKSPACE": str(other.parent),
                "CODEX_HOME": str(other / "codex"), "HERMES_KANBAN_BOARD": "wrong-board",
                "HERMES_KANBAN_DB": str(other / "wrong.db"), "HERMES_KANBAN_TASK": "t_999"}
-        for args in ([], ["--board", "custom"], ["--board=custom"]):
+        for args in ([], ["--board", "custom"], ["--board=custom", "--take"]):
             with self.subTest(args=args):
                 session = subprocess.run(
                     [str(script), "--deployment-root", str(self.parent), "developer", "t_123", *args],
@@ -176,8 +176,9 @@ class ExternalLayoutTest(unittest.TestCase):
                 self.assertEqual(code, result.returncode)
                 self.assertIn("Usage:", result.stderr if code else result.stdout)
                 if len(args) >= 2:
-                    self.assertEqual("Usage: ./session.sh <worker> <card-id> [--board <board>]\n",
-                                     result.stderr if code else result.stdout)
+                    output = result.stderr if code else result.stdout
+                    self.assertIn("Usage: ./session.sh <worker> <card-id> [--board <board>] [--take]\n", output)
+                    self.assertIn("View the live or saved transcript by default.", output)
         command = [script, "--deployment-root", str(self.parent), "developer", "t_123", "--board", "custom"]
         unbound = subprocess.run(command, text=True, capture_output=True)
         self.assertEqual(1, unbound.returncode)

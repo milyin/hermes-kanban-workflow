@@ -95,7 +95,7 @@ The board uses the slug set by `board` in the workflow checkout's `board.yaml`, 
   --body 'Read the project plan and identify the next deliverable.'
 ```
 
-Run `./session.sh WORKER CARD_ID` from the installation directory to attach to a live worker or resume that worker’s saved thread. A session reopened after scratch cleanup uses a separate operator workspace. Record scope decisions in the linked issue or PR and return the card to Ready after the discussion.
+Run `./session.sh WORKER CARD_ID` from the installation directory to view a named worker’s transcript. Use `--take` to attach interactively or resume the worker’s saved thread. If the original scratch directory has been cleaned up, `--take` uses a separate operator workspace. Record scope decisions in the linked issue or PR and return the card to Ready after the discussion.
 
 ### Configure named workers
 

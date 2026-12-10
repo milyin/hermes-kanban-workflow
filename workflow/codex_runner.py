@@ -736,7 +736,7 @@ def attach_live(directory):
         os.execvpe("codex", ["codex", "--remote", f"unix://{live['socket']}", "resume", live["thread_id"]], env)
 
 
-def resume_saved(directory, lease, *, operator_workspace=None, operator_prompt=None, private_paths=()):
+def resume_saved(directory, lease, *, operator_workspace=None, private_paths=()):
     thread = load(directory / "thread.json")
     if not thread or not thread.get("started", True):
         raise WorkflowError("This card has no saved Codex thread")
@@ -767,8 +767,6 @@ def resume_saved(directory, lease, *, operator_workspace=None, operator_prompt=N
     with codex_environment(environment, home, require_app=require_app) as env:
         # Keep the credentials and card lock valid until the interactive client exits.
         command = ["codex", "resume", *options, "-C", str(workspace), thread["thread_id"]]
-        if operator_prompt is not None:
-            command.append(operator_prompt)
         result = subprocess.run(command, env=env, pass_fds=(lease.fileno(),))
     return result.returncode if result.returncode >= 0 else 128 - result.returncode
 

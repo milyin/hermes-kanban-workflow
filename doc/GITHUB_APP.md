@@ -38,7 +38,7 @@ Use `gh issue`, `gh pr`, and `gh api` directly in profiles that previously used 
 
 ## Verify App access after reopening Codex
 
-Give the App access to a disposable private repository. Run these read-only commands inside a fresh managed Codex run. After the app server stops, use `./session.sh developer CARD_ID` from the installation directory to reopen the same thread and repeat the commands inside Codex.
+Give the App access to a disposable private repository. Run these read-only commands inside a fresh managed Codex run. After the app server stops, use `./session.sh developer CARD_ID --take` from the installation directory to reopen the same thread and repeat the commands inside Codex.
 
 ```sh
 gh api --paginate /installation/repositories --jq '.repositories[].full_name'
