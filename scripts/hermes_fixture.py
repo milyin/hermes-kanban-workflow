@@ -206,13 +206,33 @@ def run(home, binary, scheduled, timeout):
                     result = jobs()[0]
                     print(f"{SCHEDULE_REPLY} Cron {result['id']} reported ok at {result['last_run_at']}.")
         finally:
-            try:
-                if resumed:
-                    cli("-p", "default", "cron", "pause", proxy["id"])
-            finally:
-                if gateway is not None:
-                    stop_gateway(gateway)
-                profile.write_bytes(original)
+            with defer_sigterm():
+                try:
+                    if resumed:
+                        cli("-p", "default", "cron", "pause", proxy["id"])
+                finally:
+                    try:
+                        if gateway is not None:
+                            stop_gateway(gateway)
+                    finally:
+                        profile.write_bytes(original)
+
+
+@contextmanager
+def defer_sigterm():
+    interrupted = False
+
+    def remember(_signum, _frame):
+        nonlocal interrupted
+        interrupted = True
+
+    previous = signal.signal(signal.SIGTERM, remember)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    if interrupted:
+        raise KeyboardInterrupt
 
 
 def terminate(_signum, _frame):

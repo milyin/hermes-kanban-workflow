@@ -32,6 +32,9 @@ args = sys.argv[1:]
 
 if args == ["gateway", "run"]:
     def stop(signum, frame):
+        (root / "gateway-shutdown-started").touch()
+        if (root / "delay-gateway-shutdown").exists():
+            time.sleep(1)
         (root / "gateway-stopped").touch()
         sys.exit(0)
 
@@ -132,6 +135,16 @@ class HarnessTest(unittest.TestCase):
     def test_sigterm_pauses_schedule_and_restores_fixture(self):
         process = self.launch("--scheduled")
         self.wait_for_file("proxy-resumed", process)
+        process.send_signal(signal.SIGTERM)
+        output, _ = process.communicate(timeout=10)
+        self.assertEqual(130, process.returncode, output)
+        self.assert_restored()
+
+
+    def test_sigterm_during_gateway_shutdown_finishes_cleanup(self):
+        (self.root / "delay-gateway-shutdown").touch()
+        process = self.launch()
+        self.wait_for_file("gateway-shutdown-started", process)
         process.send_signal(signal.SIGTERM)
         output, _ = process.communicate(timeout=10)
         self.assertEqual(130, process.returncode, output)
