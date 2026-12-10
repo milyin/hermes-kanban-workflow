@@ -1,5 +1,6 @@
 # Copyright (c) 2026
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,9 @@ SCRIPTS = WORKFLOW.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(WORKFLOW))
 
+import role_evidence
 import role_plugin
+import roles
 import kanban
 from evidence_only import REQUEST_FILE
 from runtime_packages import deploy, prepare
@@ -25,6 +28,119 @@ import workprompts
 
 @unittest.skipUnless(os.environ.get("TEST_HERMES_PROJECT_CLI") == "1", "requires native Hermes")
 class KanbanConflictReopenTest(unittest.TestCase):
+    def test_escalation_holds_each_dispatchable_lane_until_explicit_release(self):
+        from gateway.kanban_watchers_dispatcher import _KanbanDispatcher, _resolve_dispatcher_settings
+        from hermes_cli import kanban_db as board, kanban_db_connect, kanban_db_dispatch as native
+
+        with tempfile.TemporaryDirectory() as area, patch.dict(os.environ, {"HERMES_HOME": area}):
+            path = Path(area) / "kanban.db"
+            gateway = _KanbanDispatcher(board, _resolve_dispatcher_settings({}, board))
+            with kanban_db_connect.connect_closing(db_path=path) as connection:
+                parent = board.create_task(connection, title="Prerequisite", initial_status="blocked")
+                self.assertTrue(board.block_task(connection, parent, kind="needs_input"))
+                cards = {
+                    "todo": board.create_task(connection, title="Dependent", assignee="developer", parents=[parent]),
+                    "ready": board.create_task(connection, title="Ready", assignee="developer"),
+                    "scheduled": board.create_task(connection, title="Scheduled", assignee="developer"),
+                    "review": board.create_task(connection, title="Review", assignee="developer"),
+                    "triage": board.create_task(connection, title="Triage", assignee="developer", triage=True),
+                }
+                self.assertTrue(board.schedule_task(connection, cards["scheduled"], until="2020-01-01T00:00:00Z"))
+                self.assertTrue(board.request_review(connection, cards["review"], reviewer="reviewer", summary="Synthetic"))
+                spawned = []
+
+                def launch(task, *_):
+                    spawned.append((task.id, task.assignee))
+
+                with patch.object(roles, "policy", return_value={"board": "default"}), \
+                        patch.object(roles, "references_db", return_value=path), \
+                        patch.object(native, "_profile_exists_fn", return_value=lambda _: True), \
+                        patch.object(native, "_default_spawn", side_effect=launch):
+                    for lane, card in cards.items():
+                        self.assertEqual(lane, board.get_task(connection, card).status)
+                        args = SimpleNamespace(action="escalate", card=card, profile="coordinator",
+                                               question="Confirm the plan", recommendation="Keep the draft",
+                                               after_reply="Resume the existing work")
+                        self.assertTrue(roles.escalate(args)["held"])
+                        roles.escalate(args)
+                        updated = board.get_task(connection, card)
+                        self.assertTrue(updated.title.startswith(roles.MARKER))
+                        self.assertEqual("triage" if lane == "triage" else "blocked", updated.status)
+                        self.assertEqual(1, connection.execute(
+                            "SELECT count(*) FROM task_comments WHERE task_id = ?", (card,),
+                        ).fetchone()[0])
+                    self.assertTrue(board.complete_task(connection, parent, force=True, summary="Prerequisite satisfied"))
+                    for _ in range(2):
+                        gateway.tick_once_for_board("default")
+                    self.assertEqual([], spawned)
+
+                    for lane in ["todo", "ready", "scheduled", "review"]:
+                        self.assertTrue(board.unblock_task(connection, cards[lane]))
+                    gateway.tick_once_for_board("default")
+                    self.assertCountEqual(
+                        [(cards[lane], "reviewer" if lane == "review" else "developer")
+                         for lane in ("todo", "ready", "scheduled", "review")], spawned,
+                    )
+                    self.assertEqual("triage", board.get_task(connection, cards["triage"]).status)
+
+    def test_stack_recovery_exposes_only_the_developer_queue_to_gateway_ticks(self):
+        from gateway.kanban_watchers_dispatcher import _KanbanDispatcher, _resolve_dispatcher_settings
+        from hermes_cli import kanban_db as board, kanban_db_connect, kanban_db_dispatch as native
+
+        with tempfile.TemporaryDirectory() as area, patch.dict(os.environ, {"HERMES_HOME": area}):
+            path = Path(area) / "kanban.db"
+            gateway = _KanbanDispatcher(board, _resolve_dispatcher_settings({}, board))
+            with kanban_db_connect.connect_closing(db_path=path) as connection:
+                card = board.create_task(connection, title="Stacked draft", assignee="developer")
+                run = board.claim_task(connection, card).current_run_id
+                metadata = {"pull_requests": [{"stack_parent": "t_a", "target": "main"}]}
+                self.assertTrue(board.request_review(connection, card, reviewer="reviewer",
+                                                     expected_run_id=run, metadata=metadata))
+                review = board.claim_review_task(connection, card).current_run_id
+                self.assertTrue(board.block_task(connection, card, expected_run_id=review,
+                                                 reason=role_evidence.STACK_REVIEW_ACCEPTED))
+                snapshot = {"task": {"status": "blocked", "assignee": "reviewer"}, "events": [],
+                            "runs": [{"id": run, "outcome": "review_requested", "profile": "developer",
+                                      "metadata": metadata},
+                                     {"id": review, "outcome": "blocked", "profile": "reviewer",
+                                      "summary": role_evidence.STACK_REVIEW_ACCEPTED}]}
+                launched = []
+
+                def launch(task, *_):
+                    launched.append(task.assignee)
+
+                @contextmanager
+                def tick_at_boundary(database):
+                    gateway.tick_once_for_board("default")
+                    self.assertEqual([], launched)
+                    with kanban.board_write(database) as db:
+                        yield db
+                        # A separate native connection reads the old parked state until commit.
+                        self.assertEqual("blocked", board.get_task(connection, card).status)
+                    gateway.tick_once_for_board("default")
+
+                def tick_after_legacy_unblock(*_):
+                    board.unblock_task(connection, card)
+                    gateway.tick_once_for_board("default")
+
+                with patch.object(role_evidence, "policy", return_value={"board": "default"}), \
+                        patch.object(role_evidence, "show", return_value=snapshot), \
+                        patch.object(role_evidence, "references_db", return_value=path), \
+                        patch.object(role_evidence, "board_write", tick_at_boundary), \
+                        patch.object(role_evidence, "kanban", side_effect=tick_after_legacy_unblock) as legacy, \
+                        patch.object(kanban, "verified_stack_base"), \
+                        patch.object(native, "_profile_exists_fn", return_value=lambda _: True), \
+                        patch.object(native, "_default_spawn", side_effect=launch):
+                    connection.execute("UPDATE tasks SET title = ? WHERE id = ?", (roles.MARKER + "Fixture hold", card))
+                    with self.assertRaisesRegex(roles.WorkflowError, "explicitly held"):
+                        role_evidence.resume_stack(SimpleNamespace(card=card))
+                    connection.execute("UPDATE tasks SET title = 'Stacked draft' WHERE id = ?", (card,))
+                    result = role_evidence.resume_stack(SimpleNamespace(card=card))
+                legacy.assert_not_called()
+                self.assertEqual(("ready", "developer"), (result["status"], result["assignee"]))
+                self.assertEqual(["developer"], launched)
+                self.assertEqual("developer", board.latest_run(connection, card).profile)
+
     def test_native_dispatch_keeps_active_pr_guard_with_evidence_request(self):
         from hermes_cli import kanban_db as board, kanban_db_connect
         from hermes_cli import kanban_db_dispatch as dispatcher

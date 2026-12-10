@@ -15,7 +15,8 @@ from websockets.exceptions import WebSocketException
 
 from board_settings import board_settings
 from codex_session import WorkflowError
-from kanban import (CARD_PATTERN, SESSION_RESTART, card_dir, emit, hermes_home, load, lock,
+from kanban import (CARD_PATTERN, SESSION_RESTART, board_comment, board_event, board_write, card_dir,
+                    emit, hermes_home, load, lock,
                     pending_session_restart, references_db, save, saved_thread, workprompt_context,
                     workprompt_repository, workprompt_snapshot)
 from profile_names import installed_profile_names, profile_name
@@ -97,33 +98,75 @@ def review_target(card, implementer):
     return target
 
 
+def hold_card(db, card, task, reason):
+    status = task["status"]
+    if status == "triage":
+        return
+    if status == "blocked":
+        prior = db.execute(
+            "SELECT kind FROM task_events WHERE task_id = ? AND kind IN ('blocked', 'unblocked') "
+            "ORDER BY id DESC LIMIT 1", (card,),
+        ).fetchone()
+        if prior and prior["kind"] == "blocked":
+            return
+
+    # Hermes restores the review queue from the newest lifecycle event on unblock.
+    source = status
+    if status in {"todo", "blocked"}:
+        latest = db.execute(
+            "SELECT payload FROM task_events WHERE task_id = ? AND kind IN "
+            "('blocked', 'block_loop_detected', 'dependency_wait', 'gave_up', 'unblocked', "
+            "'changes_requested', 'review_reopened', 'status', 'reclaimed', 'stale', "
+            "'timed_out', 'crashed', 'spawn_failed', 'rate_limited') ORDER BY id DESC LIMIT 1",
+            (card,),
+        ).fetchone()
+        try:
+            payload = json.loads(latest["payload"] or "{}") if latest else {}
+        except json.JSONDecodeError:
+            payload = {}
+        if isinstance(payload, dict) and any(
+            payload.get(key) == "review" for key in ("resume_status", "retry_status", "source_status")
+        ):
+            source = "review"
+
+    db.execute("UPDATE tasks SET status = 'blocked', block_kind = 'needs_input', "
+               "block_recurrences = MAX(1, block_recurrences), scheduled_until = NULL WHERE id = ?", (card,))
+    board_event(db, card, "blocked", {"kind": "needs_input", "source_status": source, "reason": reason})
+
+
 def escalate(args):
-    card = show(args.card)
-    title = card["task"]["title"]
-    if args.action == "clear-escalation":
-        if title.startswith(MARKER):
-            kanban("edit", args.card, "--title=" + title.removeprefix(MARKER))
-        return show(args.card)["task"]
-    if card["task"]["status"] not in {"triage", "todo", "ready", "scheduled", "blocked", "review"}:
-        raise WorkflowError("Escalation requires a settled, unfinished card")
-    message = (f"{MARKER}{args.question}\n\nRecommendation: {args.recommendation}"
-               f"\n\nAfter your reply: {args.after_reply}")
-    if card["task"]["status"] == "ready":
-        kanban("block", "--kind", "needs_input", "--", args.card)
-    if not title.startswith(MARKER):
-        kanban("edit", args.card, "--title=" + MARKER + title)
-    latest = show(args.card)
-    last_escalation = next((comment for comment in reversed(latest["comments"])
-                            if comment["body"].startswith(MARKER)), {})
-    if last_escalation.get("body") != message or not title.startswith(MARKER):
-        kanban("comment", "--author", args.profile or "operator", "--", args.card, message)
-    updated = show(args.card)
-    if not updated["task"]["title"].startswith(MARKER):
-        raise WorkflowError("The escalation title was not confirmed by the board")
-    result = {"task": updated["task"], "blocked": updated["task"]["status"] == "blocked"}
-    if not result["blocked"]:
-        result["lane_detail"] = "Hermes cannot move this lane directly to Blocked. The operator question is recorded."
-    return result
+    database = references_db(SimpleNamespace(board=policy()["board"], card=args.card))
+    with board_write(database) as db:
+        task = db.execute("SELECT title, status, claim_lock, current_run_id FROM tasks WHERE id = ?",
+                          (args.card,)).fetchone()
+        if task is None:
+            raise WorkflowError("The card is unavailable")
+        title = task["title"]
+        marked = title.startswith(MARKER)
+        clearing = args.action == "clear-escalation"
+        if clearing:
+            updated_title = title.removeprefix(MARKER)
+        else:
+            if (task["status"] not in {"triage", "todo", "ready", "scheduled", "blocked", "review"}
+                    or task["claim_lock"] or task["current_run_id"] is not None):
+                raise WorkflowError("Escalation requires a settled, unfinished card")
+            message = (f"{MARKER}{args.question}\n\nRecommendation: {args.recommendation}"
+                       f"\n\nAfter your reply: {args.after_reply}")
+            hold_card(db, args.card, task, args.question)
+            updated_title = title if marked else MARKER + title
+            last = db.execute(
+                "SELECT body FROM task_comments WHERE task_id = ? AND body LIKE ? ORDER BY id DESC LIMIT 1",
+                (args.card, MARKER + "%"),
+            ).fetchone()
+            if not marked or not last or last["body"] != message:
+                board_comment(db, args.card, args.profile or "operator", message)
+        if title != updated_title:
+            db.execute("UPDATE tasks SET title = ? WHERE id = ?", (updated_title, args.card))
+            board_event(db, args.card, "edited", {"fields": ["title"]})
+        updated = dict(db.execute("SELECT * FROM tasks WHERE id = ?", (args.card,)).fetchone())
+    if clearing:
+        return updated
+    return {"task": updated, "held": True, "blocked": updated["status"] == "blocked"}
 
 
 def create(args):
