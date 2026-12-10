@@ -209,14 +209,14 @@ After editing general command declarations, rerun `install.sh init`. Setup remov
 
 ### Unattended GitHub Wiki reporting on upgrade
 
-Declare the literal Wiki push under each profile whose prompt uses it. Use the actual Wiki HTTPS URL and branch. Field Service does not infer a branch from the repository's default branch or grant an approval from a declaration alone.
+Declare the literal Wiki push under each profile whose prompt uses it. Use the actual Wiki HTTPS URL and a branch name or a fully qualified `refs/heads/` ref. Field Service does not infer a branch from the repository's default branch or grant an approval from a declaration alone.
 
 ```yaml
 architect:
   - 'git push -- https://github.com/example/project.wiki.git HEAD:master'
 ```
 
-`./update.sh` reports missing local approvals, profiles and GitHub App configuration for declared Wiki pushes. Run `./update.sh --check-wiki-reporting` to request the diagnostic before a declaration exists. To authorize this exact push on the deployment during an update, run:
+`./update.sh` reports missing local approvals, profiles and GitHub App configuration for declared Wiki pushes. If a committed profile prompt already contains a literal Wiki push, the updater can report the missing approval and show the matching declaration and opt-in command. Add that declaration before opting in. Run `./update.sh --check-wiki-reporting` to request a diagnostic when neither source specifies a push. To authorize this exact push on the deployment during an update, run:
 
 ```sh
 ./update.sh --approve-wiki-push https://github.com/example/project.wiki.git master

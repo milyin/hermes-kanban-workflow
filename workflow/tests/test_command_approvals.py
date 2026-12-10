@@ -214,6 +214,29 @@ class CommandApprovalsTest(unittest.TestCase):
         self.assertEqual(["operator-fixture"], self.allowlist("architect"))
         self.assertFalse((self.home / wiki_approvals.AUTHORIZATION).exists())
 
+    def test_first_upgrade_reports_legacy_prompt_push_without_granting_approval(self):
+        project = self.root / install.WORKPROMPTS_NAME
+        workprompts.initialize(project, templates={"architect": f"Publish reports with `{WIKI_RULE}`.\n"})
+        self.run_init(["--non-interactive", "--workflow-repo", ""])
+        for args in ([], ["--check-wiki-reporting"]):
+            with self.subTest(args=args):
+                output = self.upgrade(args)
+                self.assertIn("Local Wiki push approval missing for architect", output)
+                self.assertIn(f"Add `{WIKI_RULE}` under architect in command-approvals.yaml", output)
+                self.assertIn(f"./update.sh --approve-wiki-push {WIKI} master", output)
+                self.assertIn("Remote Wiki write access is unverified", output)
+                self.assertNotIn("Verified local Wiki push approval", output)
+                self.assertEqual([], self.allowlist("architect"))
+                self.assertFalse((project / command_approvals.SETTINGS).exists())
+                self.assertFalse((self.home / wiki_approvals.AUTHORIZATION).exists())
+
+        self.assertIn("Expected declaration", self.upgrade(WIKI_OPT_IN, status=1))
+        self.assertEqual([], self.allowlist("architect"))
+        self.project_approvals({"developer": [WIKI_RULE]})
+        self.assertIn("Local Wiki push approval missing for architect", self.upgrade(WIKI_OPT_IN))
+        self.assertEqual([], self.allowlist("architect"))
+        self.assertEqual([WIKI_RULE], self.allowlist("developer"))
+
     def test_upgrade_reconciles_exact_opt_in_for_newly_installed_profiles(self):
         self.run_init(["--non-interactive", "--workflow-repo", ""])
         other_branch = WIKI_RULE.replace("master", "main")
@@ -258,6 +281,19 @@ class CommandApprovalsTest(unittest.TestCase):
         self.assertIn("literal GitHub HTTPS Wiki URL",
                       self.upgrade(["--approve-wiki-push", WIKI.replace(".wiki.git", ".git"), "master"], status=1))
         self.assertFalse((self.home / wiki_approvals.AUTHORIZATION).exists())
+
+    def test_wiki_opt_in_only_accepts_branch_refs(self):
+        self.run_init(["--non-interactive", "--workflow-repo", ""])
+        refs = ("refs/tags/release", "refs/remotes/origin/release", "refs/heads/release")
+        self.project_approvals({"architect": [f"git push -- {WIKI} HEAD:{ref}" for ref in refs]})
+        for ref in refs[:2]:
+            with self.subTest(ref=ref):
+                output = self.upgrade(["--approve-wiki-push", WIKI, ref], status=1)
+                self.assertIn("a valid branch", output)
+                self.assertEqual([], self.allowlist("architect"))
+                self.assertFalse((self.home / wiki_approvals.AUTHORIZATION).exists())
+        self.upgrade(["--approve-wiki-push", WIKI, refs[2]])
+        self.assertEqual([f"git push -- {WIKI} HEAD:{refs[2]}"], self.allowlist("architect"))
 
     def test_field_service_can_opt_in_without_a_template_refresh(self):
         self.run_init(["--non-interactive", "--workflow-repo", ""])

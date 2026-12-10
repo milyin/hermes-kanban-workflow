@@ -2,6 +2,7 @@
 # Copyright (c) 2026
 
 import json
+import re
 import subprocess
 
 from command_approvals import (check_native_rules, desired_approvals, read_allowlist,
@@ -12,6 +13,7 @@ from profile_names import PROFILE_NAME, installed_profile_names
 from project import write_runtime_text
 from project_policy import read_yaml
 from runtime_packages import check_parents
+from workprompts import prompt_commit, read_prompt, registered_repository
 
 
 AUTHORIZATION = "kanban-workflow/wiki-approvals.json"
@@ -19,6 +21,7 @@ APPROVE = "--approve-wiki-push"
 CHECK = "--check-wiki-reporting"
 CONFIGURE = ("Declare the exact GitHub Wiki HTTPS push and its branch under the publishing profile "
              "in the project workflow's command-approvals.yaml.")
+PROMPT_PUSH = re.compile(r"(?<![\w-])git push -- (https://github\.com/[^\s`]+\.wiki\.git) HEAD:([^\s`]+)")
 
 
 def add_wiki_options(parser):
@@ -35,6 +38,8 @@ def wiki_update_args(args):
 
 
 def _wiki_push(url, branch):
+    if branch.startswith("refs/") and not branch.startswith("refs/heads/"):
+        return False
     args = ["push", "--", url, f"HEAD:{branch}"]
     if not (is_preapproved_push(args) and url.endswith(".wiki.git")
             and valid_repo(url[len(GITHUB) + 1:-len(".wiki.git")])):
@@ -60,6 +65,22 @@ def _wiki_rules(home):
     return rules, incomplete
 
 
+def _legacy_prompt_rules(home, profiles, declared):
+    """Discover literal pushes for diagnostics without granting prompt commands."""
+    repository = registered_repository(home)
+    if repository is None:
+        return {}
+    revision = prompt_commit(repository)
+    legacy = {}
+    for profile in profiles:
+        prompt = read_prompt(repository, profile, revision=revision, required=False)
+        for match in PROMPT_PUSH.finditer(prompt):
+            rule = match[0]
+            if profile not in declared.get(rule, ()) and _wiki_push(*match.groups()):
+                legacy.setdefault(rule, set()).add(profile)
+    return legacy
+
+
 def _authorization(home):
     path = home / AUTHORIZATION
     check_parents(home, path)
@@ -82,19 +103,22 @@ def reconcile_wiki_approvals(root, home, *, options=()):
         explicit = f"git push -- {url} HEAD:{branch}"
         if explicit not in rules:
             raise ValueError(CONFIGURE + f" Expected declaration: {explicit}")
-    if not rules and not incomplete and not options:
+    installed = installed_profile_names(home)
+    legacy = _legacy_prompt_rules(home, installed, rules)
+    reporting = {rule: sorted(set(rules.get(rule, ())) | legacy.get(rule, set()))
+                 for rule in dict.fromkeys((*rules, *legacy))}
+    if not reporting and not incomplete and not options:
         return
 
-    if incomplete or not rules:
+    if incomplete or not reporting:
         profiles = f" ({', '.join(sorted(incomplete))})" if incomplete else ""
         print(f"Unattended Wiki reporting needs configuration{profiles}. {CONFIGURE}")
-    if not rules:
+    if not reporting:
         return
 
     path, previous = _authorization(home)
-    installed = set(installed_profile_names(home))
-    publishing = {profile for profiles in rules.values() for profile in profiles}
-    current = {profile: read_allowlist(home, profile) for profile in sorted(installed & publishing)}
+    publishing = {profile for profiles in reporting.values() for profile in profiles}
+    current = {profile: read_allowlist(home, profile) for profile in installed if profile in publishing}
     authorized = dict(previous)
     additions = {}
     for rule, profiles in rules.items():
@@ -104,7 +128,7 @@ def reconcile_wiki_approvals(root, home, *, options=()):
         for profile in profiles:
             if profile in current and rule not in current[profile] and (rule == explicit or profile not in seen):
                 additions.setdefault(profile, []).append(rule)
-        authorized[rule] = sorted(seen | installed)
+        authorized[rule] = sorted(seen.union(installed))
 
     check_native_rules(root, additions)
     # Record profiles before writing allowlists. A missing entry after an interrupted
@@ -117,7 +141,7 @@ def reconcile_wiki_approvals(root, home, *, options=()):
         current[profile] = entries
 
     publication = {}
-    for rule, profiles in rules.items():
+    for rule, profiles in reporting.items():
         for profile in profiles:
             publication.setdefault(profile, []).append(rule)
         url, ref = rule.split(" ")[3:]
@@ -128,6 +152,9 @@ def reconcile_wiki_approvals(root, home, *, options=()):
             print(f"Wiki reporting profile prerequisite for {url} {ref}: install {', '.join(uninstalled)}.")
         if missing:
             print(f"Local Wiki push approval missing for {', '.join(missing)}.")
+            undeclared = [profile for profile in missing if profile in legacy.get(rule, ())]
+            if undeclared:
+                print(f"  Add `{rule}` under {', '.join(undeclared)} in command-approvals.yaml before opting in.")
         if missing or (uninstalled and rule not in authorized):
             print(f"  ./update.sh {APPROVE} {url} {ref[5:]}")
         if approved:
