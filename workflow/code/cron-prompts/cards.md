@@ -1,17 +1,17 @@
 <!-- Copyright (c) 2026 -->
 
-Use `gh` to read the Architect's prioritized issues, their current state, discussion, and dependencies. Compare them with the board, including blocked, active, delivered, and archived cards. Follow the priorities and dependencies recorded in the issues. Refer missing or conflicting scope back through the linked discussion.
+Use `gh` to read the prioritized issues, their current state, discussion, and dependencies. Compare them with the board, including blocked, active, delivered, and archived cards. Follow the priorities and dependencies recorded in the issues. Refer missing or conflicting scope back through the linked discussion.
 
-Verify every `NEEDS YOU:` marker before changing its card. Preserve explicit pauses, missing permissions, and outstanding prerequisites. Apply the Coordinator's linked-discussion and lane rules when a hold is resolved. Leave active claims and their evidence intact. Reprioritize pending cards in place, update their recorded dependencies, and archive settled pending cards whose source makes them obsolete. Check dependents before archiving so a real prerequisite cannot be bypassed.
+Verify every `NEEDS YOU:` marker before changing its card. Preserve explicit pauses, missing permissions, and outstanding prerequisites. Apply the linked-discussion and lane rules when a hold is resolved. Leave active claims and their evidence intact. Reprioritize pending cards in place, update their recorded dependencies, and archive settled pending cards whose source makes them obsolete. Check dependents before archiving so a real prerequisite cannot be bypassed.
 
 Aim for 5–10 Ready cards when there is enough independent, actionable work. Exclude held, dependency-blocked, and already active work from the Ready count and accept a smaller queue when appropriate. Reuse a card linked to the same issue before creating one. For a new issue card, use the lowercased `owner/repo#number` as the stable key across ticks, title changes, and retries.
 
-Use the workflow command below to enter an actionable issue in the native queue with the recorded priority and dependencies. Check that the issue or PR already records the scope, acceptance criteria, and any target branch. Give the card a short title or `## Purpose` and a `## Worker links` section with typed Markdown link bullets: `- Repository: [label](URL)`, `- Issue: [label](URL)`, `- Pull request: [label](URL)`, or `- Wiki page: [label](URL)`. Keep only links needed for implementation and review and follow the Coordinator's administrative comment rules.
+Use the workflow command below to enter an actionable issue in the native queue with the recorded priority and dependencies. Check that the issue or PR already records the scope, acceptance criteria, and any target branch. Give the card a short title or `## Purpose` and a `## Worker links` section with typed Markdown link bullets: `- Repository: [label](URL)`, `- Issue: [label](URL)`, `- Pull request: [label](URL)`, or `- Wiki page: [label](URL)`. Keep only links needed for implementation and review and follow the administrative comment rules.
 
 ```sh
 "$HERMES_KANBAN_HOME/workflow-venv/bin/python" \
-  "$HERMES_KANBAN_HOME/kanban-workflow/roles.py" --profile coordinator \
+  "$HERMES_KANBAN_HOME/kanban-workflow/roles.py" --profile "PROFILE" \
   create "TITLE" --key "owner/repo#number" --body "CARD_BODY"
 ```
 
-Set `--priority` to the recorded priority and pass `--parent CARD_ID` for each mapped prerequisite. If a prerequisite cannot be mapped safely, leave its dependent out of the Ready queue.
+Replace `PROFILE` with the profile running this pass. Set `--priority` to the recorded priority and pass `--parent CARD_ID` for each mapped prerequisite. If a prerequisite cannot be mapped safely, leave its dependent out of the Ready queue.
