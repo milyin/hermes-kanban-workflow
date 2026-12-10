@@ -175,8 +175,17 @@ class CommandApprovalsTest(unittest.TestCase):
         self.assertIn(diagnostic, self.run_init(["--non-interactive"]))
         host_key = self.home / install.PROJECT_KEY
         host_key.parent.mkdir(mode=0o700, exist_ok=True)
-        host_key.write_text("Synthetic key placeholder; setup does not mint a token.\n")
-        host_key.chmod(0o600)
+        host_key.touch(mode=0o600)
+        for unusable_key in (b"", b"not a PEM key\n"):
+            with self.subTest(unusable_key=unusable_key):
+                host_key.write_bytes(unusable_key)
+                output = self.run_init(["--non-interactive"])
+                self.assertIn(f"  architect: {rule}", output)
+                self.assertIn(diagnostic, output)
+                self.assertEqual([rule], self.allowlist("architect"))
+        host_key.write_bytes(subprocess.run(
+            ["openssl", "genrsa", "2048"], check=True, capture_output=True,
+        ).stdout)
         output = self.run_init(["--non-interactive"])
         self.assertIn(f"  architect: {rule}", output)
         self.assertNotIn(diagnostic, output)

@@ -480,7 +480,7 @@ def report_approval_prerequisites(home, desired):
                         if repositories - {scratch[0]}]
         else:
             config = load_app_config(home / "kanban-workflow/github-app.yaml")
-            private_file(config["private_key"])
+            validate_private_key(private_file(config["private_key"]))
             profiles = []
     except (OSError, ValueError):
         profiles = list(pushes)
