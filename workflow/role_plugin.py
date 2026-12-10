@@ -1,6 +1,7 @@
 """Expose project memory and dedicated workflow tools to Hermes."""
 # Copyright (c) 2026
 
+from concurrent.futures import Future
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,12 @@ import re
 import sqlite3
 import subprocess
 import sys
+from threading import Lock, Thread
+
+
+# Return before Hermes's default 420-second tool deadline. The subprocess
+# retains its original run identity and manages Codex termination.
+NAMED_WORKER_WAIT = 390
 
 
 DELIVERY_TOOLSET = "hermes_kanban_delivery"
@@ -165,6 +172,9 @@ def register(context):
     else:
         no_cache_check_fn(can_run_named_worker)
 
+    named_workers = {}
+    named_workers_lock = Lock()
+
     def run_named_worker(args, **_):
         if args or not can_run_named_worker():
             return json.dumps({"status": "blocked", "reason": "Only the dispatched profile can launch its own worker"})
@@ -174,14 +184,53 @@ def register(context):
         if not (re.fullmatch(r"t_[0-9a-f]+", card) and re.fullmatch(r"[1-9][0-9]*", run)
                 and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", board)):
             return json.dumps({"status": "blocked", "reason": "Invalid dispatcher worker context"})
-        result = run_json([command[0], str(home / "kanban-workflow" / "worker.py"),
-                           "run", profile, card, run, "--board", board], timeout=780)
+        key = (board, card, run)
+        with named_workers_lock:
+            future = named_workers.get(key)
+            if future is None:
+                # The dispatcher may stop waiting independently of the managed worker.
+                future = Future()
+                named_workers[key] = future
+
+                def launch():
+                    try:
+                        result = run_json([command[0], str(home / "kanban-workflow" / "worker.py"),
+                                           "run", profile, card, run, "--board", board], timeout=None)
+                    except Exception as error:
+                        future.set_exception(error)
+                    else:
+                        future.set_result(result)
+
+                Thread(target=launch, daemon=True).start()
+        try:
+            result = future.result(timeout=NAMED_WORKER_WAIT)
+        except TimeoutError:
+            result = {"status": "pending", "run_id": int(run),
+                      "reason": "The caller stopped waiting. The named worker is still running. "
+                                "Call hermes_run_named_worker again to wait for this dispatch."}
         return json.dumps(result, ensure_ascii=False)
 
     context.register_tool(name="hermes_run_named_worker", toolset="kanban", handler=run_named_worker,
                           check_fn=can_run_named_worker, schema={"name": "hermes_run_named_worker",
                           "description": "Run and route the named worker for this dispatched card only.",
                           "parameters": {"type": "object", "properties": {}, "additionalProperties": False}})
+
+    def protect_pending_worker(tool_name="", args=None, **_):
+        if tool_name != "kanban_block" or not can_run_named_worker():
+            return
+        card = dispatcher_task()
+        board = os.environ.get("HERMES_KANBAN_BOARD", "")
+        run = os.environ.get("HERMES_KANBAN_RUN_ID", "")
+        arguments = args or {}
+        if arguments.get("task_id") not in (None, card) or arguments.get("board") not in (None, board):
+            return
+        with named_workers_lock:
+            future = named_workers.get((board, card, run))
+        if future is not None and not future.done():
+            return {"action": "block", "message": "The named worker is still running. "
+                    "Call hermes_run_named_worker again to wait for this dispatch."}
+
+    context.register_hook("pre_tool_call", protect_pending_worker)
 
     def verify_review_references(tool_name="", args=None, **_):
         if tool_name != "kanban_request_review":
@@ -251,6 +300,11 @@ def register(context):
         result = invoke("restart-session", ("--", args["task_id"], args["reason"]))
         return requeue_session_restart(result, actor=profile) if result.get("status") == "restart_pending" else result
 
+    def handoff_recovery(action, args, *extra):
+        return run_json([command[0], str(home / "kanban-workflow" / "worker.py"),
+                         action, "--board", args["board"], "--",
+                         args["worker"], args["task_id"], args["source_run"], *extra])
+
     def merge_reviewed_pr(args):
         return run_json([*delivery, "merge", "--method", args["method"], "--", args["task_id"], args["pr_url"]])
 
@@ -266,6 +320,15 @@ def register(context):
                        "Queue a fresh Codex conversation for a settled card, keeping its checkout and draft.",
                        {"reason": {"type": "string", "description": "Observed failure and why a fresh session will help."}},
                        restart_codex)
+    handoff_fields = {"board": {"type": "string"}, "worker": {"type": "string"},
+                      "source_run": {"type": "string", "pattern": "^[1-9][0-9]*$"}}
+    register_card_tool("hermes_recover_worker_handoff",
+                       "Queue handoff-only recovery of a verified publication on a settled card.",
+                       handoff_fields, lambda args: handoff_recovery("recover", args))
+    register_card_tool("hermes_supersede_worker_handoff",
+                       "Record why a verified publication can no longer be handed off on a settled card.",
+                       {**handoff_fields, "reason": {"type": "string"}},
+                       lambda args: handoff_recovery("supersede", args, args["reason"]))
     register_card_tool("hermes_merge_reviewed_pr",
                        "Merge a PR on a Done card after verifying its reviewed head, approval, final branch, and checks.",
                        {"pr_url": url, "method": {"type": "string", "enum": ["merge", "squash", "rebase"]}},

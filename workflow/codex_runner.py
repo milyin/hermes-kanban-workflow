@@ -262,9 +262,12 @@ def codex_instruction(card, intake, workspace_context, thread, *, restarting=Fal
     return "\n\n".join(sections)
 
 
-def wait_for_handoff(client, initial, directory, live):
+def wait_for_handoff(client, initial, directory, live, *, timeout=None):
     operator_attached = False
+    deadline = None if timeout is None else time.monotonic() + timeout
     while True:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise WorkflowError(f"The managed Codex turn exceeded its {timeout}-second execution limit")
         try:
             client.receive(0.25)
         except TimeoutError:

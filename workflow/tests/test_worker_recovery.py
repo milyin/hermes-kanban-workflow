@@ -1,0 +1,309 @@
+"""Named-worker deadline and recovery regressions using a disposable native board."""
+
+from contextlib import ExitStack, nullcontext
+import json
+import os
+from pathlib import Path
+import tempfile
+from threading import Event
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import role_plugin
+import roles
+import worker
+from codex_session import WorkflowError
+from worker_contract import card_links
+
+try:
+    from hermes_cli import kanban_db as board, kanban_db_connect
+except ImportError:
+    board = None
+
+
+PR = "https://github.com/example/service/pull/42"
+HEAD = "a" * 40
+BODY = "## Worker links\n\n- Issue: [Synthetic issue](<https://github.com/example/service/issues/1>)\n"
+PUBLICATION = {"pr_url": PR, "head_sha": HEAD, "base_branch": "main"}
+
+
+class Launcher:
+    def __init__(self, card, run, launch):
+        self.tool = None
+        self.hooks = []
+        self.environment = {"HERMES_PROFILE": "developer", "HERMES_KANBAN_TASK": card,
+                            "HERMES_KANBAN_RUN_ID": str(run), "HERMES_KANBAN_BOARD": "test"}
+        self.launch = Mock(side_effect=launch)
+
+    def register_tool(self, name, handler, **_):
+        if name == "hermes_run_named_worker":
+            self.tool = handler
+
+    def register_hook(self, name, handler):
+        if name == "pre_tool_call":
+            self.hooks.append(handler)
+
+    def register_skill(self, *_):
+        pass
+
+    def install(self, stack, home):
+        plugin = home / "profiles" / "developer" / "plugins" / "workflow" / "__init__.py"
+        owned = lambda: self.environment["HERMES_KANBAN_TASK"]
+        if board is None:
+            delegated = SimpleNamespace(owned_kanban_task=owned)
+            stack.enter_context(patch.dict("sys.modules", {"agent.delegation_context": delegated}))
+        else:
+            stack.enter_context(patch("agent.delegation_context.owned_kanban_task", owned))
+        stack.enter_context(patch.dict(os.environ, self.environment))
+        stack.enter_context(patch.object(role_plugin, "__file__", str(plugin)))
+        stack.enter_context(patch.object(role_plugin, "NAMED_WORKER_WAIT", 0.02))
+        stack.enter_context(patch.object(role_plugin.subprocess, "run", self.launch))
+        role_plugin.register(self)
+
+    def wait(self):
+        return json.loads(self.tool({}))
+
+
+class WorkerDeadlineTest(unittest.TestCase):
+    def test_deadline_is_pending_and_polling_uses_same_subprocess(self):
+        release = Event()
+
+        def run(*_, **kwargs):
+            self.assertIsNone(kwargs["timeout"])
+            release.wait(5)
+            return SimpleNamespace(stdout='{"status":"ready"}')
+
+        launcher = Launcher("t_a", 1, run)
+        with ExitStack() as stack:
+            launcher.install(stack, Path("/synthetic"))
+            try:
+                self.assertEqual("pending", launcher.wait()["status"])
+                self.assertEqual("block", launcher.hooks[0]("kanban_block", {"task_id": "t_a"})["action"])
+                self.assertEqual("pending", launcher.wait()["status"])
+            finally:
+                release.set()
+            with patch.object(role_plugin, "NAMED_WORKER_WAIT", 5):
+                self.assertEqual("ready", launcher.wait()["status"])
+            self.assertIsNone(launcher.hooks[0]("kanban_block", {"task_id": "t_a"}))
+            launcher.launch.assert_called_once()
+
+
+@unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")
+class LatePublicationTest(unittest.TestCase):
+    def test_original_claim_reconciles(self):
+        self.exercise("original")
+
+    def test_settled_claim_recovers(self):
+        self.exercise("settled")
+
+    def test_newer_claim_is_fenced_before_recovery(self):
+        self.exercise("newer")
+
+    def test_moved_head_requires_explicit_supersession_before_restart(self):
+        self.exercise("moved")
+
+    def exercise(self, scenario):
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
+            home = Path(temporary)
+            database = home / "board.db"
+            stack.enter_context(patch.dict(os.environ, {
+                "HERMES_HOME": str(home), "HERMES_KANBAN_HOME": str(home),
+                "HERMES_KANBAN_DB": str(database), "HERMES_KANBAN_TASK": "",
+                "HERMES_KANBAN_WORKSPACES_ROOT": str(home / "workspaces"),
+            }))
+            stack.enter_context(patch.object(worker, "references_db", return_value=database))
+            db = stack.enter_context(kanban_db_connect.connect_closing(db_path=database))
+            card = board.create_task(db, title="Synthetic publication", body=BODY, assignee="developer",
+                                     workspace_kind="scratch")
+            workspace = home / "workspaces" / card
+            workspace.mkdir(parents=True)
+            with board.write_txn(db):
+                db.execute("UPDATE tasks SET workspace_path = ? WHERE id = ?", (str(workspace), card))
+            original = board.claim_task(db, card, expect_assignee="developer").current_run_id
+            args = SimpleNamespace(card=card, run_id=original, board="test", worker="developer")
+            card_dir = worker.card_dir(args)
+            shared_work = card_dir / "work.json"
+            worker.save(shared_work, {"run_id": 0, "reported_prs": []})
+            prior_work = shared_work.read_bytes()
+
+            def show(_):
+                with kanban_db_connect.connect_closing(db_path=database) as conn:
+                    return {"task": vars(board.get_task(conn, card)),
+                            "runs": [vars(run) for run in board.list_runs(conn, card)],
+                            "events": [vars(event) for event in board.list_events(conn, card)]}
+
+            def route(run_args, action, task, *options):
+                with kanban_db_connect.connect_closing(db_path=database) as conn:
+                    if action == "request-review":
+                        self.assertTrue(board.request_review(conn, task, reviewer=options[1],
+                                                             summary=options[3], metadata=json.loads(options[5]),
+                                                             expected_run_id=run_args.run_id))
+                    elif action == "block":
+                        self.assertTrue(board.block_task(conn, card, reason=options[-1],
+                                                         expected_run_id=run_args.run_id))
+                    else:
+                        self.assertEqual("complete", action)
+                        self.assertTrue(board.complete_task(conn, task, summary=options[1],
+                                                            metadata=json.loads(options[3]),
+                                                            expected_run_id=run_args.run_id))
+
+            pr = {"url": PR, "state": "OPEN", "headRefOid": HEAD, "baseRefName": "main",
+                  "headRefName": "synthetic", "headRepository": {"nameWithOwner": "example/service"},
+                  "isDraft": True, "body": "## Verification\nSynthetic tests passed.\n"}
+            result = {"status": "ready", "reason": None,
+                      "links": {**card_links(BODY), "pull_requests": [PR]}}
+            client = Mock(permission_profile="profile", completed={"turn": {"status": "completed"}})
+            client.start_turn.return_value = "turn"
+            client.open_thread.return_value = "thread"
+            client.messages = {"turn": json.dumps(result)}
+            started, release = Event(), Event()
+            publications = []
+            emitted = []
+
+            def wait_for_synthetic_turn(*_, **__):
+                started.set()
+                if not release.wait(5):
+                    raise WorkflowError("Synthetic turn did not receive its release signal")
+                publications.append(PUBLICATION)
+                return False
+
+            def launch(*_, **__):
+                worker.run(args)
+                return SimpleNamespace(stdout=json.dumps(emitted[-1]))
+
+            for name, value in {
+                "read_card_data": show, "board_command": route, "review_target": lambda *_: "reviewer",
+                "worker_preset": lambda *_: ("model", "Synthetic"), "configured": lambda *_: False,
+                "worker_sandbox_policy": lambda: None, "launch_configuration": lambda *_, **__: ("profile", ()),
+                "codex_environment": lambda *_, **__: nullcontext({}), "project_manifest": lambda *_: None,
+                "wait_for_handoff": wait_for_synthetic_turn, "emit": emitted.append,
+                "app_server": lambda *_, **__: nullcontext((client, home / "socket")),
+                "read_pr": lambda *_, **__: pr, "signal": Mock(),
+            }.items():
+                stack.enter_context(patch.object(worker, name, value))
+            stack.enter_context(patch("kanban.read_pr", return_value=pr))
+            branch_read = stack.enter_context(patch.object(worker, "command", return_value=HEAD))
+            launcher = Launcher(card, original, launch)
+            launcher.install(stack, home)
+
+            try:
+                self.assertEqual("pending", launcher.wait()["status"])
+                self.assertTrue(started.wait(5))
+                self.assertEqual("running", board.get_task(db, card).status)
+                if scenario != "original":
+                    self.assertTrue(board.block_task(db, card, reason="Synthetic caller failure",
+                                                     expected_run_id=original))
+                if scenario == "newer":
+                    self.assertTrue(board.unblock_task(db, card))
+                    newer = board.claim_task(db, card, expect_assignee="developer").current_run_id
+                    before_late_result = show(args)
+            finally:
+                release.set()
+
+            with patch.object(role_plugin, "NAMED_WORKER_WAIT", 5):
+                outcome = launcher.wait()
+            launcher.launch.assert_called_once()
+            if scenario != "original":
+                self.assertEqual("blocked", outcome["status"])
+                self.assertIn("verified publication is saved", outcome["reason"])
+                self.assertEqual(BODY, board.get_task(db, card).body)
+                self.assertEqual(prior_work, shared_work.read_bytes())
+                receipt = card_dir / "runs" / str(original) / "worker-candidate.json"
+                self.assertEqual([PUBLICATION], worker.load(receipt)["pull_requests"])
+                with patch.dict(os.environ, {"HERMES_KANBAN_TASK": ""}):
+                    if scenario == "newer":
+                        self.assertEqual(before_late_result, show(args))
+                        with self.assertRaisesRegex(WorkflowError, "settled card"):
+                            worker.queue_recovery(args)
+                        with self.assertRaisesRegex(WorkflowError, "settled card"):
+                            worker.supersede_recovery(SimpleNamespace(**vars(args), reason="Synthetic decision"))
+                        self.assertEqual(newer, board.get_task(db, card).current_run_id)
+                        self.assertTrue(board.reclaim_task(db, card, reason="Settle synthetic newer claim"))
+                    worker.queue_recovery(args)
+                if scenario in {"settled", "moved"}:
+                    self.assertTrue(board.unblock_task(db, card))
+                if scenario == "moved":
+                    pr["headRefOid"] = "b" * 40
+                recovery = board.claim_task(db, card, expect_assignee="developer").current_run_id
+                with patch.dict(os.environ, {"HERMES_KANBAN_RUN_ID": str(recovery)}):
+                    worker.run(SimpleNamespace(**{**vars(args), "run_id": recovery}))
+                if scenario == "moved":
+                    self.assertIn("live PR head or base differs", emitted[-1]["reason"])
+                    self.assertEqual(prior_work, shared_work.read_bytes())
+                    self.check_explicit_restart(db, args, show, database, client, emitted, receipt, publications)
+                    return
+                self.assertEqual("ready", emitted[-1]["status"])
+                branch_read.assert_called_once()
+                self.assertEqual(original, board.latest_run(db, card).metadata["recovered_from_run"])
+            else:
+                self.assertEqual("ready", outcome["status"])
+                branch_read.assert_not_called()
+
+            self.assertEqual([PUBLICATION], publications)
+            client.start_turn.assert_called_once()
+            self.assertEqual([PUBLICATION], board.latest_run(db, card).metadata["pull_requests"])
+            self.assertEqual([PUBLICATION], worker.load(shared_work)["reported_prs"])
+            self.assertEqual(board.latest_run(db, card).id, worker.load(shared_work)["run_id"])
+            self.assertEqual([PR], card_links(board.get_task(db, card).body)["pull_requests"])
+            self.assertIsNone(board.claim_review_task(db, card, expect_assignee="developer"))
+            reviewer = board.claim_review_task(db, card, expect_assignee="reviewer")
+            self.assertIsNotNone(reviewer)
+            self.assertEqual({PR: HEAD}, worker.review_receipt(show(args)))
+            review = SimpleNamespace(card=card, run_id=reviewer.current_run_id, board="test", worker="reviewer")
+            client.messages = {"turn": '{"status":"approved","links":null,"reason":null}'}
+            with patch.dict(os.environ, {"HERMES_KANBAN_RUN_ID": str(review.run_id)}), \
+                    patch.object(worker, "wait_for_handoff", return_value=False):
+                worker.run(review)
+            self.assertEqual("approved", emitted[-1]["status"])
+            self.assertEqual("done", board.get_task(db, card).status)
+            self.assertEqual({PR: HEAD}, board.latest_run(db, card).metadata["approved_prs"])
+            self.assertEqual([PUBLICATION], publications)
+            self.assertEqual(1, sum(event.kind == "review_requested" for event in board.list_events(db, card)))
+
+    def check_explicit_restart(self, db, args, show, database, client, emitted, receipt, publications):
+        def dispatch():
+            claimed = board.claim_task(db, args.card, expect_assignee="developer")
+            self.assertIsNotNone(claimed)
+            with patch.dict(os.environ, {"HERMES_KANBAN_RUN_ID": str(claimed.current_run_id)}):
+                worker.run(SimpleNamespace(**{**vars(args), "run_id": claimed.current_run_id}))
+
+        def restart():
+            request = SimpleNamespace(card=args.card, reason="Open a fresh synthetic session")
+            with patch.dict(os.environ, {"HERMES_KANBAN_TASK": ""}), \
+                    patch.object(roles, "policy", return_value={"board": "test"}), \
+                    patch.object(roles, "show", show), patch.object(roles, "references_db", return_value=database):
+                verification = roles.restart_session(request)
+                result = role_plugin.requeue_session_restart(verification, actor="coordinator")
+                self.assertEqual("ready", result["status"])
+
+        if board.get_task(db, args.card).status == "triage":
+            self.assertTrue(board.specify_triage_task(db, args.card))
+        else:
+            self.assertTrue(board.unblock_task(db, args.card))
+        dispatch()
+        self.assertIn("verified publication awaiting handoff", emitted[-1]["reason"])
+        client.start_turn.assert_called_once()
+        decision = "The live synthetic head moved"
+        source_receipt = receipt.read_bytes()
+        with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "", "HERMES_PROFILE": "coordinator"}):
+            worker.supersede_recovery(SimpleNamespace(**vars(args), reason=decision))
+        invalidation = [event for event in board.list_events(db, args.card)
+                        if event.kind == "worker_handoff_superseded"]
+        self.assertEqual(1, len(invalidation))
+        self.assertEqual(decision, invalidation[0].payload["reason"])
+        self.assertEqual("coordinator", invalidation[0].payload["actor"])
+        self.assertEqual(args.run_id, invalidation[0].payload["source_run"])
+        self.assertEqual([PUBLICATION], invalidation[0].payload["pull_requests"])
+
+        restart()
+        client.messages = {"turn": '{"status":"blocked","links":null,"reason":"Fresh session ran"}'}
+        with patch.object(worker, "wait_for_handoff", return_value=False):
+            dispatch()
+        self.assertEqual("Fresh session ran", emitted[-1]["reason"])
+        self.assertEqual(2, client.open_thread.call_count)
+        client.resume_thread.assert_not_called()
+        self.assertFalse((worker.card_dir(args) / worker.SESSION_RESTART).exists())
+        self.assertEqual(source_receipt, receipt.read_bytes())
+        self.assertEqual([PUBLICATION], publications)
+        self.assertFalse(any(event.kind == "review_requested" for event in board.list_events(db, args.card)))
