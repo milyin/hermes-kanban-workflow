@@ -18,6 +18,10 @@ from deployment import environment
 import install
 import kanban
 from runtime_packages import PROJECT_FILES, WORKFLOW_FILES, distribution_yaml
+import workprompts
+
+sys.path.insert(0, str(kanban.SOURCE / "code"))
+from proxy_cron import effective_jobs
 
 
 class InstallRefreshTest(unittest.TestCase):
@@ -28,6 +32,21 @@ class InstallRefreshTest(unittest.TestCase):
 
     def check_refresh(self, workspace):
         home = workspace / ".hermes-local"
+        project = workprompts.initialize(workspace / install.WORKPROMPTS_NAME, templates={
+            "architect": "Plan for the local deployment.",
+            "coordinator": "Respect the local release freeze.",
+        })
+        (project / "cron.yaml").write_text("""jobs:
+  tactical:
+    elements:
+      cards:
+        append_prompts: [local-cards.md]
+""")
+        (project / "local-cards.md").write_text("Map only issues assigned to the local deployment.\n")
+        workprompts._git(project, "add", "cron.yaml", "local-cards.md")
+        workprompts._git(project, "commit", "-m", "Set project-specific scheduling guidance")
+        workprompts.register(home, project)
+        project_revision = workprompts.prompt_commit(project)
         saved = {
             "config.yaml": b"kanban:\n  dispatch_in_gateway: false\n",
             "dashboard.env": b"HERMES_DASHBOARD_PORT=9120\n",
@@ -122,11 +141,11 @@ class InstallRefreshTest(unittest.TestCase):
         with ExitStack() as context:
             context.enter_context(patch.dict("os.environ", {"HERMES_TEMPLATE_UPDATE_COMMIT": "a" * 40}))
             context.enter_context(patch.dict(sys.modules, {"template_update": SimpleNamespace(verify_runtime_capture=preflight)}))
-            context.enter_context(patch.object(install, "configure_workprompts"))
             context.enter_context(patch.object(install, "prepare_board", return_value="example"))
             context.enter_context(patch.object(install, "ensure_default_jobs"))
             dispatch = context.enter_context(patch.object(install, "configure_native_dispatch"))
-            runner = context.enter_context(patch.object(install.subprocess, "run", side_effect=run_workflow))
+            runner = Mock(side_effect=run_workflow)
+            context.enter_context(patch.object(install, "subprocess", SimpleNamespace(run=runner)))
             context.enter_context(patch.object(kanban.shutil, "which", return_value="/test/bin/tool"))
             command = context.enter_context(patch.object(kanban, "command", side_effect=hermes_command))
             context.enter_context(redirect_stdout(StringIO()))
@@ -134,14 +153,14 @@ class InstallRefreshTest(unittest.TestCase):
         runner.assert_called_once()
         dispatch.assert_called_once()
         self.assertEqual((home,), dispatch.call_args.args[1:])
-        self.assertEqual(18, command.call_count)
+        self.assertEqual(20, command.call_count)
         self.assertEqual({"default", *roles, "custom-planning"}, enabled_plugins)
         github_shell = str(home / "kanban-workflow/code/github-shell.sh")
         self.assertEqual({"default", *roles, "custom-planning", "opted-out"}, shell_init.keys())
         self.assertEqual(["/custom/init.sh", github_shell], shell_init["custom-planning"])
         self.assertEqual(["~/.profile", "~/.bash_profile", "~/.bashrc", github_shell], shell_init["architect"])
-        self.assertEqual({("architect", "platform_toolsets.cli"):
-                          ["web", "kanban", "terminal", "file", "skills", "hermes_kanban_memory"]}, toolsets)
+        expected_toolsets = ["kanban", "terminal", "file", "skills", "hermes_kanban_memory"]
+        self.assertEqual(["web", *expected_toolsets], toolsets["architect", "platform_toolsets.cli"])
         plugin = home / "profiles/custom-planning/plugins/hermes-kanban-role"
         self.assertEqual((kanban.SOURCE / "role_plugin.py").read_bytes(), (plugin / "__init__.py").read_bytes())
         self.assertEqual((kanban.SOURCE / "role-plugin.yaml").read_bytes(), (plugin / "plugin.yaml").read_bytes())
@@ -159,6 +178,19 @@ class InstallRefreshTest(unittest.TestCase):
             self.assertEqual(prompt, (home / "profiles" / role / "SOUL.md").read_bytes())
             self.assertEqual(prompt, (home / "kanban-workflow" / "profiles" / role / "SOUL.md").read_bytes())
         runtime = home / "kanban-workflow"
+        self.assertEqual(project, workprompts.registered_repository(home))
+        self.assertEqual(project_revision, workprompts.prompt_commit(project))
+        for role, expected in (("architect", "Plan for the local deployment."),
+                               ("coordinator", "Respect the local release freeze.")):
+            self.assertEqual(expected, workprompts.read_prompt(project, role).strip())
+        code = runtime / "code"
+        for name in ("cron.yaml", "cron-prompts/plan.md", "cron-prompts/cards.md", "cron-prompts/flow.md"):
+            self.assertEqual((kanban.SOURCE / "code" / name).read_bytes(), (code / name).read_bytes())
+        jobs = effective_jobs(code, project)
+        self.assertEqual("architect", jobs["strategic"]["elements"]["plan"]["profile"])
+        cards = jobs["tactical"]["elements"]["cards"]
+        self.assertEqual("coordinator", cards["profile"])
+        self.assertTrue(cards["prompt"].endswith("Map only issues assigned to the local deployment."))
         memory_skill = "skills/project-memory/SKILL.md"
         self.assertEqual((kanban.SOURCE / "code" / memory_skill).read_bytes(),
                          (runtime / "code" / memory_skill).read_bytes())

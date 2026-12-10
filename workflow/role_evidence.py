@@ -15,7 +15,8 @@ from types import SimpleNamespace
 from urllib.parse import quote
 
 from codex_session import WorkflowError
-from kanban import board_comment, board_event, board_write, card_dir, emit, hermes_home, load, lock, read_intake, references_db, save
+from kanban import (board_comment, board_event, board_write, card_dir, emit, hermes_home, load, lock,
+                    read_intake, references_db, save, workprompt_repository)
 from references import add_references
 from repository import PR_PATTERN, command, github_repo
 from roles import MARKER, card_id, implementation_handoff, kanban, last_event, policy, show
@@ -259,6 +260,17 @@ def require_head_checks(repository, pr, entry):
                             + ", ".join(sorted(outstanding)))
 
 
+def confirmed_merge_revision(repository, pr):
+    merge_sha = (pr.get("mergeCommit") or {}).get("oid")
+    if pr["state"] != "MERGED" or not pr.get("mergedAt") or not merge_sha or not SHA.fullmatch(merge_sha):
+        raise WorkflowError(f"{pr['url']} has no verified merge commit")
+    branch = pr["baseRefName"]
+    comparison = gh_api(f"repos/{repository}/compare/{merge_sha}...{quote(branch, safe='')}")
+    if comparison.get("status") not in {"ahead", "identical"}:
+        raise WorkflowError(f"The merge commit for {pr['url']} is absent from {branch}")
+    return merge_sha
+
+
 def inspect_release(manifest, target, head, *, merged):
     repository, number, pr = pull_request(target)
     entry = repo_policy(manifest, repository)
@@ -279,17 +291,52 @@ def inspect_release(manifest, target, head, *, merged):
     if not exact_approval(reviews, operator, head):
         raise WorkflowError(f"{target} lacks a current formal approval from {operator} for {head}")
     if merged:
-        merge_sha = (pr.get("mergeCommit") or {}).get("oid")
-        if not pr["mergedAt"] or not merge_sha or not SHA.fullmatch(merge_sha):
-            raise WorkflowError(f"{target} has no verified merge commit")
-        comparison = gh_api(f"repos/{repository}/compare/{merge_sha}...{quote(branch, safe='')}")
-        if comparison.get("status") not in {"ahead", "identical"}:
-            raise WorkflowError(f"The merge commit for {target} is absent from {branch}")
+        confirmed_merge_revision(repository, pr)
     else:
         if pr["mergeable"] != "MERGEABLE" or pr["mergeStateStatus"] != "CLEAN":
             raise WorkflowError(f"{target} is not a clean, mergeable pull request")
         require_head_checks(repository, pr, entry)
     return repository, number, pr
+
+
+def notify_architect(merges):
+    if not merges:
+        return []
+    from workprompts import edit_memory, prompt_commit, read_memory
+
+    project = workprompt_repository()
+    if project is None:
+        raise WorkflowError("No project workflow repository is registered for the Architect merge handoff")
+    revision = prompt_commit(project)
+    existing = read_memory(project, "architect", revision)["facts"]
+    facts, notified = {}, []
+    for repository, number, url, sha in merges:
+        identity = hashlib.sha256(f"{repository}#{number}@{sha}".encode()).hexdigest()
+        name = f"merged-pr-{identity}"
+        if name not in existing and name not in facts:
+            facts[name] = f"Pending integration of {repository}#{number} at merged revision `{sha}`.\n\nSource: {url}\n"
+            notified.append(url)
+    # An empty edit also retries synchronization after a previous local commit.
+    edit_memory(project, "architect", expected_commit=revision, facts=facts, escalations={})
+    return notified
+
+
+def notify_merges(args):
+    manifest = policy()
+    with lock(hermes_home() / "kanban-workflow" / "release.lock"):
+        targets = all_reviewed_prs(show(args.card))
+        merges = []
+        for url, head in targets.values():
+            repository, number, pr = pull_request(url)
+            if pr["state"] != "MERGED":
+                continue
+            entry = repo_policy(manifest, repository)
+            branch = entry.get("final_branch") or entry.get("base_branch") or gh_api(
+                f"repos/{repository}")["default_branch"]
+            if pr["baseRefName"] != branch or pr["headRefOid"] != head:
+                raise WorkflowError(f"{url} does not match the reviewed head and intended final branch")
+            merges.append((repository, number, pr["url"], confirmed_merge_revision(repository, pr)))
+        return {"status": "checked", "notified": notify_architect(merges)}
 
 
 def merge(args):
@@ -315,11 +362,14 @@ def archive(args):
         if card["task"]["status"] == "archived":
             return card["task"]
         targets = all_reviewed_prs(card)
+        merges = []
         for url, head in targets.values():
-            inspect_release(manifest, url, head, merged=True)
+            repository, number, pr = inspect_release(manifest, url, head, merged=True)
+            merges.append((repository, number, pr["url"], pr["mergeCommit"]["oid"]))
         latest = show(args.card)
         if all_reviewed_prs(latest) != targets or completion_event(latest) != completion_event(card):
             raise WorkflowError("The latest review changed while checking the archive")
+        notify_architect(merges)
         metadata = implementation_handoff(latest).get("metadata") or {}
         receipts = metadata.get("artifact_receipts", [])
         developer_artifacts = [*metadata.get("artifacts", []), *metadata.get("artifact_attachment_ids", [])]
@@ -492,7 +542,8 @@ def parser():
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     actions = cli.add_subparsers(dest="action", required=True)
     for name, handler in (("merge", merge), ("archive", archive), ("rework-conflict", conflict_handoff),
-                          ("resume-stack", resume_stack), ("evidence-only", queue_evidence)):
+                          ("notify-merges", notify_merges), ("resume-stack", resume_stack),
+                          ("evidence-only", queue_evidence)):
         action = actions.add_parser(name, allow_abbrev=False)
         action.add_argument("card", type=card_id)
         if name in {"merge", "rework-conflict", "evidence-only"}:

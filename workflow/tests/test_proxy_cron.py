@@ -141,7 +141,7 @@ jobs:
         jobs = proxy_cron.effective_jobs(self.system, self.project)
         self.assertEqual({"tactical", "operational", "housekeeping"}, set(jobs))
         cards = jobs["tactical"]["elements"]["cards"]
-        self.assertEqual("architect", cards["profile"])
+        self.assertEqual("coordinator", cards["profile"])
         self.assertEqual("kanban", cards["toolsets"])
         base_prompt = (self.system / "cron-prompts/cards.md").read_text(encoding="utf-8").strip()
         self.assertEqual(f"{base_prompt}\n\nProject-specific instruction.", cards["prompt"])
@@ -174,8 +174,12 @@ jobs:
             self.assertEqual(1, proxy_cron.run_due(jobs, self.state, first, timezone.utc, run))
             self.assertEqual(0, proxy_cron.run_due(jobs, self.state, first + 1, timezone.utc, run))
             self.assertEqual(0, proxy_cron.run_due(jobs, self.state, first + 600, timezone.utc, run))
+            tactical = datetime(2026, 12, 4, 6, 5, tzinfo=timezone.utc).timestamp()
+            self.assertEqual(0, proxy_cron.run_due(jobs, self.state, tactical, timezone.utc, run))
+            self.assertEqual(0, proxy_cron.run_due(jobs, self.state, tactical + 1, timezone.utc, run))
         self.assertEqual([("architect", "plan"), ("architect", "memory"), ("coordinator", "memory"),
-                          ("developer", "memory"), ("reviewer", "memory"), ("coordinator", "coordinate")], launches)
+                          ("developer", "memory"), ("reviewer", "memory"), ("coordinator", "coordinate"),
+                          ("coordinator", "cards"), ("coordinator", "coordinate")], launches)
         self.assertIn("model unavailable", output.getvalue())
 
     def test_new_profile_and_existing_profile_use_same_board_mode(self):

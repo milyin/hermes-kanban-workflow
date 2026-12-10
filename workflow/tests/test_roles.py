@@ -366,12 +366,55 @@ class RolesTest(unittest.TestCase):
         with patch.object(role_evidence, "policy", return_value=MANIFEST), \
                 patch.object(role_evidence, "lock", return_value=nullcontext()), \
                 patch.object(role_evidence, "show", return_value=card), \
-                patch.object(role_evidence, "inspect_release", side_effect=[("example/project", "42", {}), WorkflowError("not merged")]) as gate, \
+                patch.object(role_evidence, "inspect_release", side_effect=[
+                    ("example/project", "42", {"url": URL, "mergeCommit": {"oid": OLD_HEAD}}),
+                    WorkflowError("not merged"),
+                ]) as gate, \
                 patch.object(role_evidence, "kanban") as native:
             with self.assertRaisesRegex(WorkflowError, "not merged"):
                 args.handler(args)
         self.assertEqual(gate.call_count, 2)
         native.assert_not_called()
+
+    def test_merge_handoff_ignores_approval_and_records_confirmed_revision_once(self):
+        args = role_evidence.parser().parse_args(["notify-merges", "t_a"])
+        card = reviewed_card()
+        secondary = URL.replace("/42", "/43")
+        card["task"]["body"] += f"- <{secondary}>\n"
+        card["runs"][0]["metadata"]["approved_prs"][secondary] = HEAD
+        card["runs"][1]["metadata"]["pull_requests"].append({"pr_url": secondary})
+        merged = {"url": URL, "state": "MERGED", "mergedAt": "2026-01-03T10:00:00Z",
+                  "baseRefName": "develop", "headRefOid": HEAD, "mergeCommit": {"oid": OLD_HEAD}}
+        approved = {**merged, "url": secondary, "state": "OPEN", "mergedAt": None, "reviewDecision": "APPROVED"}
+        with TemporaryDirectory() as temporary:
+            project = workprompts.initialize(Path(temporary) / "project")
+            with patch.object(role_evidence, "policy", return_value=MANIFEST), \
+                    patch.object(role_evidence, "show", return_value=card), \
+                    patch.object(role_evidence, "lock", return_value=nullcontext()), \
+                    patch.object(role_evidence, "workprompt_repository", return_value=project), \
+                    patch.object(role_evidence, "pull_request",
+                                 side_effect=lambda url: ("example/project", url.rsplit("/", 1)[1],
+                                                          merged if url == URL else approved)), \
+                    patch.object(role_evidence, "gh_api", return_value={"status": "diverged"}) as api:
+                baseline = workprompts.prompt_commit(project)
+                with self.assertRaisesRegex(WorkflowError, "absent from develop"):
+                    args.handler(args)
+                self.assertEqual(baseline, workprompts.prompt_commit(project))
+                api.return_value = {"status": "ahead"}
+                self.assertEqual({"status": "checked", "notified": [URL]}, args.handler(args))
+                revision = workprompts.prompt_commit(project)
+                facts = workprompts.read_memory(project, "architect", revision)["facts"]
+                [(name, notification)] = facts.items()
+                self.assertIn("example/project#42", notification)
+                self.assertIn(OLD_HEAD, notification)
+                self.assertIn(URL, notification)
+                self.assertEqual({"status": "checked", "notified": []}, args.handler(args))
+                self.assertEqual(revision, workprompts.prompt_commit(project))
+                integrated = workprompts.edit_memory(project, "architect", expected_commit=revision,
+                                                    facts={name: f"Integrated {URL} at {OLD_HEAD}."}, escalations={})
+                self.assertEqual({"status": "checked", "notified": []}, args.handler(args))
+                self.assertEqual(integrated, workprompts.prompt_commit(project))
+                api.assert_called_with(f"repos/example/project/compare/{OLD_HEAD}...develop")
 
 
 if __name__ == "__main__":

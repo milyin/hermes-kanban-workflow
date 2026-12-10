@@ -1,3 +1,5 @@
 <!-- Copyright (c) 2026 -->
 
-Check the live cards, repository state, and latest operator direction relevant to the project’s goals. Review and update the rough plans you memorised, or draft plans if none exist. In project memory, distinguish what you verified in this deployment from supported or planned behavior.
+Read the current goals, open issues and discussion, relevant code and PRs, and live cards. Reconcile priorities and dependencies in GitHub issues. Clarify scope and acceptance checks, record decisions in the relevant discussion, and close resolved or obsolete issues after verifying their state. Leave card creation and queue maintenance to the Coordinator.
+
+Review pending merge notifications and integrate the verified revisions into the project model using the Architect instructions. Consolidate the relevant memory facts and distinguish evidence from hypotheses and planned behavior.
