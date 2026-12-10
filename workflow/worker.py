@@ -12,6 +12,7 @@ import stat
 import sys
 import time
 import unicodedata
+from urllib.parse import quote
 from uuid import UUID
 
 from websockets.exceptions import WebSocketException
@@ -20,14 +21,14 @@ from codex_runner import (attach_live, cancel_run, card_scratch_workspace, codex
                           prepare_reported_workspace, resume_saved, wait_for_handoff, worker_sandbox_policy)
 from codex_session import WorkflowError, app_server
 from github_app import configured
-from kanban import (CODEX_MODEL_FILE, COMMIT, SESSION_RESTART, SOURCE, card_dir, emit, hermes_env, hermes_home,
-                    load, lock, pending_session_restart, project_manifest, read_card_data, references_db,
-                    reported_pr_links, save, saved_thread)
+from kanban import (CODEX_MODEL_FILE, COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, card_dir, emit,
+                    hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
+                    read_card_data, references_db, reported_pr_links, save, saved_thread)
 from profile_github import codex_environment, repository_for_url, scratch_repository
 from profile_names import profile_name
 from project_policy import read_project_setting
 from references import reference_url
-from repository import PR_PATTERN, command, read_pr
+from repository import PR_PATTERN, command, head_repository, read_pr, verify_draft
 from roles import implementation_handoff, review_target
 from worker_contract import card_links, parse_result, replace_card_links, result_schema
 from worker_sandbox import DEFAULT_POLICY, launch_configuration
@@ -40,7 +41,7 @@ def worker_directory(card, worker):
     return card / "workers" / profile_name(worker)
 
 
-def active_card(args):
+def require_dispatch(args):
     pinned = (os.environ.get("HERMES_KANBAN_TASK"), os.environ.get("HERMES_KANBAN_BOARD"),
               os.environ.get("HERMES_KANBAN_RUN_ID"))
     if os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT"):
@@ -51,6 +52,9 @@ def active_card(args):
                   for name, actual, wanted in zip(fields, pinned, expected) if actual != wanted]
     if mismatches:
         raise WorkflowError("Run the worker from its dispatched Kanban profile: " + ", ".join(mismatches))
+
+
+def active_card(args):
     show = read_card_data(args)
     task = show["task"]
     active = [run for run in show["runs"] if run["status"] == "running"]
@@ -102,7 +106,12 @@ def candidate_heads(links, env):
     return heads
 
 
-def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False):
+def review_receipt(show):
+    pulls = (implementation_handoff(show).get("metadata") or {}).get("pull_requests", [])
+    return {reference_url(pr["pr_url"]): pr["head_sha"] for pr in pulls if pr.get("head_sha")}
+
+
+def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False, expected_review=None):
     model, prompt = worker_preset(args, role)
     instruction = f"{prompt}\n\nCurrent named links:\n{json.dumps(links, indent=2)}"
     thread = None if restarting else saved_thread(directory)
@@ -118,6 +127,8 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
     with codex_environment(environment, home, require_app=use_app,
                            repository=scratch if scratch in repositories else None) as env:
         reviewed = candidate_heads(links, env) if role == "reviewer" else {}
+        if any(reviewed.get(url) != head for url, head in (expected_review or {}).items()):
+            raise WorkflowError("A PR head changed after the Developer handoff. Request a fresh review.")
         with app_server(workspace, env, run_dir / "app-server.log", lease_fd=lease.fileno(),
                         config_overrides=overrides) as (client, endpoint):
             if thread:
@@ -136,7 +147,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                                               "run_id": args.run_id})
             if restarting:
                 (card_dir(args) / SESSION_RESTART).unlink(missing_ok=True)
-            if wait_for_handoff(client, turn, directory, live):
+            if wait_for_handoff(client, turn, directory, live, timeout=780):
                 return {"status": "operator_intervened", "reason": OPERATOR_HOLD}, {}
             completed = client.completed[turn]
             if completed["status"] != "completed":
@@ -152,8 +163,13 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             card = card_dir(args)
             work = prepare_reported_workspace(args, workspace, project_manifest(args), load(card / "work.json"))
             pulls = reported_pr_links(args, work, current["pull_requests"], None, env=env)
-            save(card / "work.json", {**work, "reported_prs": pulls})
             metadata["pull_requests"] = pulls
+            if pulls:
+                save(run_dir / "worker-candidate.json", {
+                    "source_run": args.run_id, "worker": args.worker, "original_links": links,
+                    "result": result, "pull_requests": pulls,
+                })
+            save(card / "work.json", {**work, "reported_prs": pulls})
         elif result["status"] == "approved":
             if (set(current["pull_requests"]) != set(reviewed) or candidate_heads(current, env) != reviewed):
                 raise WorkflowError("The review candidates changed during review. Request a fresh review.")
@@ -173,6 +189,95 @@ def update_links(args, original, links):
             db.execute("UPDATE tasks SET body = ? WHERE id = ?", (updated, args.card))
             db.execute("INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, ?, 'edited', ?, ?)",
                        (args.card, args.run_id, '{"fields":["body"]}', int(time.time())))
+
+
+def pending_candidate(card, show):
+    for run in sorted(show["runs"], key=lambda item: item["id"], reverse=True):
+        if run.get("outcome") in {"review", "review_requested"}:
+            break
+        if candidate := load(card / "runs" / str(run["id"]) / "worker-candidate.json"):
+            return candidate
+    return None
+
+
+def recovery_instruction(args, candidate):
+    return (f"hermes_recover_worker_handoff for board {args.board}, card {args.card}, "
+            f"Developer {candidate['worker']}, source run {candidate['source_run']}")
+
+
+def queue_recovery(args):
+    if os.environ.get("HERMES_KANBAN_TASK") or os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT"):
+        raise WorkflowError("Queue handoff recovery from the project host")
+    card = card_dir(args, create=False)
+    with lock(card / "run.lock", blocking=False) as lease:
+        if lease is None:
+            raise WorkflowError("The managed worker still holds the card lease")
+        show = read_card_data(args)
+        candidate = pending_candidate(card, show)
+        if not candidate or (candidate["source_run"], candidate["worker"]) != (args.run_id, args.worker):
+            raise WorkflowError("This worker run has no pending verified publication to recover")
+        with board_write(references_db(args)) as db:
+            task = db.execute("SELECT body, status, assignee, current_run_id, claim_lock FROM tasks WHERE id = ?",
+                              (args.card,)).fetchone()
+            if (task is None or task["status"] not in {"blocked", "triage", "ready", "todo"}
+                    or task["current_run_id"] is not None or task["claim_lock"] or task["assignee"] != args.worker):
+                raise WorkflowError("Recovery requires a settled card assigned to the original Developer")
+            links = card_links(task["body"])
+            if links not in (candidate["original_links"], candidate["result"]["links"]):
+                raise WorkflowError("Worker links changed since the publication. Resolve its scope before recovery.")
+            prior = db.execute("SELECT id, status FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT 1",
+                               (args.card,)).fetchone()
+            if (prior is None or prior["status"] == "running"
+                    or prior["id"] != max((run["id"] for run in show["runs"]), default=None)):
+                raise WorkflowError("The card run changed while preparing handoff recovery")
+            board_event(db, args.card, "worker_handoff_recovery", {
+                "source_run": args.run_id, "after_run": prior["id"], "worker": args.worker,
+                "pull_requests": candidate["pull_requests"],
+            })
+        emit({"status": "recovery_queued", "source_run": args.run_id, "lane": task["status"],
+              "pull_requests": candidate["pull_requests"]})
+
+
+def recover_candidate(args, show, workspace, links, candidate):
+    source = candidate["source_run"]
+    previous = max((run["id"] for run in show["runs"] if run["id"] < args.run_id), default=None)
+    queued = next((event["payload"] for event in reversed(show["events"])
+                   if event["kind"] == "worker_handoff_recovery"), {})
+    if (queued.get("after_run"), queued.get("source_run"), queued.get("worker"), queued.get("pull_requests")) != (
+            previous, source, args.worker, candidate["pull_requests"]):
+        raise WorkflowError(f"Run {source} has a verified publication awaiting handoff. "
+                            f"Use {recovery_instruction(args, candidate)} after this claim settles.")
+    result = candidate["result"]
+    if links not in (candidate["original_links"], result["links"]):
+        raise WorkflowError("Worker links changed since the publication. Resolve its scope before recovery.")
+    current = result["links"] or links
+    home = hermes_home()
+    thread = saved_thread(worker_directory(card_dir(args), args.worker))
+    use_app = configured(home) or bool(thread and thread.get("github_app_required"))
+    scratch = scratch_repository(home) if use_app else None
+    repositories = {repository_for_url(url) for url in current["repositories"]}
+    if scratch and scratch in repositories and repositories != {scratch}:
+        raise WorkflowError("Run scratch credential validation on a card with only the scratch repository target")
+    work = prepare_reported_workspace(args, workspace, project_manifest(args), {
+        "reported_prs": candidate["pull_requests"],
+    })
+    environment = codex_env(workspace, managed=True, named_worker=True)
+    with codex_environment(environment, home, require_app=use_app,
+                           repository=scratch if scratch in repositories else None) as env:
+        pulls = reported_pr_links(args, work, current["pull_requests"], None, env=env)
+        if pulls != candidate["pull_requests"]:
+            raise WorkflowError(f"The live PR head or base differs from the verified publication for run {source}")
+        for pull in pulls:
+            url = pull["pr_url"]
+            pr = read_pr(url, PR_PATTERN.fullmatch(url)[1], env=env)
+            verify_draft(pr, None)
+            branch = quote(pr["headRefName"], safe="/")
+            remote_head = command(["gh", "api", f"repos/{head_repository(pr)}/git/ref/heads/{branch}",
+                                   "--jq", ".object.sha"], env=env)
+            if (pr["headRefOid"], pr["baseRefName"], remote_head) != (
+                    pull["head_sha"], pull["base_branch"], pull["head_sha"]):
+                raise WorkflowError(f"The live PR or branch changed during verification for {url}")
+    return result, {"pull_requests": pulls, "recovered_from_run": source}
 
 
 def board_command(args, *argv):
@@ -226,15 +331,24 @@ def route(args, show, role, result, metadata):
 
 
 def run(args):
-    show, role = active_card(args)
+    require_dispatch(args)
     card = card_dir(args)
     directory = worker_directory(card, args.worker)
     run_dir = files_for_run(card, args.run_id)
     with lock(card / "run.lock", blocking=False) as lease:
         if lease is None:
             raise WorkflowError("The card already has an active worker or operator session")
+        started = run_dir / "worker-started.json"
+        if prior := load(started):
+            if prior["worker"] != args.worker:
+                raise WorkflowError("This dispatch belongs to a different worker")
+            if (saved := load(run_dir / "worker-result.json")) is not None:
+                return emit(saved)
+            raise WorkflowError("The named worker exited without a routing receipt. Inspect the saved run before retrying.")
+        show, role = active_card(args)
         if (run_dir / "worker-result.json").exists():
             raise WorkflowError("The worker already returned a result for this dispatch. Check the card routing.")
+        save(started, {"worker": args.worker})
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         signal.signal(signal.SIGTERM, cancel_run)
         signal.signal(signal.SIGINT, cancel_run)
@@ -248,17 +362,32 @@ def run(args):
                 if workspace.resolve() != workspace:
                     raise WorkflowError("The review workspace must be inside the card workspace")
                 workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
-            restarting = bool(pending_session_restart(card, saved_thread(directory)))
-            result, metadata = execute(args, role, directory, run_dir, workspace, links, lease, restarting=restarting)
-            if result["status"] not in ("blocked", "operator_intervened"):
-                update_links(args, links, result["links"] or links)
+            candidate = pending_candidate(card, show) if role == "developer" else None
+            if candidate:
+                result, metadata = recover_candidate(args, show, workspace, links, candidate)
+            else:
+                restarting = bool(pending_session_restart(card, saved_thread(directory)))
+                expected_review = review_receipt(show) if role == "reviewer" else None
+                result, metadata = execute(args, role, directory, run_dir, workspace, links, lease,
+                                           restarting=restarting, expected_review=expected_review)
         except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error, WebSocketException) as error:
             result, metadata = {"status": "blocked", "reason": str(error)}, {}
         finally:
             with lock(directory / "join.lock"):
                 (directory / "live.json").unlink(missing_ok=True)
+        try:
+            if result["status"] not in ("blocked", "operator_intervened"):
+                update_links(args, links, result["links"] or links)
+            else:
+                active_card(args)
+            route(args, show, role, result, metadata)
+        except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error) as error:
+            reason = str(error)
+            if (candidate := load(run_dir / "worker-candidate.json")) is not None:
+                reason += (f". A verified publication is saved for run {args.run_id}. "
+                           f"After the card settles, use {recovery_instruction(args, candidate)}.")
+            result = {"status": "blocked", "reason": reason}
         save(run_dir / "worker-result.json", result)
-        route(args, show, role, result, metadata)
         emit(result)
 
 
@@ -365,11 +494,11 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
-    for name in ("run", "connect"):
+    for name in ("run", "recover", "connect"):
         action = actions.add_parser(name, allow_abbrev=name != "connect")
         action.add_argument("worker", type=profile_name)
         action.add_argument("card")
-        if name == "run":
+        if name in ("run", "recover"):
             action.add_argument("run_id", type=int)
         else:
             action.description = "View a worker's live or saved Codex transcript. Use --take for interactive control."
@@ -377,7 +506,7 @@ def main():
         action.add_argument("--board", default=os.environ.get("HERMES_KANBAN_BOARD") or "default")
     args = parser.parse_args()
     try:
-        return (run(args) if args.action == "run" else connect(args)) or 0
+        return {"run": run, "recover": queue_recovery, "connect": connect}[args.action](args) or 0
     except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error, WebSocketException) as error:
         emit({"status": "blocked", "reason": str(error)})
         return 1

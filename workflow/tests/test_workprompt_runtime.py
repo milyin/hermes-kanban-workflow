@@ -458,7 +458,7 @@ class WorkpromptRuntimeTest(unittest.TestCase):
                               plugin.hooks["pre_llm_call"]()["context"])
                 self.assertIn("pre_tool_call", plugin.hooks)
                 self.assertNotIn("kanban_task_completed", plugin.hooks)
-                self.assertEqual({"hermes_restart_codex_session", "hermes_merge_reviewed_pr",
+                self.assertEqual({"hermes_restart_codex_session", "hermes_recover_worker_handoff", "hermes_merge_reviewed_pr",
                                   "hermes_return_merge_conflict", "hermes_archive_delivered_card"},
                                  {name for name, tool in plugin.tools.items()
                                   if tool["toolset"] == role_plugin.DELIVERY_TOOLSET})
