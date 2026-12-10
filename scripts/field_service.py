@@ -8,11 +8,12 @@ import re
 import subprocess
 import sys
 
-from deployment import configured_board, deployment_home, environment, hermes, source_checkout
+from deployment import configured_board, deployment_home, environment, hermes, installation_lock, source_checkout
 from field_service_settings import PROFILE, directions
 from profile_names import installed_profile_names
 from project_branches import commit_workflow_edits, sync_project_branch
 from template_update import git, update
+from upgrade_configuration import add_upgrade_options, reconcile_upgrade
 from workprompts import edit_lock, read_prompt, registered_repository
 
 
@@ -101,7 +102,7 @@ def report_conflict(root, home, conflict):
     print(f"Field Service merge decision card: {json.loads(result)['id']}")
 
 
-def maintain(root):
+def maintain(root, approve_command=None):
     home = deployment_home(root)
     project_status = 0
     project = None
@@ -117,13 +118,15 @@ def maintain(root):
 
     enabled = directions(home)
     if not any(enabled.values()):
+        with installation_lock(root):
+            reconcile_upgrade(root, home, approve_command=approve_command)
         return project_status
     if PROFILE not in installed_profile_names(home):
         raise ValueError("Run setup with Field Service enabled to install the field_service profile.")
     describe = (lambda checkout, base, head: describe_changes(home, checkout, base, head)) if enabled["upstream"] else None
     downstream = enabled["downstream"]
     status = update(source_checkout(home), root, downstream=downstream, describe=describe,
-                    keep_local=merge_rules(project),
+                    keep_local=merge_rules(project), approve_command=approve_command,
                     on_conflict=lambda conflict: report_conflict(root, home, conflict))
     return status or project_status
 
@@ -132,9 +135,10 @@ def main():
     parser = argparse.ArgumentParser(prog="./update.sh", description=__doc__, allow_abbrev=False)
     default_root = Path(__file__).resolve().parents[3]
     parser.add_argument("--deployment-root", "--root", default=default_root, type=Path, help=argparse.SUPPRESS)
+    add_upgrade_options(parser)
     args = parser.parse_args()
     try:
-        return maintain(args.deployment_root.resolve(strict=True))
+        return maintain(args.deployment_root.resolve(strict=True), args.approve_command)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"Field Service failed: {error}", file=sys.stderr)
         return 1

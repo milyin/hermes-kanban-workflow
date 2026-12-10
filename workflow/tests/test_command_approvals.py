@@ -4,6 +4,7 @@ from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
+import shlex
 import shutil
 from pathlib import Path
 import subprocess
@@ -16,6 +17,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 import command_approvals
+import field_service
 import install
 import kanban
 from deployment import environment, source_checkout
@@ -24,10 +26,14 @@ from project_policy import read_yaml
 from runtime_sources import capture_runtime
 from template_update import INSTALLED_REF, PENDING_REF, SOURCE_REF, verify_runtime_capture
 import workprompts
+import upgrade_configuration
 
 
 DESTINATION = "https://git.example.test/team/docs.git"
 RULE = f"git push -- {DESTINATION} HEAD:reports/current"
+WIKI = "https://github.com/example/reports.wiki.git"
+WIKI_BRANCH = "refs/heads/master"
+WIKI_RULE = f"git push -- {WIKI} HEAD:{WIKI_BRANCH}"
 SYNC = "rsync -a ./reports/ docs.example.test:/srv/reports/"
 PROFILES = ("default", "architect", "coordinator", "developer", "reviewer", "custom")
 
@@ -162,7 +168,7 @@ class CommandApprovalsTest(unittest.TestCase):
 
     def test_unattended_init_reports_github_push_prerequisites_separately(self):
         rule = "git push -- https://github.com/example/test.wiki.git HEAD:master"
-        diagnostic = "GitHub App publication prerequisite for approved pushes (architect)"
+        diagnostic = "GitHub App publication prerequisite for configured pushes (architect)"
         self.project_approvals({"architect": [rule], "developer": [RULE]})
         output = self.run_init(["--non-interactive", "--workflow-repo", ""])
         self.assertIn(f"  architect: {rule}", output)
@@ -190,6 +196,134 @@ class CommandApprovalsTest(unittest.TestCase):
         self.assertIn(f"  architect: {rule}", output)
         self.assertNotIn(diagnostic, output)
         self.assertEqual([rule], self.allowlist("architect"))
+
+    def upgrade(self, args=(), *, status=0):
+        with patch.dict(os.environ, {"HERMES_TEMPLATE_UPDATE_COMMIT": "fixture"}), \
+                patch("template_update.verify_runtime_capture"):
+            return self.run_install("update", args, status=status)
+
+    def test_first_upgrade_reports_declared_wiki_command_without_granting_it(self):
+        self.run_init(["--non-interactive", "--workflow-repo", ""])
+        self.set_allowlist("architect", ["operator-fixture"])
+        self.project_approvals({"architect": [WIKI_RULE]})
+        output = self.upgrade()
+        self.assertIn(f"Local command approval missing for architect: {WIKI_RULE}", output)
+        self.assertIn(f"./update.sh --approve-command={shlex.quote(WIKI_RULE)}", output)
+        self.assertIn("GitHub App publication prerequisite", output)
+        self.assertIn("Remote access for declared commands is unverified", output)
+        self.assertNotIn("Verified local command approval", output)
+        self.assertEqual(["operator-fixture"], self.allowlist("architect"))
+        self.assertFalse((self.home / upgrade_configuration.AUTHORIZATION).exists())
+
+    def test_unrelated_publication_project_uses_same_upgrade_and_tool_prerequisite_check(self):
+        self.run_init(["--non-interactive", "--workflow-repo", ""])
+        project = self.root / install.WORKPROMPTS_NAME
+        action = "Install the reporting adapter using the project runbook."
+        (project / upgrade_configuration.PREREQUISITES).write_text(json.dumps({
+            "executables": {"report-adapter-fixture-missing": action, "git": "Install Git."},
+        }))
+        workprompts._git(project, "add", upgrade_configuration.PREREQUISITES)
+        workprompts._git(project, "commit", "-m", "Declare reporting prerequisites")
+        self.set_allowlist("coordinator", ["operator-fixture"])
+
+        python = self.home / "workflow-venv/bin/python"
+        python.unlink()
+        python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+        python.chmod(0o700)
+        env = environment(self.root)
+        env.pop("PYTHONPATH", None)
+        launcher = self.source / "update.sh"
+        # This fixture has no native Hermes launcher. Exercise the installed
+        # entry point before adding commands that require native validation.
+        result = subprocess.run([str(launcher)], cwd=self.root, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn(action, result.stdout)
+        self.assertNotIn("Install Git.", result.stdout)
+
+        self.project_approvals({"coordinator": [SYNC]})
+        output = self.upgrade()
+        self.assertIn(action, output)
+        self.assertIn(f"Local command approval missing for coordinator: {SYNC}", output)
+        self.assertIn(f"./update.sh --approve-command={shlex.quote(SYNC)}", output)
+        self.assertEqual(["operator-fixture"], self.allowlist("coordinator"))
+        self.assertFalse((self.home / upgrade_configuration.AUTHORIZATION).exists())
+        self.upgrade(["--approve-command", SYNC])
+        self.assertEqual(["operator-fixture", SYNC], self.allowlist("coordinator"))
+
+    def test_upgrade_reconciles_exact_opt_in_for_newly_installed_profiles(self):
+        self.run_init(["--non-interactive", "--workflow-repo", ""])
+        other_branch = WIKI_RULE.replace("master", "main")
+        other_wiki = WIKI_RULE.replace("/reports.", "/other.")
+        self.project_approvals({"architect": [WIKI_RULE], "custom": [WIKI_RULE, other_branch, other_wiki],
+                                "developer": [SYNC]})
+        output = self.upgrade(["--approve-command", WIKI_RULE])
+        self.assertIn(f"Install the profiles required for `{WIKI_RULE}`: custom.", output)
+        self.assertEqual([WIKI_RULE], self.allowlist("architect"))
+        self.set_allowlist("custom", ["custom-fixture"])
+
+        output = self.upgrade()
+        self.assertIn("Verified local command approval for architect, custom", output)
+        self.assertEqual(["custom-fixture", WIKI_RULE], self.allowlist("custom"))
+        self.assertEqual([], self.allowlist("developer"))
+        self.assertEqual([], self.allowlist("default"))
+
+    def test_upgrade_honors_revoked_wiki_approval_first_granted_by_setup(self):
+        self.run_init(["--non-interactive", "--workflow-repo", ""])
+        self.project_approvals({"architect": [WIKI_RULE]})
+        self.upgrade(["--approve-command", WIKI_RULE])
+
+        self.set_allowlist("custom", ["operator-fixture"])
+        self.project_approvals({"architect": [WIKI_RULE], "custom": [WIKI_RULE]})
+        self.run_init(["--non-interactive"])
+        self.assertEqual(["operator-fixture", WIKI_RULE], self.allowlist("custom"))
+        self.assertEqual([WIKI_RULE], read_yaml(self.home / command_approvals.OWNERSHIP)["custom"])
+        self.assertNotIn("custom", read_yaml(self.home / upgrade_configuration.AUTHORIZATION)[WIKI_RULE])
+        self.set_allowlist("custom", ["operator-fixture"])
+
+        for _ in range(2):
+            output = self.upgrade()
+            self.assertIn("Local command approval missing for custom", output)
+            self.assertIn(f"./update.sh --approve-command={shlex.quote(WIKI_RULE)}", output)
+            self.assertEqual(["operator-fixture"], self.allowlist("custom"))
+            self.assertEqual([WIKI_RULE], self.allowlist("architect"))
+        self.upgrade(["--approve-command", WIKI_RULE])
+        self.assertEqual(["operator-fixture", WIKI_RULE], self.allowlist("custom"))
+
+    def test_repeated_upgrades_preserve_other_entries_and_revoked_wiki_approval(self):
+        self.run_init(["--non-interactive", "--workflow-repo", ""])
+        self.project_approvals({"architect": [WIKI_RULE], "developer": [WIKI_RULE]})
+        self.set_allowlist("architect", json.dumps(["local-fixture", SYNC]))
+        self.set_allowlist("developer", ["developer-fixture", WIKI_RULE])
+        self.upgrade(["--approve-command", WIKI_RULE])
+        self.set_allowlist("architect", [SYNC, "operator-fixture"])
+        for _ in range(2):
+            output = self.upgrade()
+            self.assertIn("Local command approval missing for architect", output)
+            self.assertEqual([SYNC, "operator-fixture"], self.allowlist("architect"))
+            self.assertEqual(["developer-fixture", WIKI_RULE], self.allowlist("developer"))
+
+        self.upgrade(["--approve-command", WIKI_RULE])
+        self.assertEqual([SYNC, "operator-fixture", WIKI_RULE], self.allowlist("architect"))
+
+    def test_upgrade_requires_exact_declared_command_before_recording_consent(self):
+        self.run_init(["--non-interactive", "--workflow-repo", ""])
+        self.project_approvals({"architect": [WIKI_RULE]})
+        other = WIKI_RULE.replace("master", "main")
+        output = self.upgrade(["--approve-command", other], status=1)
+        self.assertIn("Declare the exact command", output)
+        self.assertEqual([], self.allowlist("architect"))
+        self.assertFalse((self.home / upgrade_configuration.AUTHORIZATION).exists())
+
+    def test_field_service_can_opt_in_without_a_template_refresh(self):
+        self.run_init(["--non-interactive", "--workflow-repo", ""])
+        self.project_approvals({"architect": [WIKI_RULE]})
+        with patch.object(command_approvals, "hermes", side_effect=self.hermes), \
+                patch.object(command_approvals, "native_approval_probe", return_value=["ok"]), \
+                patch.object(sys, "argv", ["update.sh", "--deployment-root", str(self.root), "--approve-command", WIKI_RULE]), \
+                redirect_stdout(StringIO()) as output:
+            self.assertEqual(0, field_service.main())
+        self.assertIn("Verified local command approval for architect", output.getvalue())
+        self.assertEqual([WIKI_RULE], self.allowlist("architect"))
 
     def test_configured_field_service_capture_and_refresh_preserve_only_prompt_edits(self):
         def git(*args):
@@ -325,7 +459,7 @@ print("workflow-approval-results:" + json.dumps({
 }))
 """
         flagged = "git reset --hard"
-        exact = f"git push -- {DESTINATION} HEAD:main"
+        exact = WIKI_RULE
         with patch.dict(os.environ, isolated, clear=True):
             guard_env = {**environment(self.root, home=self.config("architect").parent),
                          "HERMES_CRON_SESSION": "1"}
@@ -349,7 +483,9 @@ print("workflow-approval-results:" + json.dumps({
             self.assertEqual(["operator-fixture"], self.allowlist("architect"))
             self.assertFalse((self.home / command_approvals.OWNERSHIP).exists())
 
-            command_approvals.reconcile_approvals(self.root, {"architect": (RULE, exact)})
+            command_approvals.reconcile_approvals(self.root, {"architect": (RULE,)})
+            with patch.object(upgrade_configuration, "desired_approvals", return_value={"architect": (exact,)}):
+                upgrade_configuration.reconcile_upgrade(self.root, self.home, approve_command=exact)
             approved = evaluate()
             self.assertTrue(approved["blocked"])
             self.assertTrue(approved["exact"])
@@ -357,6 +493,7 @@ print("workflow-approval-results:" + json.dumps({
         self.assertEqual(["operator-fixture", RULE, exact], self.allowlist("architect"))
         commands = (
             ("architect", RULE, 0, "matches command_allowlist"),
+            ("architect", exact, 0, "matches command_allowlist"),
             ("architect", RULE.replace("reports/current", "reports/other"), 0, "no guard matched"),
             ("default", RULE, 0, "no guard matched"),
             ("architect", flagged, 2, "dangerous-command pattern"),

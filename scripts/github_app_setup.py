@@ -4,50 +4,11 @@
 from contextlib import contextmanager
 import os
 from pathlib import Path
-import re
-import stat
-import subprocess
 import tempfile
 
-from github_app import (PROJECT_KEY, _project_key, command_env, host_only, project_key_location,
-                        read_project_config, validate_project_config)
+from github_app import (PROJECT_KEY, _key_bytes, _project_key, _read_private_key, host_only, project_key_location,
+                        read_project_config, validate_private_key, validate_project_config)
 from workprompts import commit_github_app, prompt_commit, registered_repository
-
-
-PEM = re.compile(rb"\s*-----BEGIN ((?:RSA )?PRIVATE KEY)-----\r?\n"
-                 rb"(?:[A-Za-z0-9+/=]+\r?\n)+-----END \1-----\s*")
-
-
-def _key_bytes(path):
-    try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(descriptor, "rb") as source:
-            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-                raise ValueError("Choose a regular GitHub App private key file")
-            return source.read()
-    except OSError:
-        raise ValueError("Could not read the GitHub App private key file") from None
-
-
-def _read_private_key(path):
-    data = _key_bytes(path)
-    if not PEM.fullmatch(data):
-        raise ValueError("Choose an unencrypted RSA private key in PEM format")
-    try:
-        result = subprocess.run(["openssl", "rsa", "-check", "-noout", "-passin", "pass:"], input=data,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=command_env(), timeout=15)
-    except (OSError, subprocess.SubprocessError):
-        raise ValueError("Could not validate the GitHub App private key with OpenSSL") from None
-    if result.returncode or b"RSA key ok" not in result.stdout:
-        raise ValueError("Choose a valid RSA private key in PEM format")
-    return data
-
-
-def validate_private_key(path):
-    host_only()
-    path = Path(path).expanduser().absolute()
-    _read_private_key(path)
-    return path
 
 
 def _keep_key():

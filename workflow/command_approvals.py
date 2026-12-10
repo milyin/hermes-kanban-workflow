@@ -3,9 +3,12 @@
 
 import json
 import re
+import shlex
 import subprocess
 
 from deployment import deployment_home, environment, hermes
+from github_app import load_config as load_app_config, private_file, validate_private_key
+from profile_github import is_preapproved_push, repository_for_url, scratch_transport
 from profile_names import PROFILE_NAME, installed_profile_names, profile_directory
 from project import write_runtime_text
 from project_policy import read_project_setting, read_yaml
@@ -88,7 +91,7 @@ def native_approval_probe(root, source, payload, *, env=None):
     return json.loads(result.stdout.rsplit(marker, 1)[1].splitlines()[0])
 
 
-def _check_native_rules(root, desired):
+def check_native_rules(root, desired):
     commands = [(profile, command) for profile, rules in desired.items() for command in rules]
     if not commands:
         return
@@ -122,6 +125,33 @@ def _allowlist(config, profile):
     return entries
 
 
+def read_allowlist(home, profile):
+    path = profile_directory(home, profile) / "config.yaml"
+    check_parents(home, path)
+    return _allowlist(read_yaml(path) or {}, profile)
+
+
+def save_allowlist(root, home, profile, entries):
+    try:
+        hermes(root, "config", "set", "command_allowlist", json.dumps(entries), profile=profile, capture=True)
+    except subprocess.CalledProcessError:
+        raise ValueError(f"Hermes could not set command_allowlist for {profile}") from None
+    if read_allowlist(home, profile) != entries:
+        raise ValueError(f"Hermes did not save command_allowlist for {profile}")
+
+
+def read_owned_approvals(home):
+    """Read the exact approvals previously managed by setup."""
+    state_path = home / OWNERSHIP
+    check_parents(home, state_path)
+    previous = read_yaml(state_path) or {}
+    for profile, entries in previous.items():
+        if (not isinstance(profile, str) or not PROFILE_NAME.fullmatch(profile)
+                or not isinstance(entries, list) or any(not isinstance(entry, str) for entry in entries)):
+            raise ValueError("Invalid workflow command approval ownership")
+    return previous
+
+
 def reconcile_approvals(root, desired):
     """Apply a trusted profile-to-command mapping under the deployment installation lock.
 
@@ -129,23 +159,17 @@ def reconcile_approvals(root, desired):
     this after applying the operator's authorization policy to the desired rules.
     """
     _validate_declarations(desired)
-    _check_native_rules(root, desired)
+    check_native_rules(root, desired)
     home = deployment_home(root)
     state_path = home / OWNERSHIP
-    check_parents(home, state_path)
-    previous = read_yaml(state_path) or {}
-    for entries in previous.values():
-        if not isinstance(entries, list) or any(not isinstance(entry, str) for entry in entries):
-            raise ValueError("Invalid workflow command approval ownership")
+    previous = read_owned_approvals(home)
 
     installed = set(installed_profile_names(home))
     if missing := desired.keys() - installed:
         raise ValueError(f"Install the profiles before applying workflow approvals ({', '.join(sorted(missing))})")
     owned, pending, changes = {}, dict(previous), {}
     for profile in sorted((previous.keys() | desired.keys()) & installed):
-        path = profile_directory(home, profile) / "config.yaml"
-        check_parents(home, path)
-        current = _allowlist(read_yaml(path) or {}, profile)
+        current = read_allowlist(home, profile)
         old = previous.get(profile, [])
         required = tuple(dict.fromkeys(desired.get(profile, ())))
         updated = current.copy()
@@ -167,11 +191,36 @@ def reconcile_approvals(root, desired):
     if pending != previous:
         write_runtime_text(state_path, json.dumps(pending, indent=2) + "\n")
     for profile, entries in changes.items():
-        try:
-            hermes(root, "config", "set", "command_allowlist", json.dumps(entries), profile=profile, capture=True)
-        except subprocess.CalledProcessError:
-            raise ValueError(f"Hermes could not set command_allowlist for {profile}") from None
-        if _allowlist(read_yaml(profile_directory(home, profile) / "config.yaml") or {}, profile) != entries:
-            raise ValueError(f"Hermes did not save command_allowlist for {profile}")
+        save_allowlist(root, home, profile, entries)
     if owned != pending:
         write_runtime_text(state_path, json.dumps(owned, indent=2) + "\n")
+
+
+def report_approval_prerequisites(home, desired):
+    pushes = {}
+    for profile, rules in desired.items():
+        for rule in rules:
+            try:
+                args = shlex.split(rule)
+            except ValueError:
+                continue
+            if args and args[0] == "git" and is_preapproved_push(args[1:]):
+                pushes.setdefault(profile, set()).add(repository_for_url(args[3]))
+    if not pushes:
+        return
+
+    try:
+        scratch = scratch_transport(home)
+        if scratch is not None:
+            profiles = [profile for profile, repositories in pushes.items()
+                        if repositories - {scratch[0]}]
+        else:
+            config = load_app_config(home / "kanban-workflow/github-app.yaml")
+            validate_private_key(private_file(config["private_key"]))
+            profiles = []
+    except (OSError, ValueError):
+        profiles = list(pushes)
+    if profiles:
+        print("GitHub App publication prerequisite for configured pushes "
+              f"({', '.join(profiles)}): configure deployment App settings and a host PEM key, "
+              "or supply the managed scratch credential for the test destination.")
