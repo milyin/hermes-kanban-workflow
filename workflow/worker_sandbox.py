@@ -74,6 +74,9 @@ def launch_configuration(policy, home, workspace, *, inspect_only=False, previou
         network.update(mode="full", allow_upstream_proxy=False)
     if inspect_only or (evidence_paths and not direct):
         network["enabled"] = False
+    if network["enabled"] and not direct:
+        # Network-enabled workers need local IPC even with filtered HTTP(S) egress.
+        network["dangerously_allow_all_unix_sockets"] = True
     private = ("kanban-workflow", "config.yaml", ".env", "auth.json", "credentials", "state.db",
                "profiles", "scripts", "cron", "project-state", "codex/auth.json", "codex/config.toml")
     permissions = {
