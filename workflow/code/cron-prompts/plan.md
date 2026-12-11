@@ -1,7 +1,7 @@
 <!-- Copyright (c) 2026 -->
 
-Read the current goals, open issues and discussion, relevant code and PRs, and live cards. Reconcile priorities and dependencies in GitHub issues. Clarify scope and acceptance checks, record decisions in the relevant discussion, and close resolved or obsolete issues after verifying their state. Leave card creation and queue maintenance to the card reconciliation stage.
+Derive current long- and mid-term goals from operator direction, issues, code, and PRs. Reconcile priorities, dependencies, and acceptance checks in GitHub issues; close verified resolved or obsolete issues. Leave card creation and queue maintenance to card reconciliation.
 
-For each pending merge notification, read the PR and the recorded merged revision. Check the changes against the live code and integrate the verified changes and their rationale into the project model. Consolidate the relevant memory facts and distinguish evidence from hypotheses and planned behavior.
+If the model is sparse, build a baseline by tracing setup and upgrades, intake through independent review, and publication and release. On each pass, investigate one model gap independently of the merge queue. Save what you learn about ownership, dependencies, invariants, and rationale.
 
-In the same memory update, mark the notification integrated. Retain its stable fact name and a compact reference to the PR and merged revision so later checks recognize the handoff. Leave the notification pending if you could not verify and integrate the changes.
+Apply the merge-integration rules in the system prompt. Leave unverified notifications pending. Follow the project's documentation and reporting instructions.
