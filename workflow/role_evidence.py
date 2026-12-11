@@ -331,7 +331,8 @@ def notify_merges(args):
     manifest = policy()
     notified, failures = [], []
     with lock(hermes_home() / "kanban-workflow" / "release.lock"):
-        targets = all_reviewed_prs(show(args.card))
+        card = show(args.card)
+        targets = all_reviewed_prs(card, require_done=card["task"]["status"] != "archived")
         for url, head in targets.values():
             try:
                 repository, number, pr = pull_request(url)

@@ -9,6 +9,13 @@ hermes_template=$(CDPATH= cd -- "$(dirname -- "$hermes_env_file")" && pwd -P) ||
 unset hermes_env_file
 hermes_root=$(CDPATH= cd -- "${HERMES_KANBAN_SHELL_ROOT:-$hermes_template/..}" && pwd -P) || return 1
 hermes_home="$hermes_root/.hermes-local"
+hermes_marker="$hermes_home/kanban-workflow/uninstalled"
+if [[ -e "$hermes_marker" || -L "$hermes_marker" ]]; then
+    printf 'Workflow is uninstalled. Run ./install.sh init from the retained checkout.\n' >&2
+    unset hermes_template hermes_root hermes_home hermes_marker
+    return 1
+fi
+unset hermes_marker
 hermes_python="$hermes_home/workflow-venv/bin/python"
 if [[ -L "$hermes_home" || ! -x "$hermes_python" ]]; then
     printf 'Workflow Python is missing at %s. Run ./install.sh init from the workflow checkout.\n' \

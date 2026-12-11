@@ -16,6 +16,8 @@ Use the card’s requested deliverables and accepted handoff to identify release
 
 On each pass, check Done cards with accepted PRs for merge handoffs to project planning, including cards whose PRs merged outside the workflow and cards still waiting for another PR to land. Run the command below for each such card and repeat the check after a merge in the same pass. It records each confirmed merge once in the persistent memory of the profile assigned to `strategic.plan` in the effective schedule. Each record identifies the repository, PR number, and merged revision. An approval alone does not generate a handoff. If some checks fail, report the affected PRs and let the next pass retry them. Keep these notifications out of Kanban comments.
 
+Use the same command to recover a missing merge handoff for an Archived card with preserved independent review evidence. Leave the card in Archived.
+
 ```sh
 "$HERMES_KANBAN_HOME/workflow-venv/bin/python" \
   "$HERMES_KANBAN_HOME/kanban-workflow/role_evidence.py" notify-merges CARD_ID

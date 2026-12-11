@@ -8,12 +8,14 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
 
 
 HOME_NAME = ".hermes-local"
+UNINSTALLED = Path("kanban-workflow/uninstalled")
 BOARD_SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 KANBAN_PINS = (
     "HERMES_KANBAN_DB", "HERMES_KANBAN_BOARD", "HERMES_KANBAN_TASK", "HERMES_KANBAN_RUN_ID",
@@ -57,7 +59,11 @@ def environment(root, *, home=None):
 def installation_lock(root):
     home = deployment_home(root)
     home.mkdir(mode=0o700, exist_ok=True)
-    with (home / "deployment.lock").open("a") as lock:
+    descriptor = os.open(home / "deployment.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(descriptor, "a") as lock:
+        details = os.fstat(lock.fileno())
+        if not stat.S_ISREG(details.st_mode) or details.st_nlink != 1:
+            raise ValueError(f"Expected a single-link regular lock file in {home}")
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield home
 

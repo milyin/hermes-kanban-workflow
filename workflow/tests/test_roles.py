@@ -2,6 +2,8 @@
 # Copyright (c) 2026
 
 from contextlib import nullcontext, redirect_stdout
+from copy import deepcopy
+from hashlib import sha256
 from io import StringIO
 import json
 import os
@@ -438,6 +440,91 @@ class RolesTest(unittest.TestCase):
                 with self.assertRaisesRegex(WorkflowError, r"jobs\.strategic\.elements\.plan\.profile"):
                     role_evidence.notify_planning_profile([("example/project", "42", URL, OLD_HEAD)])
             self.assertEqual(baseline, workprompts.prompt_commit(project))
+
+    def test_archived_merge_handoff_backfills_each_verified_merge_once(self):
+        args = role_evidence.parser().parse_args(["notify-merges", "t_a"])
+        card = reviewed_card()
+        card["task"]["status"] = "archived"
+        card["events"].append({"kind": "archived"})
+        card["runs"][1]["metadata"]["artifact_receipts"] = [
+            {"filename": "verification.txt", "sha256": "a" * 64, "size": 12},
+        ]
+        secondary, unmerged, changed, wrong_base = [URL.replace("/42", f"/{number}") for number in range(43, 47)]
+        merged = {"url": URL, "state": "MERGED", "mergedAt": "2026-01-03T10:00:00Z",
+                  "baseRefName": "develop", "headRefOid": HEAD, "mergeCommit": {"oid": OLD_HEAD}}
+        secondary_head, secondary_revision = "c" * 40, "d" * 40
+        prs = {URL: merged,
+               secondary: {**merged, "headRefOid": secondary_head, "mergeCommit": {"oid": secondary_revision}},
+               unmerged: {**merged, "state": "OPEN", "mergedAt": None, "reviewDecision": "APPROVED"},
+               changed: {**merged, "headRefOid": OLD_HEAD},
+               wrong_base: {**merged, "baseRefName": "other"}}
+        for url in (secondary, unmerged, changed, wrong_base):
+            card["task"]["body"] += f"- <{url}>\n"
+            card["runs"][0]["metadata"]["approved_prs"][url] = secondary_head if url == secondary else HEAD
+            card["runs"][1]["metadata"]["pull_requests"].append({"pr_url": url})
+        archived = deepcopy(card)
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            home = root / "runtime"
+            project = workprompts.initialize(root / "project")
+            workprompts.register(home, project)
+            with patch.object(role_evidence, "policy", return_value=MANIFEST), \
+                    patch.object(role_evidence, "show", return_value=card), \
+                    patch.object(role_evidence, "hermes_home", return_value=home), \
+                    patch.object(role_evidence, "workprompt_repository", return_value=project), \
+                    patch.object(role_evidence, "pull_request",
+                                 side_effect=lambda url: ("example/project", url.rsplit("/", 1)[1],
+                                                          {**prs[url], "url": url})), \
+                    patch.object(role_evidence, "gh_api", return_value={"status": "ahead"}) as api, \
+                    patch.object(role_evidence, "kanban") as native, \
+                    patch.object(role_evidence, "board_write") as board_write:
+                result = args.handler(args)
+                self.assertEqual("blocked", result["status"])
+                self.assertEqual([URL, secondary], result["notified"])
+                self.assertEqual(
+                    [f"{url}: {url} does not match the reviewed head and intended final branch"
+                     for url in (changed, wrong_base)], result["reason"].splitlines())
+                self.assertEqual([(f"repos/example/project/compare/{sha}...develop",)
+                                  for sha in (OLD_HEAD, secondary_revision)],
+                                 [call.args for call in api.call_args_list])
+                revision = workprompts.prompt_commit(project)
+                facts = workprompts.read_memory(project, "architect", revision)["facts"]
+                expected = {}
+                for number, url, sha in ((42, URL, OLD_HEAD), (43, secondary, secondary_revision)):
+                    key = f"merged-pr-{sha256(f'example/project#{number}@{sha}'.encode()).hexdigest()}"
+                    self.assertIn(f"example/project#{number} at merged revision `{sha}`", facts[key])
+                    self.assertIn(url, facts[key])
+                    expected[key] = f"Integrated {url} at {sha}."
+                self.assertEqual(set(expected), set(facts))
+                self.assertEqual({**result, "notified": []}, args.handler(args))
+                self.assertEqual(revision, workprompts.prompt_commit(project))
+                integrated = workprompts.edit_memory(project, "architect", expected_commit=revision,
+                                                    facts=expected, escalations={})
+                self.assertEqual({**result, "notified": []}, args.handler(args))
+                self.assertEqual(integrated, workprompts.prompt_commit(project))
+                self.assertEqual(expected, workprompts.read_memory(project, "architect", integrated)["facts"])
+                self.assertEqual(archived, card)
+                native.assert_not_called()
+                board_write.assert_not_called()
+
+    def test_archived_backfill_still_requires_independent_review(self):
+        args = role_evidence.parser().parse_args(["notify-merges", "t_a"])
+        card = reviewed_card()
+        with patch.object(role_evidence, "lock", return_value=nullcontext()), \
+                patch.object(role_evidence, "policy", return_value=MANIFEST), \
+                patch.object(role_evidence, "show", return_value=card), \
+                patch.object(role_evidence, "pull_request") as pull:
+            card["task"]["status"] = "review"
+            with self.assertRaisesRegex(WorkflowError, "must be Done"):
+                args.handler(args)
+            card["task"]["status"] = "archived"
+            with self.assertRaisesRegex(WorkflowError, "must be Done"):
+                role_evidence.merge(SimpleNamespace(card="t_a", url=URL))
+            card["runs"][0]["profile"] = "developer"
+            with self.assertRaisesRegex(WorkflowError, "independent reviewer"):
+                args.handler(args)
+            pull.assert_not_called()
 
     def test_merge_handoff_persists_verified_pr_when_a_sibling_fails(self):
         secondary = URL.replace("/42", "/43")

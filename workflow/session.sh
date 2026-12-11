@@ -39,6 +39,10 @@ else
     workflow_home=${HERMES_KANBAN_HOME:-${HERMES_HOME:-${template%/*}/.hermes-local}}
 fi
 workflow_python="$workflow_home/workflow-venv/bin/python"
+if [[ -e "$workflow_home/kanban-workflow/uninstalled" || -L "$workflow_home/kanban-workflow/uninstalled" ]]; then
+    printf 'Workflow is uninstalled. Run ./install.sh init from the retained checkout.\n' >&2
+    exit 1
+fi
 if [[ -L "$workflow_home" || ! -x "$workflow_python" || ! -f "$workflow_home/kanban-workflow/workprompts-root" ]]; then
     printf 'Initialize a Hermes Kanban deployment at %s first.\n' "$workflow_home" >&2
     exit 1

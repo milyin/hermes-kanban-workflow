@@ -122,6 +122,38 @@ def git_root(workspace):
         return None
 
 
+def verify_worker_checkout(workspace, pr, saved):
+    """Bind an open draft to a clean checkout in the worker's workspace."""
+    repository = head_repository(pr).lower()
+    branch = pr["headRefName"]
+    head = pr["headRefOid"]
+    source = {"repository": repository, "branch": branch}
+    if (saved.get("checkout_source") == source and saved.get("head_sha") == head
+            and saved.get("base_branch") == pr["baseRefName"]):
+        return source
+
+    for path, directories, files in os.walk(Path(workspace).resolve()):
+        marker = ".git" in directories or ".git" in files
+        directories[:] = [name for name in directories if not name.startswith(".")]
+        if not marker:
+            continue
+        checkout = Path(path)
+        if git_root(checkout) != checkout:
+            continue
+        # A regular repository or linked worktree can sit beside other checkouts.
+        try:
+            origin = github_repo(git(checkout, "config", "--local", "--get", "remote.origin.url"))
+        except WorkflowError:
+            continue
+        if (origin == repository and git(checkout, "branch", "--show-current") == branch
+                and git(checkout, "rev-parse", "HEAD") == head
+                and not git(checkout, "status", "--porcelain=v1", "--untracked-files=all")):
+            return source
+
+    raise WorkflowError(f"{pr['url']} requires a clean checkout of {repository}:{branch} at "
+                        f"the published head {head} inside the card workspace")
+
+
 def prepare_workspace(card_workspace, card_id, intake, previous_work):
     repository, branch, pr_url = (intake.get(key) for key in ("repository", "branch", "pr"))
     if intake["deliverable"] == "pr" and not repository:
