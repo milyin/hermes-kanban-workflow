@@ -2,6 +2,7 @@
 
 from contextlib import closing, redirect_stderr, redirect_stdout
 import hashlib
+import json
 from io import StringIO
 import os
 from pathlib import Path
@@ -30,6 +31,7 @@ class UninstallTest(unittest.TestCase):
         self.runtime = self.home / "kanban-workflow"
         self.source = self.runtime / "source"
         self.source.mkdir(parents=True)
+        self.config = self.home / "config.yaml"
         self.project = self.root / ".hermes-kanban-project-workflow"
         self.project.mkdir()
         self.env = patch.dict(os.environ, {"HERMES_INSTALL_PARENT": str(self.root),
@@ -39,6 +41,24 @@ class UninstallTest(unittest.TestCase):
         template = patch.object(install, "TEMPLATE", self.source)
         template.start()
         self.addCleanup(template.stop)
+        native = patch.object(install, "hermes", side_effect=self.native_config)
+        self.hermes = native.start()
+        self.addCleanup(native.stop)
+
+    def native_config(self, root, command, action, key, *args, capture=False):
+        self.assertEqual(self.root, root)
+        self.assertEqual(("config", "kanban.dispatch_in_gateway"), (command, key))
+        data = json.loads(self.config.read_text())
+        kanban = data.setdefault("kanban", {})
+        if action == "get":
+            return json.dumps(kanban.get("dispatch_in_gateway", True))
+        if action == "set":
+            kanban["dispatch_in_gateway"] = json.loads(args[0])
+        else:
+            self.assertEqual("unset", action)
+            del kanban["dispatch_in_gateway"]
+        self.config.write_text(json.dumps(data))
+        return ""
 
     def cli(self, *args, status=0):
         log = StringIO()
@@ -113,6 +133,9 @@ class UninstallTest(unittest.TestCase):
                      self.home / "cron/jobs.json", self.root / "unrelated.txt", "separate-hermes/bin/hermes",
                      "separate-hermes/config.yaml", "separate-codex/config.toml"):
             self.write(path, f"sentinel for {Path(path).name}\n")
+        initial_config = {"kanban": {"dispatch_in_gateway": True, "review_dispatch": False, "max_concurrent": 3},
+                          "terminal": {"backend": "local"}}
+        self.config.write_text(json.dumps(initial_config))
         with closing(sqlite3.connect(self.home / "kanban.db")) as db, db:
             db.execute("CREATE TABLE cards (title text)")
             db.execute("INSERT INTO cards VALUES ('existing card')")
@@ -124,9 +147,14 @@ class UninstallTest(unittest.TestCase):
         self.assertEqual({"project/update.sh", "project/setup.sh", "project/.hermes-local/kanban-workflow/kanban.py"},
                          before.keys() - after.keys())
         self.assertEqual({"project/.hermes-local/kanban-workflow/uninstalled"}, after.keys() - before.keys())
-        self.assertEqual(set(), {path for path in before.keys() & after.keys() if before[path] != after[path]})
+        self.assertEqual({"project/.hermes-local/config.yaml"},
+                         {path for path in before.keys() & after.keys() if before[path] != after[path]})
+        expected_config = {**initial_config, "kanban": {**initial_config["kanban"], "dispatch_in_gateway": False}}
+        self.assertEqual(expected_config, json.loads(self.config.read_text()))
         self.assertNotIn("Removed ", self.cli("uninstall"))
         self.assertEqual(after, self.snapshot())
+        writes = [call for call in self.hermes.call_args_list if call.args[2] == "set"]
+        self.assertEqual(1, len(writes))
         self.assertIn("uninstalled", self.cli("check", status=1))
         with patch.object(install, "check_prerequisites", side_effect=AssertionError("reinstall should use retained runtime")):
             self.assertIn("reinstalled", self.cli("init"))
@@ -145,8 +173,27 @@ class UninstallTest(unittest.TestCase):
         after = self.snapshot()
         self.assertEqual(before, {path: after[path] for path in before})
         self.assertTrue((self.home / install.FRESH_INSTALL_PENDING).is_file())
+        self.assertEqual(install.DISABLED_GATEWAY_CONFIG, self.config.read_bytes())
+        self.hermes.assert_not_called()
         self.initialize()
         self.check_ready()
+
+    def test_reinstall_restores_disabled_and_default_dispatch_and_keeps_later_config_edits(self):
+        self.initialize()
+        for value in (False, None):
+            with self.subTest(previous=value):
+                kanban = {"review_dispatch": True}
+                if value is not None:
+                    kanban["dispatch_in_gateway"] = value
+                self.config.write_text(json.dumps({"kanban": kanban}))
+                self.cli("uninstall")
+                self.assertIs(False, json.loads(self.config.read_text())["kanban"]["dispatch_in_gateway"])
+                self.config.write_text(json.dumps({"kanban": {**kanban, "dispatch_in_gateway": False},
+                                                   "terminal": {"backend": "local"}}))
+                self.cli("uninstall")
+                self.cli("init")
+                self.assertEqual({"kanban": kanban, "terminal": {"backend": "local"}},
+                                 json.loads(self.config.read_text()))
 
     def test_changed_alias_and_unowned_entries_are_kept(self):
         self.initialize()
@@ -161,7 +208,7 @@ class UninstallTest(unittest.TestCase):
         self.assertEqual(Path("code/roles.py"), alias.readlink())
         self.assertTrue((self.home / install.UNINSTALLED).exists())
 
-    def test_refuses_foreign_template_and_symlinked_lock_or_marker(self):
+    def test_refuses_foreign_template_and_symlinked_lock_marker_or_config(self):
         with patch.object(install, "TEMPLATE", self.workspace / "other-template"), \
                 patch.dict(os.environ, {}, clear=True):
             self.assertIn("bootstrap", self.cli("uninstall", status=1))
@@ -176,3 +223,9 @@ class UninstallTest(unittest.TestCase):
         marker.symlink_to(outsider)
         self.cli("uninstall", status=1)
         self.assertEqual(outsider, marker.readlink())
+        marker.unlink()
+        self.config.symlink_to(outsider)
+        self.cli("uninstall", status=1)
+        self.assertEqual(outsider, self.config.readlink())
+        self.assertEqual("external sentinel", outsider.read_text())
+        self.assertFalse(marker.exists())

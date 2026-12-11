@@ -119,7 +119,7 @@ From the project directory, run:
 bash .hermes-local/kanban-workflow/source/install.sh uninstall
 ```
 
-The command removes the project's unchanged generated root launchers and known installer-owned runtime links. It prints each removal and any occupied launcher it leaves behind. Run it again safely if setup or uninstall was interrupted. The local inactive marker keeps the installed workflow entry points, schedule proxy, and role plugin inactive. The native schedule and profile settings stay on disk.
+The command removes the project's unchanged generated root launchers and known installer-owned runtime links. It prints each removal and any occupied launcher it leaves behind. Run it again safely if setup or uninstall was interrupted. The local inactive marker keeps the installed workflow entry points, schedule proxy, and role plugin inactive. Uninstall sets the project’s native `kanban.dispatch_in_gateway` to `false` so restarting its Hermes gateway cannot dispatch cards. It records the previous setting for reinstall. Native schedules, review settings, and profile settings stay on disk.
 
 The project directory, source checkout, and `.hermes-kanban-project-workflow/` remain. So do runtime code and dependencies, native profiles, configuration, Codex and Hermes credentials, board databases, attachments, workspaces, card logs, and unknown or edited files. Other Hermes and Codex installations are outside this operation. Keep the retained paths if you want to reinstall with the same data.
 
@@ -128,7 +128,7 @@ bash .hermes-local/kanban-workflow/source/install.sh init
 bash .hermes-local/kanban-workflow/source/install.sh check
 ```
 
-For a completed setup, `init` restores missing workflow entry points and reuses the retained runtime and settings. If a retained file blocks a required runtime link, preserve it somewhere else in the project before retrying. An interrupted first setup resumes the guided installation and needs the prerequisites in section 1. Start the project's gateway and dashboard again when ready.
+For a completed setup, `init` restores missing workflow entry points and reuses the retained runtime and settings. It restores the previous native gateway dispatch setting, including an explicit `false` or the Hermes default when the key was absent. If a retained file blocks a required runtime link, preserve it somewhere else in the project before retrying. An interrupted first setup resumes the guided installation and needs the prerequisites in section 1. Start the project's gateway and dashboard again when ready.
 
 `check` inspects the installed runtime, project binding, and board without a model call. To verify signed-in Hermes, Codex, and reviewer execution, run the live smoke card in section 5 separately.
 
