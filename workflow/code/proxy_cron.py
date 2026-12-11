@@ -20,7 +20,7 @@ from websockets.exceptions import WebSocketException
 from codex_runner import codex_env
 from codex_session import WorkflowError, app_server
 from profile_names import profile_name
-from deployment import environment
+from deployment import UNINSTALLED, environment
 from project_policy import read_yaml
 from roles import (WORKFLOW_TOOLSETS, command, fresh_role_chat, hermes_home, installation_root, load, lock,
                    private_role_directory, save, scheduled_run, workprompt_repository)
@@ -305,11 +305,17 @@ def main():
     diagnostics.add_argument("--quota-text", action="store_true", help="show Codex quota in a readable report")
     args = parser.parse_args()
     try:
+        home = hermes_home()
+        marker = home / UNINSTALLED
+        if marker.exists() or marker.is_symlink():
+            if args.check or args.quota or args.quota_text:
+                parser.exit(1, "Workflow is uninstalled. Run ./install.sh init from the retained checkout.\n")
+            return 0
         if args.quota or args.quota_text:
             quota = read_quota()
             print(format_quota(quota) if args.quota_text else json.dumps(quota))
             return 0
-        home, root = hermes_home(), installation_root()
+        root = installation_root()
         project = workprompt_repository()
         if project is None:
             raise ValueError("Bind a project workflow checkout before running the proxy cron")

@@ -9,6 +9,10 @@ if [[ ${1-} == --deployment-root ]]; then
     shift 2
 fi
 runtime="$root/.hermes-local"
+if [[ -e "$runtime/kanban-workflow/uninstalled" || -L "$runtime/kanban-workflow/uninstalled" ]]; then
+    printf 'Workflow is uninstalled. Run ./install.sh init from the retained checkout.\n' >&2
+    exit 1
+fi
 python="$runtime/workflow-venv/bin/python"
 service="$runtime/kanban-workflow/code/field_service.py"
 if [[ -L $runtime || ! -x $python || ! -r $service ]]; then
