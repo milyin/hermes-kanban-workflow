@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import github_app
 import deployment
@@ -371,7 +372,7 @@ class RolesTest(unittest.TestCase):
                     ("example/project", "42", {"url": URL, "mergeCommit": {"oid": OLD_HEAD}}),
                     WorkflowError("not merged"),
                 ]) as gate, \
-                patch.object(role_evidence, "notify_architect") as notify, \
+                patch.object(role_evidence, "notify_planning_profile") as notify, \
                 patch.object(role_evidence, "kanban") as native:
             with self.assertRaisesRegex(WorkflowError, "not merged"):
                 args.handler(args)
@@ -391,6 +392,12 @@ class RolesTest(unittest.TestCase):
         approved = {**merged, "url": secondary, "state": "OPEN", "mergedAt": None, "reviewDecision": "APPROVED"}
         with TemporaryDirectory() as temporary:
             project = workprompts.initialize(Path(temporary) / "project")
+            (project / "cron.yaml").write_text("""jobs:
+  strategic:
+    elements:
+      plan:
+        profile: project-planner
+""")
             with patch.object(role_evidence, "policy", return_value=MANIFEST), \
                     patch.object(role_evidence, "show", return_value=card), \
                     patch.object(role_evidence, "lock", return_value=nullcontext()), \
@@ -408,18 +415,29 @@ class RolesTest(unittest.TestCase):
                 api.return_value = {"status": "ahead"}
                 self.assertEqual({"status": "checked", "notified": [URL]}, args.handler(args))
                 revision = workprompts.prompt_commit(project)
-                facts = workprompts.read_memory(project, "architect", revision)["facts"]
+                facts = workprompts.read_memory(project, "project-planner", revision)["facts"]
                 [(name, notification)] = facts.items()
+                self.assertEqual({}, workprompts.read_memory(project, "architect", revision)["facts"])
                 self.assertIn("example/project#42", notification)
                 self.assertIn(OLD_HEAD, notification)
                 self.assertIn(URL, notification)
                 self.assertEqual({"status": "checked", "notified": []}, args.handler(args))
                 self.assertEqual(revision, workprompts.prompt_commit(project))
-                integrated = workprompts.edit_memory(project, "architect", expected_commit=revision,
+                integrated = workprompts.edit_memory(project, "project-planner", expected_commit=revision,
                                                     facts={name: f"Integrated {URL} at {OLD_HEAD}."}, escalations={})
                 self.assertEqual({"status": "checked", "notified": []}, args.handler(args))
                 self.assertEqual(integrated, workprompts.prompt_commit(project))
                 api.assert_called_with(f"repos/example/project/compare/{OLD_HEAD}...develop")
+
+    def test_merge_handoff_reports_missing_planning_assignment(self):
+        with TemporaryDirectory() as temporary:
+            project = workprompts.initialize(Path(temporary) / "project")
+            (project / "cron.yaml").write_text("jobs: {strategic: {elements: {plan: null}}}\n")
+            baseline = workprompts.prompt_commit(project)
+            with patch.object(role_evidence, "workprompt_repository", return_value=project):
+                with self.assertRaisesRegex(WorkflowError, r"jobs\.strategic\.elements\.plan\.profile"):
+                    role_evidence.notify_planning_profile([("example/project", "42", URL, OLD_HEAD)])
+            self.assertEqual(baseline, workprompts.prompt_commit(project))
 
     def test_merge_handoff_persists_verified_pr_when_a_sibling_fails(self):
         secondary = URL.replace("/42", "/43")

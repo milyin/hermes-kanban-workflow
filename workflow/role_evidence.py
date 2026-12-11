@@ -19,7 +19,7 @@ from kanban import (board_comment, board_event, board_write, card_dir, emit, her
                     read_intake, references_db, save, workprompt_repository)
 from references import add_references
 from repository import PR_PATTERN, command, github_repo
-from roles import MARKER, card_id, implementation_handoff, kanban, last_event, policy, show
+from roles import MARKER, card_id, implementation_handoff, kanban, last_event, policy, show, workflow_code
 from worker_contract import card_links
 
 
@@ -299,16 +299,22 @@ def inspect_release(manifest, target, head, *, merged):
     return repository, number, pr
 
 
-def notify_architect(merges):
+def notify_planning_profile(merges):
     if not merges:
         return []
+    from proxy_cron import effective_jobs
     from workprompts import edit_memory, prompt_commit, read_memory
 
     project = workprompt_repository()
     if project is None:
-        raise WorkflowError("No project workflow repository is registered for the Architect merge handoff")
+        raise WorkflowError("No project workflow repository is registered for the planning merge handoff")
+    jobs = effective_jobs(workflow_code(), project)
+    plan = jobs.get("strategic", {}).get("elements", {}).get("plan")
+    if plan is None:
+        raise WorkflowError("Configure jobs.strategic.elements.plan.profile in cron.yaml to receive merge handoffs")
+    recipient = plan["profile"]
     revision = prompt_commit(project)
-    existing = read_memory(project, "architect", revision)["facts"]
+    existing = read_memory(project, recipient, revision)["facts"]
     facts, notified = {}, []
     for repository, number, url, sha in merges:
         identity = hashlib.sha256(f"{repository}#{number}@{sha}".encode()).hexdigest()
@@ -317,7 +323,7 @@ def notify_architect(merges):
             facts[name] = f"Pending integration of {repository}#{number} at merged revision `{sha}`.\n\nSource: {url}\n"
             notified.append(url)
     # An empty edit also retries synchronization after a previous local commit.
-    edit_memory(project, "architect", expected_commit=revision, facts=facts, escalations={})
+    edit_memory(project, recipient, expected_commit=revision, facts=facts, escalations={})
     return notified
 
 
@@ -337,7 +343,7 @@ def notify_merges(args):
                 if pr["baseRefName"] != branch or pr["headRefOid"] != head:
                     raise WorkflowError(f"{url} does not match the reviewed head and intended final branch")
                 sha = confirmed_merge_revision(repository, pr)
-                notified.extend(notify_architect([(repository, number, pr["url"], sha)]))
+                notified.extend(notify_planning_profile([(repository, number, pr["url"], sha)]))
             except (WorkflowError, ValueError, OSError, KeyError) as error:
                 failures.append(f"{url}: {error}")
     if failures:
@@ -375,7 +381,7 @@ def archive(args):
         latest = show(args.card)
         if all_reviewed_prs(latest) != targets or completion_event(latest) != completion_event(card):
             raise WorkflowError("The latest review changed while checking the archive")
-        notify_architect(merges)
+        notify_planning_profile(merges)
         metadata = implementation_handoff(latest).get("metadata") or {}
         receipts = metadata.get("artifact_receipts", [])
         developer_artifacts = [*metadata.get("artifacts", []), *metadata.get("artifact_attachment_ids", [])]
