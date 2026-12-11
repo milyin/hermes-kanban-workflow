@@ -31,7 +31,7 @@ from deployment import (BOARD_SLUG, UNINSTALLED, board_database, configured_boar
                         installation_lock, installation_root, prepare_board, read_board, source_checkout)
 from project import (github_repo, require_dedicated_install_parent, validate_git_checkout,
                      write_runtime_text)
-from project_policy import project_repositories, read_yaml
+from project_policy import project_repositories
 from worker_settings import CODEX_MODEL_FILE
 from field_service_settings import SETTINGS as FIELD_SERVICE_SETTINGS, directions
 from profile_names import installed_profile_names
@@ -50,6 +50,7 @@ FRESH_INSTALL_PENDING = Path("kanban-workflow/fresh-install-pending")
 ROOT_LAUNCHERS = ("env.sh", "update.sh", "session.sh", "quota.sh", "setup.sh")
 GATEWAY_DISPATCH = "dispatch_in_gateway"
 DISABLED_GATEWAY_CONFIG = b"kanban:\n  dispatch_in_gateway: false\n"
+GATEWAY_SUSPENSION_BLOCK = b"\n# Temporary Hermes Kanban uninstall setting\n" + DISABLED_GATEWAY_CONFIG
 MIN_CODEX = (0, 172, 0)
 HERMES_PROVIDER = "openai-codex"
 DEFAULT_NETWORK_DOMAINS = (
@@ -355,33 +356,66 @@ def saved_gateway_dispatch(marker):
     return state
 
 
-def gateway_dispatch_setting(home):
+def blank_gateway_config(contents):
+    return all(not line or line.startswith(b"#")
+               for line in map(bytes.strip, contents.removeprefix(b"\xef\xbb\xbf").splitlines()))
+
+
+def retained_config_comments(contents):
+    before, suspension, after = contents.partition(GATEWAY_SUSPENSION_BLOCK)
+    comments = before + after
+    return comments if suspension and blank_gateway_config(comments) else None
+
+
+def gateway_dispatch_setting(root, home):
     path = home / "config.yaml"
     if info(path) is None:
         return None
-    if read_file(path)[0] == DISABLED_GATEWAY_CONFIG:
+    contents, _ = read_file(path)
+    if blank_gateway_config(contents):
+        return None
+    if contents == DISABLED_GATEWAY_CONFIG or retained_config_comments(contents) is not None:
         return False
 
     load_workflow_site(home)
     try:
-        kanban = read_yaml(path).get("kanban", {})
+        import yaml
     except ModuleNotFoundError as error:
         if error.name != "yaml":
             raise
         raise ValueError(f"PyYAML is required to read {path}. Restore the workflow Python dependencies.") from error
+    try:
+        settings = yaml.safe_load(contents)
+    except (UnicodeError, yaml.YAMLError) as error:
+        raise ValueError(f"{path} must contain valid YAML") from error
+    if settings is None:
+        return None
+    if not isinstance(settings, dict):
+        raise ValueError(f"Expected a settings mapping in {path}")
+    kanban = settings.get("kanban", {})
     if not isinstance(kanban, dict):
         raise ValueError(f"Expected a Kanban settings mapping in {path}")
     if GATEWAY_DISPATCH not in kanban:
         return None
+
     value = kanban[GATEWAY_DISPATCH]
-    if type(value) is not bool:
-        raise ValueError(f"Expected a boolean for kanban.{GATEWAY_DISPATCH} in {path}")
-    return value
+    if type(value) is bool:
+        return value
+    if isinstance(value, str):
+        # Hermes also accepts the YAML 1.1 booleans y and n, which PyYAML reads as strings.
+        effective = native_gateway_dispatch(root)
+        if effective in {"true", "false"}:
+            return effective == "true"
+    raise ValueError(f"Expected a boolean for kanban.{GATEWAY_DISPATCH} in {path}")
+
+
+def native_gateway_dispatch(root):
+    return hermes(root, "config", "get", f"kanban.{GATEWAY_DISPATCH}", "--json", capture=True).strip()
 
 
 def suspend_gateway_dispatch(root, home, marker):
     path = home / "config.yaml"
-    previous = gateway_dispatch_setting(home)
+    previous = gateway_dispatch_setting(root, home)
     if marker is None or saved_gateway_dispatch(marker) is None:
         state = {"had_config": info(path) is not None, "dispatch": previous}
         write_atomic(home / UNINSTALLED, json.dumps(state).encode() + b"\n", 0o600)
@@ -389,27 +423,41 @@ def suspend_gateway_dispatch(root, home, marker):
     if info(path) is None:
         # An interrupted install can lack both the config and a working Hermes CLI.
         write_atomic(path, DISABLED_GATEWAY_CONFIG, 0o600)
-    elif read_file(path)[0] != DISABLED_GATEWAY_CONFIG:
-        if previous is not False:
-            hermes(root, "config", "set", f"kanban.{GATEWAY_DISPATCH}", "false")
-        effective = hermes(root, "config", "get", f"kanban.{GATEWAY_DISPATCH}", "--json", capture=True)
-        if gateway_dispatch_setting(home) is not False or effective.strip() != "false":
-            raise ValueError("Hermes did not disable native gateway dispatch.")
+        return
+    contents, _ = read_file(path)
+    if blank_gateway_config(contents):
+        # Hermes replaces comment-only documents on a config write. Keep the text and
+        # add only the temporary gate so reinstall can remove it without a rewrite.
+        write_atomic(path, contents + GATEWAY_SUSPENSION_BLOCK, stat.S_IMODE(path.lstat().st_mode))
+        return
+    if contents == DISABLED_GATEWAY_CONFIG or retained_config_comments(contents) is not None:
+        return
+    if previous is not False:
+        hermes(root, "config", "set", f"kanban.{GATEWAY_DISPATCH}", "false")
+        if gateway_dispatch_setting(root, home) is not False:
+            raise ValueError("Hermes did not save the disabled native gateway dispatch setting.")
+    if native_gateway_dispatch(root) != "false":
+        raise ValueError("Hermes did not disable native gateway dispatch.")
 
 
 def restore_gateway_dispatch(root, home, state):
     path = home / "config.yaml"
-    current = gateway_dispatch_setting(home)
+    current = gateway_dispatch_setting(root, home)
     previous = state["dispatch"]
     if current is previous:
         return
-    if not state["had_config"] and read_file(path)[0] == DISABLED_GATEWAY_CONFIG:
-        path.unlink()
-    elif previous is None:
-        hermes(root, "config", "unset", f"kanban.{GATEWAY_DISPATCH}")
+    if previous is None:
+        contents, _ = read_file(path)
+        comments = retained_config_comments(contents)
+        if not state["had_config"] and contents == DISABLED_GATEWAY_CONFIG:
+            path.unlink()
+        elif comments is not None:
+            write_atomic(path, comments, stat.S_IMODE(path.lstat().st_mode))
+        else:
+            hermes(root, "config", "unset", f"kanban.{GATEWAY_DISPATCH}")
     else:
         hermes(root, "config", "set", f"kanban.{GATEWAY_DISPATCH}", json.dumps(previous))
-    if gateway_dispatch_setting(home) is not previous:
+    if gateway_dispatch_setting(root, home) is not previous:
         raise ValueError("Hermes did not restore the previous native gateway dispatch setting.")
 
 

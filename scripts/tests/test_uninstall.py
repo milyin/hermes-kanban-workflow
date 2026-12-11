@@ -14,6 +14,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import install
@@ -48,10 +50,13 @@ class UninstallTest(unittest.TestCase):
     def native_config(self, root, command, action, key, *args, capture=False):
         self.assertEqual(self.root, root)
         self.assertEqual(("config", "kanban.dispatch_in_gateway"), (command, key))
-        data = json.loads(self.config.read_text())
+        data = yaml.safe_load(self.config.read_text()) or {}
         kanban = data.setdefault("kanban", {})
         if action == "get":
-            return json.dumps(kanban.get("dispatch_in_gateway", True))
+            value = kanban.get("dispatch_in_gateway", True)
+            if value == "n":
+                value = False
+            return json.dumps(value)
         if action == "set":
             kanban["dispatch_in_gateway"] = json.loads(args[0])
         else:
@@ -194,6 +199,27 @@ class UninstallTest(unittest.TestCase):
                 self.cli("init")
                 self.assertEqual({"kanban": kanban, "terminal": {"backend": "local"}},
                                  json.loads(self.config.read_text()))
+
+    def test_uninstall_and_reinstall_empty_and_comments_only_config(self):
+        self.initialize()
+        for contents in ("", "# User note\n", "# User note without a final newline", "\ufeff# UTF-8 note"):
+            with self.subTest(contents=contents):
+                self.config.write_text(contents)
+                self.cli("uninstall")
+                self.assertIs(False, yaml.safe_load(self.config.read_text())["kanban"]["dispatch_in_gateway"])
+                self.cli("uninstall")
+                self.cli("init")
+                self.assertEqual(contents, self.config.read_text())
+        self.hermes.assert_not_called()
+
+    def test_uninstall_and_reinstall_native_yaml_boolean_without_rewriting_config(self):
+        self.initialize()
+        contents = "kanban: {dispatch_in_gateway: n, review_dispatch: true}\n"
+        self.config.write_text(contents)
+        for action in ("uninstall", "uninstall", "init"):
+            self.cli(action)
+            self.assertEqual(contents, self.config.read_text())
+        self.assertTrue(all(call.args[2] == "get" for call in self.hermes.call_args_list))
 
     def test_changed_alias_and_unowned_entries_are_kept(self):
         self.initialize()
