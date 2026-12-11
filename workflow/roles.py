@@ -23,6 +23,7 @@ from profile_names import installed_profile_names, profile_name
 from repository import PR_PATTERN, command, git
 
 
+DEFAULT_IMPLEMENTER = "developer"
 MEMORY_TOOLSET = "hermes_kanban_memory"
 WORKFLOW_TOOLSETS = {
     # Existing schedule overrides can resolve to the native board tools.
@@ -200,7 +201,7 @@ def create(args):
     card_links(args.body)
     if args.title.strip().startswith(MARKER):
         raise WorkflowError("File a card for dispatch only after the operator hold is resolved")
-    flags = ["--workspace", "scratch", "--assignee", "developer", "--completion-contract", "local-only",
+    flags = ["--workspace", "scratch", "--assignee", DEFAULT_IMPLEMENTER, "--completion-contract", "local-only",
              "--created-by", args.profile or "default",
              "--idempotency-key", args.key, "--priority", str(args.priority), "--body=" + args.body]
     for parent in args.parent:

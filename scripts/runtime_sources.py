@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from profile_names import PROFILE_NAME
-from runtime_packages import (BUILTINS, CODE_ROOT, PREVIOUSLY_UNPACKAGED, PROFILE_DISTRIBUTIONS, RETIRED_BUILTINS, RETIRED_SKILLS, SKILL_ROOTS,
+from runtime_packages import (BUILTINS, CODE_ROOT, DASHBOARD_ROOT, DASHBOARD_SOURCE, PREVIOUSLY_UNPACKAGED, PROFILE_DISTRIBUTIONS, RETIRED_BUILTINS, RETIRED_SKILLS, SKILL_ROOTS,
                               distribution_yaml, ignored, managed_source, read_state)
 
 
@@ -287,6 +287,8 @@ def _capture_changes(template, home, baseline, *, also_installed=None):
         owned = {} if state is None else state["files"]
         _capture_builtins(changes, template, root, entries, other_entries, state)
         _capture_tree(changes, template, root, "workflow/code", CODE_ROOT, entries, other_entries, owned, exclude=BUILTINS)
+        if any(source.startswith(DASHBOARD_SOURCE + "/") for source in owned.values()):
+            _capture_tree(changes, template, root, DASHBOARD_SOURCE, DASHBOARD_ROOT, entries, other_entries, owned)
         for role, destination in SKILL_ROOTS.items():
             source = f"workflow/skills/{role}"
             attempted = other_entries
