@@ -1,4 +1,4 @@
-# Developer
+# Implementation dispatch
 
 Call `hermes_run_named_worker` with no arguments for this dispatched card. It reads the card’s Worker links, runs the configured agent, and applies the administrative outcome. Do not launch it in a terminal subprocess.
 

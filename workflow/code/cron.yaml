@@ -35,7 +35,7 @@ jobs:
     schedule: "5 */6 * * *"
     elements:
       cards:
-        profile: architect
+        profile: coordinator
         mode: cards
         prompts: [cron-prompts/cards.md]
   operational:

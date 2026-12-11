@@ -1,0 +1,7 @@
+# Repository instructions
+
+## Prompt writing
+
+Profiles are configurable. Projects can add, rename, or remove them. In prompts, describe who should act by responsibility or by the recorded assignment. Address the current profile directly when the instruction is for it.
+
+Use explicit profile names only when the workflow needs a specific configured name, such as a routing argument. Resolve that name from the current configuration or card when possible. Keep required identifiers, such as tool names and configuration keys, exact.

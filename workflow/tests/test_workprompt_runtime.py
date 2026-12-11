@@ -28,6 +28,54 @@ import workprompts
 
 @unittest.skipUnless(os.environ.get("TEST_HERMES_PROJECT_CLI") == "1", "requires native Hermes")
 class KanbanConflictReopenTest(unittest.TestCase):
+    def test_repeated_card_creation_keeps_one_card_and_preserves_its_hold(self):
+        import argparse
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        from gateway.kanban_watchers_dispatcher import _KanbanDispatcher, _resolve_dispatcher_settings
+        from hermes_cli import kanban_db as board, kanban_db_connect, kanban_db_dispatch as native
+        from hermes_cli.kanban import kanban_command
+        from hermes_cli.kanban_parser import build_parser
+
+        cli = argparse.ArgumentParser()
+        build_parser(cli.add_subparsers())
+
+        def native_command(*arguments):
+            output = StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(0, kanban_command(cli.parse_args(["kanban", "--board", "default", *arguments])))
+            return output.getvalue()
+
+        with tempfile.TemporaryDirectory() as area, patch.dict(os.environ, {"HERMES_HOME": area}):
+            db_path = Path(area) / "kanban.db"
+            body = "## Worker links\n\n- Issue: [Issue #42](https://github.com/example/project/issues/42)"
+            args = roles.parser().parse_args(["--profile", "coordinator", "create", "Fixture issue",
+                                             "--key", "example/project#42", "--body", body])
+            with kanban_db_connect.connect_closing(db_path=db_path) as connection, \
+                    patch.object(roles, "policy", return_value={"board": "default"}), \
+                    patch.object(roles, "kanban", side_effect=native_command), \
+                    patch.object(roles, "hermes_home", return_value=Path(area)), \
+                    patch.object(roles, "references_db", return_value=db_path):
+                card = roles.create(args)["id"]
+                escalation = roles.parser().parse_args(["--profile", "coordinator", "escalate", card,
+                                                       "Confirm fixture scope", "Keep the card", "Resume after reply"])
+                self.assertTrue(roles.escalate(escalation)["held"])
+                args.title = "Renamed fixture issue"
+                gateway = _KanbanDispatcher(board, _resolve_dispatcher_settings({}, board))
+                with patch.object(native, "_profile_exists_fn", return_value=lambda _: True), \
+                        patch.object(native, "_default_spawn", return_value=None) as launch:
+                    for _ in range(2):
+                        retried = roles.create(args)
+                        self.assertEqual(card, retried["id"])
+                        self.assertEqual("blocked", retried["status"])
+                        self.assertTrue(retried["title"].startswith(roles.MARKER))
+                        gateway.tick_once_for_board("default")
+                    launch.assert_not_called()
+                self.assertEqual(1, connection.execute(
+                    "SELECT count(*) FROM tasks WHERE idempotency_key = ?", (args.key,),
+                ).fetchone()[0])
+
     def test_upgrade_preserves_legacy_escalations_before_enabling_dispatch(self):
         import install
         from gateway.kanban_watchers_dispatcher import _KanbanDispatcher, _resolve_dispatcher_settings
