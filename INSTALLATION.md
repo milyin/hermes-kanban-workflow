@@ -63,6 +63,8 @@ HERMES_DASHBOARD_PORT=9120 ./env.sh
 
 The launcher prints the browser URL when the configured port is available to this installation. If you chose SSH access, it also prints the tunnel command to run on the machine with your browser. Leave the tunnel running while using the dashboard. The Files tab opens at the project workflow checkout. Dashboard startup errors are logged to `.hermes-local/cache/dashboard.log`.
 
+From the Kanban board, select **Workflow** to inspect default card routing, enabled scheduled roles, and the paths of their core and project prompts. Reload the tab after changing the project configuration or committing project prompts.
+
 Run the authentication commands printed by the installer from the project shell. The Hermes profiles share the installation's default Hermes login. If Hermes is logged out, sign in once with `hermes -p default auth add openai-codex --type oauth`. The Codex CLI that does the work on cards has its own session. Run `codex login` if its status reports that it is logged out. [Hermes profile authentication](https://hermes-agent.nousresearch.com/docs/user-guide/profiles)
 
 The installer installs Hermes’s bundled `sdlc-review` skill for the reviewer and disables automatic card decomposition.

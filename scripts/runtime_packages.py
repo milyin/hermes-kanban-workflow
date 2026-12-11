@@ -63,6 +63,9 @@ OWNERSHIP_FILE = Path("kanban-workflow/runtime-packages.json")
 BUILTINS = {**{name: f"workflow/{name}" for name in WORKFLOW_FILES},
             **{name: f"scripts/{name}" for name in PROJECT_FILES}, **LAUNCHER_FILES, **RETIRED_BUILTINS}
 SKILL_ROOTS = {role: Path(f"profiles/{role}/skills/hermes-kanban-{role}") for role in PROFILE_DISTRIBUTIONS}
+DASHBOARD_PLUGIN = "hermes-kanban-workflow"
+DASHBOARD_ROOT = Path("plugins") / DASHBOARD_PLUGIN
+DASHBOARD_SOURCE = "workflow/dashboard"
 RETIRED_SKILLS = {"architect", "coordinator", "developer"}
 
 
@@ -124,6 +127,8 @@ def managed_source(relative):
     if path.is_relative_to(CODE_ROOT) and path != CODE_ROOT:
         tail = path.relative_to(CODE_ROOT).as_posix()
         return BUILTINS.get(tail, f"workflow/code/{tail}")
+    if path.is_relative_to(DASHBOARD_ROOT) and path != DASHBOARD_ROOT:
+        return f"{DASHBOARD_SOURCE}/{path.relative_to(DASHBOARD_ROOT).as_posix()}"
     for role, root in SKILL_ROOTS.items():
         if path.is_relative_to(root) and path != root:
             return f"workflow/skills/{role}/{path.relative_to(root).as_posix()}"
@@ -254,7 +259,8 @@ def prepare(template, home):
             continue
         check_parents(template, path)
         add(CODE_ROOT / name, path, read_file(path))
-    for source_root, destination in ((template / "workflow/code", CODE_ROOT), *(
+    for source_root, destination in ((template / "workflow/code", CODE_ROOT),
+                                     (template / DASHBOARD_SOURCE, DASHBOARD_ROOT), *(
             (source, SKILL_ROOTS[role]) for role, source in skill_sources.items())):
         check_parents(template, source_root)
         for path, value in read_tree(source_root):

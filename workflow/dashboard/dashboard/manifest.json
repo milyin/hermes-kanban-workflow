@@ -1,0 +1,12 @@
+{
+  "name": "hermes-kanban-workflow",
+  "label": "Workflow",
+  "icon": "Settings",
+  "version": "1.0.0",
+  "tab": {
+    "path": "/workflow",
+    "position": "after:kanban"
+  },
+  "entry": "index.js",
+  "api": "plugin_api.py"
+}

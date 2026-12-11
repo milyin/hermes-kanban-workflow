@@ -105,7 +105,7 @@ def start_dashboard(workspace, home, port, log):
         # Keep direnv's export pipe out of the child and give this home its own backend.
         launch = subprocess.Popen(
             ["flock", "-n", "-E", str(LOCK_BUSY), "-o", str(log.parent / "dashboard.lock"),
-             "hermes", "dashboard", "--isolated", "--host", HOST, "--port", str(port), "--no-open"],
+             "hermes", "-p", "default", "dashboard", "--isolated", "--host", HOST, "--port", str(port), "--no-open"],
             stdin=subprocess.DEVNULL,
             stdout=output,
             stderr=subprocess.STDOUT,
