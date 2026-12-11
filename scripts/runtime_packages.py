@@ -16,16 +16,16 @@ WORKFLOW_FILES = (
     "codex_runner.py", "codex_session.py", "repository.py", "kanban.py", "github_app.py", "roles.py", "role_evidence.py",
     "references.py", "components.py", "worker_sandbox.py", "evidence_only.py",
     "board_settings.py", "profile_github.py", "command_approvals.py", "worker.py", "worker_contract.py",
-    "review_contracts.py", "upgrade_configuration.py",
+    "review_contracts.py", "copilot_runner.py", "upgrade_configuration.py",
 )
 PROJECT_FILES = (
     "deployment.py", "field_service.py", "field_service_settings.py", "hermes_dashboard.py", "profile_names.py",
     "project.py", "project_branches.py", "project_policy.py", "runtime_packages.py", "runtime_sources.py",
-    "template_guard.py", "template_update.py", "workprompts.py",
+    "template_guard.py", "template_update.py", "workprompts.py", "worker_settings.py", "project_setup.py",
 )
-LAUNCHER_FILES = {name: name for name in ("env.sh", ".hermes-env.sh", "update.sh", "quota.sh")}
+LAUNCHER_FILES = {name: name for name in ("env.sh", ".hermes-env.sh", "update.sh", "quota.sh", "setup.sh")}
 LAUNCHER_FILES["session.sh"] = "workflow/session.sh"
-PREVIOUSLY_UNPACKAGED = {*LAUNCHER_FILES, "hermes_dashboard.py", "runtime_packages.py", "runtime_sources.py",
+PREVIOUSLY_UNPACKAGED = {*(LAUNCHER_FILES.keys() - {"setup.sh"}), "hermes_dashboard.py", "runtime_packages.py", "runtime_sources.py",
                          "template_guard.py", "template_update.py", "create-issue-task.sh"}
 RETIRED_BUILTINS = {
     "wiki_reports.py": "workflow/wiki_reports.py",

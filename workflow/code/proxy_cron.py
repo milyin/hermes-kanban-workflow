@@ -75,14 +75,14 @@ def mode_toolsets(tools, where):
     return ",".join(dict.fromkeys(toolsets))
 
 
-def effective_jobs(system, project):
+def effective_jobs(system, project, *, project_config=None):
     check_quota = False
     modes = {}
     jobs = {}
-    for root in (system, project):
+    for root, staged in ((system, None), (project, project_config)):
         if root is None:
             continue
-        data = read_yaml(root / CONFIG)
+        data = read_yaml(staged if staged is not None else root / CONFIG)
         if data is None:
             if root == system:
                 raise ValueError(f"Missing system schedule: {root / CONFIG}")
@@ -234,12 +234,12 @@ def format_quota(quota):
     return "\n".join(lines)
 
 
-def quota_settings(system, project):
+def quota_settings(system, project, *, project_config=None):
     limit, policy = "codex", "exhaustion"
-    for root in (system, project):
+    for root, staged in ((system, None), (project, project_config)):
         if root is None:
             continue
-        data = read_yaml(root / CONFIG) or {}
+        data = read_yaml(staged if staged is not None else root / CONFIG) or {}
         limit = data.get("quota_limit_id", limit)
         policy = data.get("quota_policy", policy)
         if not isinstance(limit, str) or not limit.strip():

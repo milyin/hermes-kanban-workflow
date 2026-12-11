@@ -142,6 +142,7 @@ printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa HEAD\\n\\n'
             codex.write_text("""#!/bin/sh
 set -eu
 test "$1" = resume && test "$2" = --no-daemon || exit 2
+test -z "${COPILOT_GITHUB_TOKEN+x}"
 export EXPECTED_PROBE_TOKEN=fixture-resume-token
 gh api /installation/repositories > "$PROBE_OUTPUT"
 git ls-remote --exit-code https://github.com/example/private-probe.git HEAD >> "$PROBE_OUTPUT"
@@ -156,6 +157,7 @@ printf '%s\\n' "$GH_CONFIG_DIR" > "$CONFIG_OUTPUT"
                 "GH_TOKEN": "fixture-personal", "GITHUB_TOKEN": "fixture-personal",
                 "GH_ENTERPRISE_TOKEN": "fixture-personal", "GH_CONFIG_DIR": "/personal",
                 "GH_REPO": "personal/elsewhere", "GIT_EXEC_PATH": str(binaries),
+                "COPILOT_GITHUB_TOKEN": "synthetic-copilot-token",
             }
             args = SimpleNamespace(card="t_a1", board="project")
             client = MagicMock()
@@ -167,6 +169,7 @@ printf '%s\\n' "$GH_CONFIG_DIR" > "$CONFIG_OUTPUT"
             @contextmanager
             def app_server(cwd, env, log, **_):
                 nonlocal config
+                self.assertNotIn("COPILOT_GITHUB_TOKEN", env)
                 config = Path(env["GH_CONFIG_DIR"])
                 probe = subprocess.check_output(
                     ["gh", "api", "/installation/repositories"], text=True,
