@@ -4,6 +4,7 @@ from contextlib import ExitStack, nullcontext
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 from threading import Event
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ import role_plugin
 import roles
 import worker
 from codex_session import WorkflowError
+from repository import git
 from worker_contract import card_links
 
 try:
@@ -23,9 +25,7 @@ except ImportError:
 
 
 PR = "https://github.com/example/service/pull/42"
-HEAD = "a" * 40
 BODY = "## Worker links\n\n- Issue: [Synthetic issue](<https://github.com/example/service/issues/1>)\n"
-PUBLICATION = {"pr_url": PR, "head_sha": HEAD, "base_branch": "main"}
 
 
 class Launcher:
@@ -58,7 +58,7 @@ class Launcher:
         stack.enter_context(patch.dict(os.environ, self.environment))
         stack.enter_context(patch.object(role_plugin, "__file__", str(plugin)))
         stack.enter_context(patch.object(role_plugin, "NAMED_WORKER_WAIT", 0.02))
-        stack.enter_context(patch.object(role_plugin.subprocess, "run", self.launch))
+        stack.enter_context(patch.object(role_plugin, "subprocess", Mock(wraps=subprocess, run=self.launch)))
         role_plugin.register(self)
 
     def wait(self):
@@ -103,6 +103,15 @@ class LatePublicationTest(unittest.TestCase):
     def test_moved_head_requires_explicit_supersession_before_restart(self):
         self.exercise("moved")
 
+    def test_wrong_checkout_branch_leaves_card_links_unchanged(self):
+        self.exercise("wrong-branch")
+
+    def test_wrong_checkout_head_leaves_card_links_unchanged(self):
+        self.exercise("wrong-head")
+
+    def test_wrong_checkout_origin_leaves_card_links_unchanged(self):
+        self.exercise("wrong-origin")
+
     def exercise(self, scenario):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
             home = Path(temporary)
@@ -118,6 +127,20 @@ class LatePublicationTest(unittest.TestCase):
                                      workspace_kind="scratch")
             workspace = home / "workspaces" / card
             workspace.mkdir(parents=True)
+            checkout = workspace / "checkout"
+            git(workspace, "init", "-b", "synthetic", str(checkout))
+            origin = "example/other" if scenario == "wrong-origin" else "example/service"
+            git(checkout, "remote", "add", "origin", f"https://github.com/{origin}.git")
+            git(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+                "commit", "--allow-empty", "-m", "Synthetic test commit")
+            head = git(checkout, "rev-parse", "HEAD")
+            if scenario == "wrong-branch":
+                git(checkout, "switch", "-c", "unrelated")
+            if scenario == "wrong-head":
+                git(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+                    "commit", "--allow-empty", "-m", "Different checkout commit")
+            publication = {"pr_url": PR, "head_sha": head, "base_branch": "main",
+                           "checkout_source": {"repository": "example/service", "branch": "synthetic"}}
             with board.write_txn(db):
                 db.execute("UPDATE tasks SET workspace_path = ? WHERE id = ?", (str(workspace), card))
             original = board.claim_task(db, card, expect_assignee="developer").current_run_id
@@ -148,7 +171,7 @@ class LatePublicationTest(unittest.TestCase):
                                                             metadata=json.loads(options[3]),
                                                             expected_run_id=run_args.run_id))
 
-            pr = {"url": PR, "state": "OPEN", "headRefOid": HEAD, "baseRefName": "main",
+            pr = {"url": PR, "state": "OPEN", "headRefOid": head, "baseRefName": "main",
                   "headRefName": "synthetic", "headRepository": {"nameWithOwner": "example/service"},
                   "isDraft": True, "body": "## Verification\nSynthetic tests passed.\n"}
             result = {"status": "ready", "reason": None,
@@ -165,7 +188,7 @@ class LatePublicationTest(unittest.TestCase):
                 started.set()
                 if not release.wait(5):
                     raise WorkflowError("Synthetic turn did not receive its release signal")
-                publications.append(PUBLICATION)
+                publications.append(publication)
                 return False
 
             def launch(*_, **__):
@@ -183,7 +206,7 @@ class LatePublicationTest(unittest.TestCase):
             }.items():
                 stack.enter_context(patch.object(worker, name, value))
             stack.enter_context(patch("kanban.read_pr", return_value=pr))
-            branch_read = stack.enter_context(patch.object(worker, "command", return_value=HEAD))
+            branch_read = stack.enter_context(patch.object(worker, "command", return_value=head))
             launcher = Launcher(card, original, launch)
             launcher.install(stack, home)
 
@@ -191,7 +214,7 @@ class LatePublicationTest(unittest.TestCase):
                 self.assertEqual("pending", launcher.wait()["status"])
                 self.assertTrue(started.wait(5))
                 self.assertEqual("running", board.get_task(db, card).status)
-                if scenario != "original":
+                if scenario in {"settled", "newer", "moved"}:
                     self.assertTrue(board.block_task(db, card, reason="Synthetic caller failure",
                                                      expected_run_id=original))
                 if scenario == "newer":
@@ -204,13 +227,22 @@ class LatePublicationTest(unittest.TestCase):
             with patch.object(role_plugin, "NAMED_WORKER_WAIT", 5):
                 outcome = launcher.wait()
             launcher.launch.assert_called_once()
+            if scenario.startswith("wrong-"):
+                self.assertEqual("blocked", outcome["status"])
+                self.assertIn("requires a clean checkout", outcome["reason"])
+                self.assertEqual("blocked", board.get_task(db, card).status)
+                self.assertEqual(BODY, board.get_task(db, card).body)
+                self.assertEqual(prior_work, shared_work.read_bytes())
+                self.assertFalse((card_dir / "runs" / str(original) / "worker-candidate.json").exists())
+                self.assertFalse(any(event.kind == "review_requested" for event in board.list_events(db, card)))
+                return
             if scenario != "original":
                 self.assertEqual("blocked", outcome["status"])
                 self.assertIn("verified publication is saved", outcome["reason"])
                 self.assertEqual(BODY, board.get_task(db, card).body)
                 self.assertEqual(prior_work, shared_work.read_bytes())
                 receipt = card_dir / "runs" / str(original) / "worker-candidate.json"
-                self.assertEqual([PUBLICATION], worker.load(receipt)["pull_requests"])
+                self.assertEqual([publication], worker.load(receipt)["pull_requests"])
                 with patch.dict(os.environ, {"HERMES_KANBAN_TASK": ""}):
                     if scenario == "newer":
                         self.assertEqual(before_late_result, show(args))
@@ -231,7 +263,7 @@ class LatePublicationTest(unittest.TestCase):
                 if scenario == "moved":
                     self.assertIn("live PR head or base differs", emitted[-1]["reason"])
                     self.assertEqual(prior_work, shared_work.read_bytes())
-                    self.check_explicit_restart(db, args, show, database, client, emitted, receipt, publications)
+                    self.check_explicit_restart(db, args, show, database, client, emitted, receipt, publications, publication)
                     return
                 self.assertEqual("ready", emitted[-1]["status"])
                 branch_read.assert_called_once()
@@ -240,16 +272,16 @@ class LatePublicationTest(unittest.TestCase):
                 self.assertEqual("ready", outcome["status"])
                 branch_read.assert_not_called()
 
-            self.assertEqual([PUBLICATION], publications)
+            self.assertEqual([publication], publications)
             client.start_turn.assert_called_once()
-            self.assertEqual([PUBLICATION], board.latest_run(db, card).metadata["pull_requests"])
-            self.assertEqual([PUBLICATION], worker.load(shared_work)["reported_prs"])
+            self.assertEqual([publication], board.latest_run(db, card).metadata["pull_requests"])
+            self.assertEqual([publication], worker.load(shared_work)["reported_prs"])
             self.assertEqual(board.latest_run(db, card).id, worker.load(shared_work)["run_id"])
             self.assertEqual([PR], card_links(board.get_task(db, card).body)["pull_requests"])
             self.assertIsNone(board.claim_review_task(db, card, expect_assignee="developer"))
             reviewer = board.claim_review_task(db, card, expect_assignee="reviewer")
             self.assertIsNotNone(reviewer)
-            self.assertEqual({PR: HEAD}, worker.review_receipt(show(args)))
+            self.assertEqual({PR: head}, worker.review_receipt(show(args)))
             review = SimpleNamespace(card=card, run_id=reviewer.current_run_id, board="test", worker="reviewer")
             client.messages = {"turn": '{"status":"approved","links":null,"reason":null}'}
             with patch.dict(os.environ, {"HERMES_KANBAN_RUN_ID": str(review.run_id)}), \
@@ -257,11 +289,11 @@ class LatePublicationTest(unittest.TestCase):
                 worker.run(review)
             self.assertEqual("approved", emitted[-1]["status"])
             self.assertEqual("done", board.get_task(db, card).status)
-            self.assertEqual({PR: HEAD}, board.latest_run(db, card).metadata["approved_prs"])
-            self.assertEqual([PUBLICATION], publications)
+            self.assertEqual({PR: head}, board.latest_run(db, card).metadata["approved_prs"])
+            self.assertEqual([publication], publications)
             self.assertEqual(1, sum(event.kind == "review_requested" for event in board.list_events(db, card)))
 
-    def check_explicit_restart(self, db, args, show, database, client, emitted, receipt, publications):
+    def check_explicit_restart(self, db, args, show, database, client, emitted, receipt, publications, publication):
         def dispatch():
             claimed = board.claim_task(db, args.card, expect_assignee="developer")
             self.assertIsNotNone(claimed)
@@ -294,7 +326,7 @@ class LatePublicationTest(unittest.TestCase):
         self.assertEqual(decision, invalidation[0].payload["reason"])
         self.assertEqual("coordinator", invalidation[0].payload["actor"])
         self.assertEqual(args.run_id, invalidation[0].payload["source_run"])
-        self.assertEqual([PUBLICATION], invalidation[0].payload["pull_requests"])
+        self.assertEqual([publication], invalidation[0].payload["pull_requests"])
 
         restart()
         client.messages = {"turn": '{"status":"blocked","links":null,"reason":"Fresh session ran"}'}
@@ -305,5 +337,5 @@ class LatePublicationTest(unittest.TestCase):
         client.resume_thread.assert_not_called()
         self.assertFalse((worker.card_dir(args) / worker.SESSION_RESTART).exists())
         self.assertEqual(source_receipt, receipt.read_bytes())
-        self.assertEqual([PUBLICATION], publications)
+        self.assertEqual([publication], publications)
         self.assertFalse(any(event.kind == "review_requested" for event in board.list_events(db, args.card)))

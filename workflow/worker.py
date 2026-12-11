@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import closing
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,7 @@ from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, c
 from profile_github import codex_environment, repository_for_url, scratch_repository
 from profile_names import profile_name
 from references import reference_url
-from repository import PR_PATTERN, command, head_repository, read_pr, verify_draft
+from repository import PR_PATTERN, command, head_repository, read_pr, verify_draft, verify_worker_checkout
 from roles import implementation_handoff, review_target
 from worker_contract import card_links, parse_result, replace_card_links, result_schema
 from worker_sandbox import DEFAULT_POLICY, PRIVATE_PATHS, launch_configuration
@@ -175,7 +176,8 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         if result["status"] == "ready":
             card = card_dir(args)
             work = prepare_reported_workspace(args, workspace, project_manifest(args), load(card / "work.json"))
-            pulls = reported_pr_links(args, work, current["pull_requests"], None, env=env)
+            pulls = reported_pr_links(args, work, current["pull_requests"], None, env=env,
+                                      verify_checkout=partial(verify_worker_checkout, workspace))
             metadata["pull_requests"] = pulls
             if pulls:
                 save(run_dir / "worker-candidate.json", {
@@ -302,9 +304,11 @@ def recover_candidate(args, show, workspace, links, candidate, run_dir):
     with codex_environment(environment, home, require_app=use_app,
                            repository=scratch if scratch in repositories else None) as env:
         pulls = reported_pr_links(args, work, current["pull_requests"], None, env=env)
-        if pulls != candidate["pull_requests"]:
+        saved = [{key: value for key, value in pull.items() if key != "checkout_source"}
+                 for pull in candidate["pull_requests"]]
+        if pulls != saved:
             raise WorkflowError(f"The live PR head or base differs from the verified publication for run {source}")
-        for pull in pulls:
+        for pull, prior in zip(pulls, candidate["pull_requests"], strict=True):
             url = pull["pr_url"]
             pr = read_pr(url, PR_PATTERN.fullmatch(url)[1], env=env)
             verify_draft(pr, None)
@@ -314,6 +318,7 @@ def recover_candidate(args, show, workspace, links, candidate, run_dir):
             if (pr["headRefOid"], pr["baseRefName"], remote_head) != (
                     pull["head_sha"], pull["base_branch"], pull["head_sha"]):
                 raise WorkflowError(f"The live PR or branch changed during verification for {url}")
+            pull["checkout_source"] = verify_worker_checkout(workspace, pr, prior)
     save(run_dir / "worker-work.json", {**work, "reported_prs": pulls})
     return result, {"pull_requests": pulls, "recovered_from_run": source}
 
