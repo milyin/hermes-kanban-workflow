@@ -268,6 +268,22 @@ def publication_tip(repository, upstream, head, keep_local):
                "commit-tree", tree, *parents, "-m", "Prepare shared workflow changes for publication").stdout.strip()
 
 
+def publication_token(home, checkout, repository, head, previous, *required_permissions):
+    from github_app import installation_token, load_config
+
+    permissions = ["contents", *required_permissions]
+    revisions = [head, f"^{previous}"] if previous else [head]
+    if git(checkout, "rev-list", "--full-history", "-1", *revisions, "--", ".github/workflows/").stdout:
+        permissions.append("workflows")
+    try:
+        config = load_config(home / "kanban-workflow/github-app.yaml")
+        return installation_token(config, repository, required_permissions=permissions)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise ValueError(f"Field Service could not authenticate the deployment GitHub App for {repository}. "
+                         f"Check its configuration, installation access, and write permissions "
+                         f"({', '.join(permissions)}). See doc/GITHUB_APP.md. {error}") from None
+
+
 def push_publication(checkout, repository, branch, head, token):
     from github_app import git_env, git_read, run
     from profile_github import git_environment
@@ -285,7 +301,7 @@ def push_publication(checkout, repository, branch, head, token):
 
 
 def publish_pull_request(checkout, home, upstream, head, remote, source, branch, describe):
-    from github_app import GitHubError, api, installation_token, load_config
+    from github_app import GitHubError, api
 
     diff = git(checkout, "diff", "--quiet", "--no-ext-diff", "--no-textconv", upstream, head, "--", check=False)
     if diff.returncode == 0:
@@ -302,16 +318,7 @@ def publish_pull_request(checkout, home, upstream, head, remote, source, branch,
     base = source.removeprefix("refs/heads/")
     if base == branch:
         raise ValueError("Field Service must publish from the installation branch.")
-    permissions = ["contents", "pull_requests"]
-    if git(checkout, "rev-list", "--full-history", "-1", f"{upstream}..{head}", "--", ".github/workflows/").stdout:
-        permissions.append("workflows")
-    try:
-        config = load_config(home / "kanban-workflow/github-app.yaml")
-        token = installation_token(config, repository, required_permissions=permissions)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        raise ValueError(f"Field Service could not authenticate the deployment GitHub App for {repository}. "
-                         f"Check its configuration, installation access, and write permissions "
-                         f"({', '.join(permissions)}). See doc/GITHUB_APP.md. {error}") from None
+    token = publication_token(home, checkout, repository, head, upstream, "pull_requests")
 
     endpoint = f"/repos/{repository}/pulls"
     query = urlencode({"head": f"{repository.split('/')[0]}:{branch}", "base": base, "state": "open"})
