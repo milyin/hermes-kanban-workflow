@@ -152,6 +152,19 @@ jobs:
         self.assertEqual("*/20 * * * *", jobs["operational"]["schedule"])
         self.assertEqual("hermes_kanban_memory,session_search", jobs["housekeeping"]["elements"]["review"]["toolsets"])
 
+    def test_reassigned_planner_receives_merge_acknowledgement_instructions(self):
+        (self.project / "cron.yaml").write_text("""jobs:
+  strategic:
+    elements:
+      plan:
+        profile: project-planner
+""")
+        plan = proxy_cron.effective_jobs(self.system, self.project)["strategic"]["elements"]["plan"]
+        self.assertEqual("project-planner", plan["profile"])
+        self.assertIn("In the same memory update, mark the notification integrated", plan["prompt"])
+        self.assertIn("Retain its stable fact name and a compact reference to the PR and merged revision",
+                      plan["prompt"])
+
     def test_tick_deduplicates_and_runs_later_elements_after_failure(self):
         jobs = proxy_cron.effective_jobs(self.system, self.project)
         for job, element in (("strategic", "plan"), ("tactical", "cards")):
