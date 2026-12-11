@@ -141,7 +141,7 @@ jobs:
         jobs = proxy_cron.effective_jobs(self.system, self.project)
         self.assertEqual({"tactical", "operational", "housekeeping"}, set(jobs))
         cards = jobs["tactical"]["elements"]["cards"]
-        self.assertEqual("architect", cards["profile"])
+        self.assertEqual("coordinator", cards["profile"])
         self.assertEqual("kanban", cards["toolsets"])
         base_prompt = (self.system / "cron-prompts/cards.md").read_text(encoding="utf-8").strip()
         self.assertEqual(f"{base_prompt}\n\nProject-specific instruction.", cards["prompt"])
@@ -152,6 +152,19 @@ jobs:
         self.assertEqual("*/20 * * * *", jobs["operational"]["schedule"])
         self.assertEqual("hermes_kanban_memory,session_search", jobs["housekeeping"]["elements"]["review"]["toolsets"])
 
+    def test_reassigned_planner_receives_merge_acknowledgement_instructions(self):
+        (self.project / "cron.yaml").write_text("""jobs:
+  strategic:
+    elements:
+      plan:
+        profile: project-planner
+""")
+        plan = proxy_cron.effective_jobs(self.system, self.project)["strategic"]["elements"]["plan"]
+        self.assertEqual("project-planner", plan["profile"])
+        self.assertIn("In the same memory update, mark the notification integrated", plan["prompt"])
+        self.assertIn("Retain its stable fact name and a compact reference to the PR and merged revision",
+                      plan["prompt"])
+
     def test_tick_deduplicates_and_runs_later_elements_after_failure(self):
         jobs = proxy_cron.effective_jobs(self.system, self.project)
         for job, element in (("strategic", "plan"), ("tactical", "cards")):
@@ -161,6 +174,10 @@ jobs:
             if name.endswith("-memory"):
                 self.assertEqual("skills,hermes_kanban_memory", element["toolsets"])
                 self.assertIn("hermes-kanban-role:project-memory", element["prompt"])
+        self.assertIn("preserve them for the next planning pass",
+                      jobs["strategic"]["elements"]["architect-memory"]["prompt"])
+        self.assertIn("read the PR and the recorded merged revision",
+                      jobs["strategic"]["elements"]["plan"]["prompt"])
         first = datetime(2026, 12, 4, 3, 5, tzinfo=timezone.utc).timestamp()
         launches = []
 
@@ -174,8 +191,12 @@ jobs:
             self.assertEqual(1, proxy_cron.run_due(jobs, self.state, first, timezone.utc, run))
             self.assertEqual(0, proxy_cron.run_due(jobs, self.state, first + 1, timezone.utc, run))
             self.assertEqual(0, proxy_cron.run_due(jobs, self.state, first + 600, timezone.utc, run))
+            tactical = datetime(2026, 12, 4, 6, 5, tzinfo=timezone.utc).timestamp()
+            self.assertEqual(0, proxy_cron.run_due(jobs, self.state, tactical, timezone.utc, run))
+            self.assertEqual(0, proxy_cron.run_due(jobs, self.state, tactical + 1, timezone.utc, run))
         self.assertEqual([("architect", "plan"), ("architect", "memory"), ("coordinator", "memory"),
-                          ("developer", "memory"), ("reviewer", "memory"), ("coordinator", "coordinate")], launches)
+                          ("developer", "memory"), ("reviewer", "memory"), ("coordinator", "coordinate"),
+                          ("coordinator", "cards"), ("coordinator", "coordinate")], launches)
         self.assertIn("model unavailable", output.getvalue())
 
     def test_new_profile_and_existing_profile_use_same_board_mode(self):

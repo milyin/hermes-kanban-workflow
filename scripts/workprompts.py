@@ -21,7 +21,7 @@ COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 FACT_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
 OCCURRENCE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}")
 DEFAULT_PROMPTS = {
-    profile: f"# {profile.title()} work prompt\n\n"
+    profile: "# Project guidance\n\n"
              "Add project-specific guidance for this profile here.\n"
     for profile in PROFILES
 }

@@ -3,6 +3,7 @@
 
 from contextlib import nullcontext, redirect_stdout
 from io import StringIO
+import json
 import os
 from pathlib import Path
 import sys
@@ -12,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import github_app
 import deployment
@@ -366,12 +368,122 @@ class RolesTest(unittest.TestCase):
         with patch.object(role_evidence, "policy", return_value=MANIFEST), \
                 patch.object(role_evidence, "lock", return_value=nullcontext()), \
                 patch.object(role_evidence, "show", return_value=card), \
-                patch.object(role_evidence, "inspect_release", side_effect=[("example/project", "42", {}), WorkflowError("not merged")]) as gate, \
+                patch.object(role_evidence, "inspect_release", side_effect=[
+                    ("example/project", "42", {"url": URL, "mergeCommit": {"oid": OLD_HEAD}}),
+                    WorkflowError("not merged"),
+                ]) as gate, \
+                patch.object(role_evidence, "notify_planning_profile") as notify, \
                 patch.object(role_evidence, "kanban") as native:
             with self.assertRaisesRegex(WorkflowError, "not merged"):
                 args.handler(args)
         self.assertEqual(gate.call_count, 2)
+        notify.assert_not_called()
         native.assert_not_called()
+
+    def test_merge_handoff_ignores_approval_and_records_confirmed_revision_once(self):
+        args = role_evidence.parser().parse_args(["notify-merges", "t_a"])
+        card = reviewed_card()
+        secondary = URL.replace("/42", "/43")
+        card["task"]["body"] += f"- <{secondary}>\n"
+        card["runs"][0]["metadata"]["approved_prs"][secondary] = HEAD
+        card["runs"][1]["metadata"]["pull_requests"].append({"pr_url": secondary})
+        merged = {"url": URL, "state": "MERGED", "mergedAt": "2026-01-03T10:00:00Z",
+                  "baseRefName": "develop", "headRefOid": HEAD, "mergeCommit": {"oid": OLD_HEAD}}
+        approved = {**merged, "url": secondary, "state": "OPEN", "mergedAt": None, "reviewDecision": "APPROVED"}
+        with TemporaryDirectory() as temporary:
+            project = workprompts.initialize(Path(temporary) / "project")
+            (project / "cron.yaml").write_text("""jobs:
+  strategic:
+    elements:
+      plan:
+        profile: project-planner
+""")
+            with patch.object(role_evidence, "policy", return_value=MANIFEST), \
+                    patch.object(role_evidence, "show", return_value=card), \
+                    patch.object(role_evidence, "lock", return_value=nullcontext()), \
+                    patch.object(role_evidence, "workprompt_repository", return_value=project), \
+                    patch.object(role_evidence, "pull_request",
+                                 side_effect=lambda url: ("example/project", url.rsplit("/", 1)[1],
+                                                          merged if url == URL else approved)), \
+                    patch.object(role_evidence, "gh_api", return_value={"status": "diverged"}) as api:
+                baseline = workprompts.prompt_commit(project)
+                result = args.handler(args)
+                self.assertEqual("blocked", result["status"])
+                self.assertIn("absent from develop", result["reason"])
+                self.assertEqual([], result["notified"])
+                self.assertEqual(baseline, workprompts.prompt_commit(project))
+                api.return_value = {"status": "ahead"}
+                self.assertEqual({"status": "checked", "notified": [URL]}, args.handler(args))
+                revision = workprompts.prompt_commit(project)
+                facts = workprompts.read_memory(project, "project-planner", revision)["facts"]
+                [(name, notification)] = facts.items()
+                self.assertEqual({}, workprompts.read_memory(project, "architect", revision)["facts"])
+                self.assertIn("example/project#42", notification)
+                self.assertIn(OLD_HEAD, notification)
+                self.assertIn(URL, notification)
+                self.assertEqual({"status": "checked", "notified": []}, args.handler(args))
+                self.assertEqual(revision, workprompts.prompt_commit(project))
+                integrated = workprompts.edit_memory(project, "project-planner", expected_commit=revision,
+                                                    facts={name: f"Integrated {URL} at {OLD_HEAD}."}, escalations={})
+                self.assertEqual({"status": "checked", "notified": []}, args.handler(args))
+                self.assertEqual(integrated, workprompts.prompt_commit(project))
+                api.assert_called_with(f"repos/example/project/compare/{OLD_HEAD}...develop")
+
+    def test_merge_handoff_reports_missing_planning_assignment(self):
+        with TemporaryDirectory() as temporary:
+            project = workprompts.initialize(Path(temporary) / "project")
+            (project / "cron.yaml").write_text("jobs: {strategic: {elements: {plan: null}}}\n")
+            baseline = workprompts.prompt_commit(project)
+            with patch.object(role_evidence, "workprompt_repository", return_value=project):
+                with self.assertRaisesRegex(WorkflowError, r"jobs\.strategic\.elements\.plan\.profile"):
+                    role_evidence.notify_planning_profile([("example/project", "42", URL, OLD_HEAD)])
+            self.assertEqual(baseline, workprompts.prompt_commit(project))
+
+    def test_merge_handoff_persists_verified_pr_when_a_sibling_fails(self):
+        secondary = URL.replace("/42", "/43")
+        card = reviewed_card()
+        card["task"]["body"] += f"- <{secondary}>\n"
+        card["runs"][0]["metadata"]["approved_prs"] = {secondary: HEAD, URL: HEAD}
+        card["runs"][1]["metadata"]["pull_requests"].append({"pr_url": secondary})
+        merged = {"url": URL, "state": "MERGED", "mergedAt": "2026-01-03T10:00:00Z",
+                  "baseRefName": "develop", "headRefOid": HEAD, "mergeCommit": {"oid": OLD_HEAD}}
+        secondary_revision = "c" * 40
+        prs = {URL: ("example/project", "42", merged),
+               secondary: ("example/project", "43", {**merged, "url": secondary,
+                                                        "mergeCommit": {"oid": secondary_revision}})}
+
+        def compare(endpoint):
+            if OLD_HEAD in endpoint:
+                return {"status": "ahead"}
+            self.assertIn(secondary_revision, endpoint)
+            return {"status": "diverged"}
+
+        with TemporaryDirectory() as temporary, patch.dict(os.environ):
+            root = Path(temporary)
+            project = workprompts.initialize(root / "project")
+            home = root / "runtime"
+            workprompts.register(home, project)
+            with patch.object(role_evidence, "policy", return_value=MANIFEST), \
+                    patch.object(role_evidence, "show", return_value=card), \
+                    patch.object(role_evidence, "hermes_home", return_value=home), \
+                    patch.object(role_evidence, "pull_request", side_effect=prs.__getitem__), \
+                    patch.object(role_evidence, "gh_api", side_effect=compare), \
+                    patch.object(sys, "argv", ["role_evidence.py", "notify-merges", "t_a"]):
+                revisions = []
+                for expected in ([URL], []):
+                    with redirect_stdout(StringIO()) as output:
+                        self.assertEqual(1, role_evidence.main())
+                    result = json.loads(output.getvalue())
+                    self.assertEqual("blocked", result["status"])
+                    self.assertEqual(expected, result["notified"])
+                    self.assertIn(f"The merge commit for {secondary} is absent from develop", result["reason"])
+                    revision = workprompts.prompt_commit(project)
+                    revisions.append(revision)
+                    facts = workprompts.read_memory(project, "architect", revision)["facts"]
+                    [notification] = facts.values()
+                    self.assertIn(f"example/project#42 at merged revision `{OLD_HEAD}`", notification)
+                    self.assertNotIn(secondary, notification)
+                self.assertEqual(revisions[0], revisions[1])
 
 
 if __name__ == "__main__":
