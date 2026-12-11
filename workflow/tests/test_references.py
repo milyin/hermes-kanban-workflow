@@ -12,7 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import kanban
 from codex_session import WorkflowError
-from references import add_references, reference_url, write_references
+from references import add_references, reference_url, remove_legacy_pr_entries, write_references
 
 
 URL = "https://github.com/example/project/pull/42"
@@ -121,6 +121,13 @@ class ReferenceWritebackTest(unittest.TestCase):
         result = add_references(original, [URL])
         self.assertLess(result.index(URL), result.index("```"))
         self.assertEqual(add_references(result, [URL]), result)
+
+    def test_removal_only_touches_managed_bullets_under_references(self):
+        body = (
+            f"## References\r\n\r\n- <{URL}>\r\n- [Operator note]({URL})\r\n"
+            f"```\r\n- <{URL}>\r\n```\r\n\r\n## Notes\r\n- <{URL}>\r\n"
+        )
+        self.assertEqual(remove_legacy_pr_entries(body, {URL}), body.replace(f"- <{URL}>\r\n", "", 1))
 
 
 if __name__ == "__main__":
