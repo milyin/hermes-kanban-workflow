@@ -26,6 +26,12 @@ except ImportError:
 
 PR = "https://github.com/example/service/pull/42"
 BODY = "## Worker links\n\n- Issue: [Synthetic issue](<https://github.com/example/service/issues/1>)\n"
+LEGACY_REFERENCES = (
+    "\n## References\n\n"
+    "- `./workflow/session.sh t_synthetic`\n"
+    "- <https://github.com/example/service/pull/41>\n"
+    "\n## Notes\n\nOperator text.\n"
+)
 
 
 class Launcher:
@@ -94,6 +100,9 @@ class LatePublicationTest(unittest.TestCase):
     def test_original_claim_reconciles(self):
         self.exercise("original")
 
+    def test_handoff_migrates_existing_legacy_pr_link_once(self):
+        self.exercise("legacy")
+
     def test_settled_claim_recovers(self):
         self.exercise("settled")
 
@@ -123,7 +132,10 @@ class LatePublicationTest(unittest.TestCase):
             }))
             stack.enter_context(patch.object(worker, "references_db", return_value=database))
             db = stack.enter_context(kanban_db_connect.connect_closing(db_path=database))
-            card = board.create_task(db, title="Synthetic publication", body=BODY, assignee="developer",
+            body = BODY
+            if scenario == "legacy":
+                body += LEGACY_REFERENCES.replace("## References\n\n", f"## References\n\n- <{PR}>\n")
+            card = board.create_task(db, title="Synthetic publication", body=body, assignee="developer",
                                      workspace_kind="scratch")
             workspace = home / "workspaces" / card
             workspace.mkdir(parents=True)
@@ -179,6 +191,7 @@ class LatePublicationTest(unittest.TestCase):
             client = Mock(permission_profile="profile", completed={"turn": {"status": "completed"}})
             client.start_turn.return_value = "turn"
             client.open_thread.return_value = "thread"
+            client.resume_thread.return_value = "thread"
             client.messages = {"turn": json.dumps(result)}
             started, release = Event(), Event()
             publications = []
@@ -227,6 +240,31 @@ class LatePublicationTest(unittest.TestCase):
             with patch.object(role_plugin, "NAMED_WORKER_WAIT", 5):
                 outcome = launcher.wait()
             launcher.launch.assert_called_once()
+            if scenario == "legacy":
+                self.assertEqual("ready", outcome["status"])
+                self.assertEqual("review", board.get_task(db, card).status)
+                expected = (BODY.replace("Synthetic issue", "example/service#1")
+                            + f"- Pull request: [example/service#42](<{PR}>)\n" + LEGACY_REFERENCES)
+                self.assertEqual(expected, board.get_task(db, card).body)
+
+                edited = expected.replace("Operator text.", "Later operator edit.")
+                self.assertTrue(board.edit_task(db, card, body=edited))
+                worker.run(args)
+                self.assertEqual("ready", emitted[-1]["status"])
+                self.assertEqual(edited, board.get_task(db, card).body)
+
+                reviewer = board.claim_review_task(db, card, expect_assignee="reviewer")
+                ok, reason = board.request_changes(db, card, reason="Repeat the handoff",
+                                                   expected_run_id=reviewer.current_run_id)
+                self.assertTrue(ok, reason)
+                repeat = board.claim_task(db, card, expect_assignee="developer").current_run_id
+                with patch.dict(os.environ, {"HERMES_KANBAN_RUN_ID": str(repeat)}):
+                    worker.run(SimpleNamespace(**{**vars(args), "run_id": repeat}))
+                self.assertEqual("ready", emitted[-1]["status"])
+                self.assertEqual("review", board.get_task(db, card).status)
+                self.assertEqual(edited, board.get_task(db, card).body)
+                self.assertEqual(1, board.get_task(db, card).body.count(PR))
+                return
             if scenario.startswith("wrong-"):
                 self.assertEqual("blocked", outcome["status"])
                 self.assertIn("requires a clean checkout", outcome["reason"])

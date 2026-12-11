@@ -28,7 +28,7 @@ from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, c
                     read_card_data, references_db, reported_pr_links, save, saved_thread)
 from profile_github import codex_environment, repository_for_url, scratch_repository
 from profile_names import profile_name
-from references import reference_url
+from references import reference_url, remove_legacy_pr_entries
 from repository import PR_PATTERN, command, head_repository, read_pr, verify_draft, verify_worker_checkout
 from roles import implementation_handoff, review_target
 from worker_contract import card_links, parse_result, replace_card_links, result_schema
@@ -192,7 +192,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         return result, metadata
 
 
-def update_links(args, original, links, *, work=None):
+def update_links(args, original, links, *, work=None, verified_pr_urls=()):
     with closing(sqlite3.connect(references_db(args).resolve().as_uri() + "?mode=rw", uri=True, timeout=5)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT body FROM tasks WHERE id = ? AND status = 'running' AND current_run_id = ? AND assignee = ?",
@@ -200,6 +200,7 @@ def update_links(args, original, links, *, work=None):
         if row is None:
             raise WorkflowError("The active card run changed before worker handoff")
         updated = replace_card_links(row[0], original, links)
+        updated = remove_legacy_pr_entries(updated, set(links["pull_requests"]).intersection(verified_pr_urls))
         if updated != row[0]:
             db.execute("UPDATE tasks SET body = ? WHERE id = ?", (updated, args.card))
             db.execute("INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, ?, 'edited', ?, ?)",
@@ -425,6 +426,7 @@ def run(args):
         try:
             if result["status"] not in ("blocked", "operator_intervened"):
                 update_links(args, links, result["links"] or links,
+                             verified_pr_urls=[pr["pr_url"] for pr in metadata.get("pull_requests", [])],
                              work=load(run_dir / "worker-work.json") if result["status"] == "ready" else None)
             else:
                 active_card(args)
