@@ -364,7 +364,8 @@ def run(args, *, env, capture=False, cwd=None):
     if result.returncode:
         diagnostic = (result.stderr or result.stdout).strip()
         if token := env.get("GH_TOKEN"):
-            diagnostic = diagnostic.replace(token, "[redacted]")
+            basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+            diagnostic = diagnostic.replace(token, "[redacted]").replace(basic, "[redacted]")
         detail = f"\n{diagnostic[-1600:]}" if diagnostic else ""
         raise ValueError(f"GitHub App {args[0]} command failed (status {result.returncode}){detail}")
     return result.stdout.strip() if capture else None

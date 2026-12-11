@@ -51,6 +51,8 @@ For unattended GitHub commands that require Hermes approval, declare the exact c
 
 ## Draft pull requests
 
+Field Service uses a repository-scoped token from the deployment App to push the workflow installation branch and create or update its pull request. This applies to scheduled maintenance and manual `./update.sh` runs when upstream publication is enabled. Add the workflow repository to the App configuration and installation with **Contents** and **Pull requests** write access. Changes under `.github/workflows/` also require **Workflows** write access. If the App cannot obtain those grants, Field Service stops upstream publication before pushing the branch.
+
 For GitHub publication through the Codex proxy, set `network.enabled: true` and allow `github.com` and `api.github.com` under `network.domains` in the project policy. Git pushes and PR creation use HTTP POST, which the proxy permits on allowed hosts. Codex puts the test commands and results under `## Verification` in each draft and includes the draft URLs in its named links. The launcher checks the open drafts and evidence before review. The Reviewer worker opens each PR and the launcher records the heads verified during review.
 
 If a push or draft update fails, Codex reports the exact error on the card. The Coordinator fixes the cause or escalates it and returns the card to the Developer. Codex can resume the same checkout and finish publishing the draft and its test evidence. After review completes, the Coordinator verifies the accepted heads and marks drafts ready with `gh pr ready`.

@@ -1,5 +1,6 @@
 # Copyright (c) 2026
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -133,7 +134,10 @@ class TemplateUpdateTest(unittest.TestCase):
             env["UPDATE_TEST_PARTIAL_COPY"] = "1"
         return subprocess.run(
             [sys.executable, "-B", "-c",
-             "import json, sys; sys.path[:0] = [*sys.argv[1:3], sys.argv[8]]; from template_update import update; "
+             "import json, runpy, sys; from pathlib import Path; "
+             "sys.path[:0] = [*sys.argv[1:3], sys.argv[8]]; from template_update import update; "
+             "github = Path(sys.argv[1]) / 'github_fixture.py'; "
+             "github.exists() and runpy.run_path(str(github)); "
              "describe = (lambda *args: ('Describe change', 'Observed runtime edit')) if sys.argv[6] == '1' else None; "
              "raise SystemExit(update(*sys.argv[3:5], downstream=sys.argv[5] == '1', describe=describe, "
              "keep_local=json.loads(sys.argv[7]), approve_command=json.loads(sys.argv[9]), on_conflict=lambda result: print(result.paths)))",
@@ -195,50 +199,135 @@ class TemplateUpdateTest(unittest.TestCase):
         self.assertEqual("managed-extra", self.git(self.source, "diff", "--name-only", upstream, branch))
         self.assertEqual(upstream, self.git(self.source, "rev-parse", branch + "^"))
 
+    def test_upstream_app_updates_an_existing_draft(self):
+        runtime = self.runtime(self.root)
+        (runtime / "managed-source").write_text("first shared edit\n")
+        with patch.dict(os.environ, self.fake_github()):
+            created = self.run_update(downstream=False, publish=True)
+            self.assertEqual(0, created.returncode, created.stderr)
+            branch = self.git(self.template, "branch", "--show-current")
+            first = self.git(self.source, "rev-parse", branch)
+            (runtime / "managed-source").write_text("second shared edit\n")
+            updated = self.run_update(downstream=False, publish=True)
+            self.assertEqual(0, updated.returncode, updated.stderr)
+            self.assertEqual(created.stdout.splitlines()[-1], updated.stdout.splitlines()[-1])
+        second = self.git(self.source, "rev-parse", branch)
+        self.assertNotEqual(first, second)
+        self.assertEqual(["create", "edit"], self.requests.read_text().splitlines())
+        self.assertEqual([first, second], self.pushes.read_text().splitlines())
+
+    def test_upstream_app_fails_closed_with_personal_credentials_available(self):
+        runtime = self.runtime(self.root)
+        (runtime / "managed-source").write_text("unpublished shared edit\n")
+        env = self.fake_github()
+        for failure, detail in (("unavailable", "No configured App"),
+                                ("unauthorized", "requires write permission for pull_requests")):
+            with self.subTest(failure=failure), patch.dict(os.environ, env | {"UPDATE_TEST_APP_FAILURE": failure}):
+                result = self.run_update(downstream=False, publish=True)
+                self.assertEqual(1, result.returncode, result.stdout)
+                self.assertIn("Check its configuration, installation access, and write permissions", result.stderr)
+                self.assertIn(detail, result.stderr)
+                for credential in (env["GH_TOKEN"], env["GITHUB_TOKEN"], "synthetic-app-token"):
+                    self.assertNotIn(credential, result.stdout + result.stderr)
+                self.assertFalse(self.pushes.exists())
+                self.assertFalse(self.requests.exists())
+                self.assertEqual("", self.git(self.source, "for-each-ref", "refs/heads/hermes-local"))
+
     def fake_github(self):
         commands = self.area / "fake github bin"
         commands.mkdir()
         git = commands / "git"
+        real_git = shlex.quote(shutil.which("git"))
+        self.pushes = self.area / "pushes"
+        header = base64.b64encode(b"x-access-token:synthetic-app-token").decode()
         git.write_text(
-            "#!/usr/bin/env bash\n"
+            "#!/usr/bin/env bash\nset -euo pipefail\n"
             'if [[ "${4-}" == remote && "${5-}" == get-url ]]; then\n'
             "    printf '%s\\n' 'https://github.com/milyin/hermes-kanban-workflow.git'\n"
             "    exit 0\nfi\n"
-            f'exec {shlex.quote(shutil.which("git"))} "$@"\n'
+            'if [[ "${3-}" == push ]]; then\n'
+            '    [[ "$6" == https://github.com/milyin/hermes-kanban-workflow.git && "$GIT_ALLOW_PROTOCOL" == https ]]\n'
+            f'    [[ "$GIT_CONFIG_PARAMETERS" == *{header}* ]]\n'
+            '    [[ -z "${GITHUB_TOKEN-}" && "$GH_TOKEN" == synthetic-app-token ]]\n'
+            f'    GIT_ALLOW_PROTOCOL=file {real_git} "${{@:1:5}}" {shlex.quote(str(self.source))} "$7" >&2\n'
+            f'    printf "%s\\n" "${{7%%:*}}" >> {shlex.quote(str(self.pushes))}\n'
+            "    exit 0\nfi\n"
+            f'exec {real_git} "$@"\n'
         )
         self.requests = self.area / "requests"
-        gh = commands / "gh"
-        gh.write_text("""#!/usr/bin/env python3
+        (self.fixture_modules / "github_fixture.py").write_text(f"""
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
+from urllib.parse import parse_qs, urlsplit
 
-log = Path(os.environ["UPDATE_TEST_GITHUB_REQUESTS"])
-body = log.with_name("body")
-args = sys.argv[2:]
-url = "https://github.com/milyin/hermes-kanban-workflow/pull/42"
-if args[0] == "list":
-    if not body.exists():
-        print("[]")
+import github_app
+
+repository = "milyin/hermes-kanban-workflow"
+log = Path({str(self.requests)!r})
+record = log.with_name("draft.json")
+failure = os.environ.get("UPDATE_TEST_APP_FAILURE")
+
+def load_config(path):
+    if failure == "unavailable":
+        raise ValueError("No configured App")
+    return {{"slug": "fixture-app", "repositories": [repository]}}
+
+def api(path, bearer, payload=None, *, method=None):
+    if path == "/app":
+        assert bearer == "synthetic-jwt"
+        return {{"slug": "fixture-app"}}
+    if path == f"/repos/{{repository}}/installation":
+        return {{"app_slug": "fixture-app", "id": 123}}
+    if path == "/app/installations/123/access_tokens":
+        assert payload["repositories"] == ["hermes-kanban-workflow"]
+        assert payload["permissions"] == {{"contents": "write", "pull_requests": "write"}}
+        permissions = dict(payload["permissions"])
+        if failure == "unauthorized":
+            permissions["pull_requests"] = "read"
+        return {{"token": "synthetic-app-token", "permissions": permissions}}
+
+    assert bearer == "synthetic-app-token"
+    url = f"https://github.com/{{repository}}/pull/42"
+    if payload is None:
+        query = parse_qs(urlsplit(path).query)
+        assert query["state"] == ["open"]
+        if not record.exists():
+            return []
+        draft = json.loads(record.read_text())
+        assert query["head"] == ["milyin:" + draft["head"]]
+        assert query["base"] == [draft["base"]]
+        sha = subprocess.check_output(
+            ["git", "-C", {str(self.source)!r}, "rev-parse", draft["head"]], text=True,
+        ).strip()
+        return [{{"number": 42, "html_url": url, "body": draft["body"],
+                  "head": {{"ref": draft["head"], "sha": sha, "repo": {{"full_name": repository}}}},
+                  "base": {{"ref": draft["base"]}}}}]
+    if method == "PATCH":
+        assert path == f"/repos/{{repository}}/pulls/42"
+        draft = json.loads(record.read_text()) | payload
+        action = "edit"
     else:
-        print(json.dumps([{"url": url, "headRefName": args[args.index("--head") + 1],
-                           "baseRefName": args[args.index("--base") + 1], "isCrossRepository": False,
-                           "headRefOid": subprocess.check_output(
-                               ["git", "rev-parse", "refs/remotes/origin/" + args[args.index("--head") + 1]],
-                               text=True).strip(),
-                           "body": body.read_text()}]))
-else:
+        assert path == f"/repos/{{repository}}/pulls" and payload["draft"] and not record.exists()
+        draft = payload
+        action = "create"
+    record.write_text(json.dumps(draft))
     with log.open("a") as out:
-        print(args[0], file=out)
-    body.write_text(sys.stdin.read())
-    print(url)
+        print(action, file=out)
+    return {{"html_url": url}}
+
+github_app.load_config = load_config
+github_app.sign = lambda config: "synthetic-jwt"
+github_app.api = api
 """)
         git.chmod(0o700)
-        gh.chmod(0o700)
+        gh_config = self.area / "operator-cli"
+        gh_config.mkdir()
+        (gh_config / "hosts.yml").write_text("github.com:\n  oauth_token: synthetic-saved-operator-token\n")
         return {"PATH": f"{commands}{os.pathsep}{os.environ['PATH']}",
-                "UPDATE_TEST_GITHUB_REQUESTS": str(self.requests)}
+                "GH_CONFIG_DIR": str(gh_config), "GH_TOKEN": "synthetic-operator-token",
+                "GITHUB_TOKEN": "synthetic-inherited-token"}
 
     def test_update_help_and_removed_option(self):
         home = self.runtime(self.root)
