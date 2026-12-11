@@ -128,7 +128,7 @@ def cmd_install(args):
     try:
         from profile_names import installed_profile_names, profile_directory
         from project_policy import read_yaml
-        from runtime_packages import (SKILL_ROOTS, check_parents, deploy, distribution_yaml,
+        from runtime_packages import (DASHBOARD_PLUGIN, DASHBOARD_ROOT, SKILL_ROOTS, check_parents, deploy, distribution_yaml,
                                       prepare, profile_distributions, write_atomic)
     finally:
         sys.path.pop(0)
@@ -153,6 +153,10 @@ def cmd_install(args):
         command(["hermes", "profile", "install", str(directory), "--force", "--yes"], env=env)
 
     deploy(packages)
+    if (DASHBOARD_ROOT / "dashboard/manifest.json").as_posix() in packages.sources:
+        dashboard_plugins = (read_yaml(home / "config.yaml") or {}).get("plugins") or {}
+        if all(DASHBOARD_PLUGIN not in (dashboard_plugins.get(key) or ()) for key in ("enabled", "disabled")):
+            command(["hermes", "-p", "default", "plugins", "enable", DASHBOARD_PLUGIN], env=env)
     needs_lock = []
     configured_workprompts = (destination / "workprompts-root").is_file()
     plugin_id = "hermes-kanban-role"

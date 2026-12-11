@@ -71,12 +71,16 @@ def active_card(args):
     return show, "reviewer" if (claim.get("payload") or {}).get("source_status") == "review" else "developer"
 
 
-def worker_preset(args, role):
-    agent, model, extra_prompt = resolve_worker(hermes_home(), args.worker)
+def worker_prompt_paths(role):
     prompts = SOURCE / "worker-prompts"
     if not prompts.is_dir():
         prompts = SOURCE / "code/worker-prompts"
-    prompt = (prompts / "common.md").read_text() + "\n" + (prompts / f"{role}.md").read_text()
+    return prompts / "common.md", prompts / f"{role}.md"
+
+
+def worker_preset(args, role):
+    agent, model, extra_prompt = resolve_worker(hermes_home(), args.worker)
+    prompt = "\n".join(path.read_text() for path in worker_prompt_paths(role))
     if extra_prompt:
         prompt += "\n\n" + extra_prompt
     return agent, model, prompt
