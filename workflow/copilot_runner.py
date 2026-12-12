@@ -32,20 +32,21 @@ def reject_non_json_constant(value):
     raise ValueError(f"Invalid JSON constant {value}")
 
 
-def require_managed_sandbox():
+def require_managed_sandbox(policy_path=None):
+    policy_path = MANAGED_SETTINGS if policy_path is None else policy_path
     # The CLI consumes this root-controlled policy at startup. The workspace probe
     # and user settings alone cannot make Copilot refuse a failed sandbox.
     diagnostic = (
-        f"Managed Copilot isolation requires an administrator policy at {MANAGED_SETTINGS} with "
+        f"Managed Copilot isolation requires an administrator policy at {policy_path} with "
         "sandbox.enabled and sandbox.failIfUnavailable set to true and sandbox.allowBypass set to false"
     )
     try:
-        for path in reversed((MANAGED_SETTINGS, *MANAGED_SETTINGS.parents)):
+        for path in reversed((policy_path, *policy_path.parents)):
             entry = path.lstat()
-            regular = stat.S_ISREG if path == MANAGED_SETTINGS else stat.S_ISDIR
+            regular = stat.S_ISREG if path == policy_path else stat.S_ISDIR
             if entry.st_uid != 0 or entry.st_mode & 0o022 or not regular(entry.st_mode):
                 raise ValueError(f"Expected a root-owned policy path protected from group and other writes at {path}")
-        settings = json.loads(MANAGED_SETTINGS.read_text(encoding="utf-8"), object_pairs_hook=unique_fields,
+        settings = json.loads(policy_path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields,
                               parse_constant=reject_non_json_constant)
     except (OSError, ValueError, WorkflowError) as error:
         raise WorkflowError(f"{diagnostic} ({error})") from error
@@ -156,7 +157,31 @@ def host_copilot_command(command, env):
             "sh", str(HOST_SETTINGS), str(MANAGED_SETTINGS), *command]
 
 
-def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token, schema, fixture_token=False, host_mode=False):
+def project_copilot_command(command, env, root, *, host_mode):
+    directory = root / ("host" if host_mode else "sandbox")
+    policy_path = directory / MANAGED_SETTINGS.name
+    for path in (*reversed(policy_path.parents), policy_path, MANAGED_SETTINGS.parent):
+        info = path.lstat()
+        kind = stat.S_ISREG if path == policy_path else stat.S_ISDIR
+        if info.st_uid != 0 or info.st_mode & 0o022 or not kind(info.st_mode):
+            raise WorkflowError(f"Copilot policy path must be root-owned and protected: {path}")
+    if set(directory.iterdir()) != {policy_path}:
+        raise WorkflowError("Expected only the project policy in the Copilot policy directory")
+    if host_mode:
+        if json.loads(policy_path.read_text()) != {"sandbox": {"enabled": False}}:
+            raise WorkflowError("Unexpected project Copilot host policy")
+    else:
+        require_managed_sandbox(policy_path)
+    if os.getuid() == 0:
+        raise WorkflowError("Do not run Copilot as root")
+    return ["/usr/bin/sudo", "-n", "--preserve-env=" + ",".join(sorted(env)),
+            "/usr/bin/unshare", "--mount", "--propagation", "private", "/bin/sh", "-eu", "-c",
+            '/usr/bin/mount --bind "$1" "$2"; shift 2; '
+            'exec /usr/bin/setpriv --reuid "$SUDO_UID" --regid "$SUDO_GID" --init-groups -- "$@"',
+            "sh", str(directory), str(MANAGED_SETTINGS.parent), *command]
+
+
+def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token, schema, fixture_token=False, host_mode=False, project_policy_root=None):
     if fixture_token and not host_mode:
         raise WorkflowError("Fixture credential access requires explicit Copilot host mode")
     with tempfile.TemporaryDirectory(prefix="copilot-", dir=run_dir) as directory:
@@ -192,9 +217,14 @@ def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, privat
         if not fixture_token:
             command.append(f"--secret-env-vars={LOGIN_TOKEN}")
         if host_mode:
-            command = host_copilot_command(command + ["--allow-all-paths", "--allow-all-urls"], env)
+            command.extend(["--allow-all-paths", "--allow-all-urls"])
         else:
             command.extend(["--sandbox", "--disallow-temp-dir"])
+        if project_policy_root is not None:
+            command = project_copilot_command(command, env, project_policy_root, host_mode=host_mode)
+        elif host_mode:
+            command = host_copilot_command(command, env)
+        else:
             require_managed_sandbox()
         log = run_dir / "copilot.log"
         with log.open("wb") as errors, subprocess.Popen(

@@ -173,6 +173,13 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         if agent == "copilot":
             host_profiles = home / "kanban-workflow" / "copilot-host-profiles"
             host_mode = host_profiles.is_file() and args.worker in host_profiles.read_text().splitlines()
+            policy_binding = home / "kanban-workflow" / "copilot-policy-root"
+            policy_options = {}
+            if policy_binding.is_file():
+                root = Path(policy_binding.read_text(encoding="utf-8").strip())
+                if not root.is_absolute() or root.resolve() != root:
+                    raise WorkflowError("Copilot policy root must be a canonical absolute path")
+                policy_options["project_policy_root"] = root
             fixture_token = False
             if host_mode and role == "reviewer":
                 try:
@@ -190,6 +197,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
                               private_paths=(*private_paths(args), *(home / name for name in PRIVATE_PATHS)),
                               environment=env, token=copilot_token, schema=result_schema(role),
+                              **policy_options,
                               **({"host_mode": True, "fixture_token": fixture_token} if host_mode else {}))
         else:
             raw, intervened = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
