@@ -92,7 +92,7 @@ class WorkerRunTest(unittest.TestCase):
             client.open_thread.return_value = "thread"
             client.messages = {"initial": json.dumps({"status": "approved", "links": None, "reason": None})}
             with patch.dict(os.environ, {"COPILOT_GITHUB_TOKEN": "synthetic-copilot-token"}), \
-                    patch.object(worker, "worker_preset", return_value=("codex", "model", "Review policy")), \
+                    patch.object(worker, "worker_preset", return_value=("codex", "model", "Review policy", False)), \
                     patch.object(worker, "configured", return_value=False), \
                     patch.object(worker, "private_paths", return_value=()), \
                     patch.object(worker, "worker_sandbox_policy", return_value=None), \

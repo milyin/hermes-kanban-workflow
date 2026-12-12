@@ -89,13 +89,31 @@ class ProjectSetupTest(unittest.TestCase):
             command = ["--deployment-root", str(self.root), "worker", "custom", "--agent", "copilot"]
             self.assertEqual(0, project_setup.main([*command, "--check"]))
             self.assertFalse(preset.exists())
-            check.assert_called_once_with(self.home, self.checkout, "auto")
+            check.assert_called_once_with(self.home, self.checkout, "auto", host_mode=False)
             self.assertEqual(0, project_setup.main(command))
             self.assertEqual("agent: copilot\n", preset.read_text())
             self.assertFalse((self.checkout / "reviewer/worker.yaml").exists())
             check.side_effect = ValueError("fixture policy failure")
             self.assertEqual(1, project_setup.main([*command, "--model", "other"]))
             self.assertEqual("agent: copilot\n", preset.read_text())
+
+    def test_host_mode_is_an_explicit_profile_option_and_checks_before_writing(self):
+        command = ["--deployment-root", str(self.root), "worker", "developer", "--agent", "copilot"]
+        preset = self.checkout / "developer/worker.yaml"
+        with patch.object(project_setup, "check_copilot") as check:
+            self.assertEqual(0, project_setup.main([*command, "--host-mode", "--check"]))
+            check.assert_called_once_with(self.home, self.checkout, "auto", host_mode=True)
+            self.assertFalse(preset.exists())
+            self.assertEqual(0, project_setup.main([*command, "--host-mode"]))
+            self.assertIn("host_mode: true", preset.read_text())
+            self.assertFalse((self.checkout / "reviewer/worker.yaml").exists())
+            check.side_effect = ValueError("fixture policy failure")
+            self.assertEqual(1, project_setup.main([*command, "--sandboxed"]))
+            self.assertIn("host_mode: true", preset.read_text())
+            check.side_effect = None
+            self.assertEqual(0, project_setup.main([*command, "--sandboxed"]))
+            check.assert_called_with(self.home, self.checkout, "auto", host_mode=False)
+            self.assertIn("host_mode: false", preset.read_text())
 
     def test_initial_selection_checks_all_candidates_before_saving(self):
         answers = iter([True, "copilot", "", "copilot", "fixture-model"])
@@ -111,7 +129,7 @@ class ProjectSetupTest(unittest.TestCase):
         with patch.object(project_setup, "check_copilot") as check:
             answers = iter([True, "codex", "", "copilot", ""])
             project_setup.select_initial_workers(self.home, self.checkout, ask, lambda value: value)
-            check.assert_called_once_with(self.home, self.checkout, "auto")
+            check.assert_called_once_with(self.home, self.checkout, "auto", host_mode=False)
         self.assertFalse((self.checkout / "developer/worker.yaml").exists())
         self.assertEqual("agent: copilot\n", (self.checkout / "reviewer/worker.yaml").read_text())
 

@@ -25,7 +25,7 @@ def project_checkout(home):
     return checkout
 
 
-def check_copilot(home, checkout, model):
+def check_copilot(home, checkout, model, *, host_mode=False):
     from codex_session import WorkflowError
     from copilot_runner import copilot_token, preflight_copilot
     from project_policy import read_yaml
@@ -36,7 +36,7 @@ def check_copilot(home, checkout, model):
     try:
         preflight_copilot(model, policy=DEFAULT_POLICY if policy is None else policy,
                          private_paths=[home / name for name in PRIVATE_PATHS],
-                         environment=env, token=copilot_token(home, env))
+                         environment=env, token=copilot_token(home, env), host_mode=host_mode)
     except WorkflowError as error:
         raise ValueError(str(error)) from error
 
@@ -47,7 +47,7 @@ def show_copilot_setup():
           "restart the running gateway after active turns finish.")
 
 
-def save_workers(home, checkout, updates, *, check_only=False):
+def save_workers(home, checkout, updates, *, check_only=False, host_mode=None):
     with edit_lock(checkout):
         changes = []
         copilot_models = set()
@@ -61,20 +61,23 @@ def save_workers(home, checkout, updates, *, check_only=False):
             if agent is not None and agent != before.get("agent", "codex"):
                 after["agent"] = agent
                 after.pop("model", None)
+                after.pop("host_mode", None)
+            if host_mode is not None:
+                after["host_mode"] = host_mode
             if model == "":
                 after.pop("model", None)
             elif model is not None:
                 after["model"] = model
             validate_worker(after, path)
             if after.get("agent") == "copilot":
-                copilot_models.add(after.get("model", "auto"))
+                copilot_models.add((after.get("model", "auto"), after.get("host_mode", False)))
             elif check_only:
                 raise ValueError(f"{profile} does not use Copilot. Set --agent copilot to enable it.")
             if before != after and not check_only:
                 mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
                 changes.append((path, yaml.safe_dump(after, sort_keys=False).encode(), mode))
-        for model in sorted(copilot_models):
-            check_copilot(home, checkout, model)
+        for model, use_host in sorted(copilot_models):
+            check_copilot(home, checkout, model, host_mode=use_host)
         for path, content, mode in changes:
             write_atomic(path, content, mode)
     if copilot_models:
@@ -139,6 +142,11 @@ def main(argv=None):
     worker.add_argument("profile", type=profile_name)
     worker.add_argument("--agent", choices=AGENTS)
     worker.add_argument("--check", action="store_true", help="preflight the selected Copilot worker without saving")
+    modes = worker.add_mutually_exclusive_group()
+    modes.add_argument("--host-mode", dest="host_mode", action="store_true", default=None,
+                       help="opt this Copilot worker into host-user execution")
+    modes.add_argument("--sandboxed", dest="host_mode", action="store_false",
+                       help="require the native Copilot sandbox for this worker")
     models = worker.add_mutually_exclusive_group()
     models.add_argument("--model")
     models.add_argument("--default-model", action="store_true")
@@ -154,17 +162,19 @@ def main(argv=None):
         else:
             with installation_lock(args.deployment_root):
                 checkout = project_checkout(home)
-                if args.agent is not None or args.model is not None or args.default_model or args.check:
+                if (args.agent is not None or args.model is not None or args.default_model or args.check
+                        or args.host_mode is not None):
                     if args.model == "":
                         raise ValueError("Use --default-model to clear the worker model override")
                     save_workers(home, checkout, [(args.profile, args.agent, "" if args.default_model else args.model)],
-                                 check_only=args.check)
+                                 check_only=args.check, host_mode=args.host_mode)
                     if args.check:
                         return 0
                 elif args.profile not in set(installed_profile_names(home)) | profile_distributions(home).keys():
                     raise ValueError(f"Unknown Hermes profile {args.profile!r}")
-                agent, model, _ = resolve_worker(home, args.profile)
-                print(f"{args.profile} uses {agent} with model {model}.")
+                agent, model, _, host_mode = resolve_worker(home, args.profile)
+                mode = " in host mode" if host_mode else ""
+                print(f"{args.profile} uses {agent} with model {model}{mode}.")
     except (ValueError, OSError, KeyboardInterrupt) as error:
         print(f"Setup failed: {error or 'cancelled'}", file=sys.stderr)
         return 1

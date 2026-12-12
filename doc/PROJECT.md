@@ -147,6 +147,14 @@ Run `./setup.sh worker PROFILE --agent copilot` for the chosen profile. Setup us
 
 Worker presets and the deployment credential file are read on the next dispatch. Rotate the file by replacing it atomically with the same ownership and mode. If the gateway's injected environment or PATH changed, arrange a restart after active turns finish. Setup does not restart the gateway.
 
+#### Opt a profile into Copilot host mode
+
+`./setup.sh worker PROFILE --agent copilot --host-mode` selects host mode for that profile. Use `--sandboxed` to restore native sandboxing. The preset stores the opt-in as `host_mode: true`. The default for every profile is the native sandbox.
+
+Host mode gives Copilot shell tools the gateway Unix user's filesystem and network access. Enable it only for trusted projects and tasks. It requires a Linux host where the non-root gateway user can run the administrator-approved mount namespace launcher with noninteractive sudo. The administrator must provide a root-controlled `/etc/github-copilot/hermes-host-settings.json` containing `{"sandbox":{"enabled":false}}`. At launch, Hermes mounts that policy over the system policy only in Copilot's private mount namespace, hides process environment files there, and drops privileges before executing Copilot. The system-wide policy remains active elsewhere.
+
+Host mode uses the same deployment credential and preflight. Preflight checks that the shell runs without the model token in its environment, as a non-root user, and without access to process environment files.
+
 Copilot runs one unattended turn per dispatch and saves its final response for `session.sh`. Live viewing and interactive control are available on Codex.
 
 Use the card’s Worker links section to point the worker at the current task. Put project-wide worker instructions in the worker preset and requirements for a single task in the linked issue or PR. [Card links and worker results](WORKFLOW.md#card-links-and-worker-results)

@@ -79,11 +79,11 @@ def worker_prompt_paths(role):
 
 
 def worker_preset(args, role):
-    agent, model, extra_prompt = resolve_worker(hermes_home(), args.worker)
+    agent, model, extra_prompt, host_mode = resolve_worker(hermes_home(), args.worker)
     prompt = "\n".join(path.read_text() for path in worker_prompt_paths(role))
     if extra_prompt:
         prompt += "\n\n" + extra_prompt
-    return agent, model, prompt
+    return agent, model, prompt, host_mode
 
 
 def private_paths(args):
@@ -142,7 +142,7 @@ def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruct
 
 
 def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False, expected_review=None):
-    agent, model, prompt = worker_preset(args, role)
+    agent, model, prompt, host_mode = worker_preset(args, role)
     instruction = f"{prompt}\n\nCurrent named links:\n{json.dumps(links, indent=2)}"
     thread = saved_thread(directory) if agent == "codex" and not restarting else None
     sandbox = worker_sandbox_policy() or DEFAULT_POLICY
@@ -162,10 +162,10 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         if any(reviewed.get(url) != head for url, head in (expected_review or {}).items()):
             raise WorkflowError("A PR head changed after the Developer handoff. Request a fresh review.")
         if agent == "copilot":
-            save(directory / "copilot-run.json", {"run_id": args.run_id})
+            save(directory / "copilot-run.json", {"run_id": args.run_id, "host_mode": host_mode})
             raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
                               private_paths=(*private_paths(args), *(home / name for name in PRIVATE_PATHS)),
-                              environment=env, token=model_token, schema=result_schema(role))
+                              environment=env, token=model_token, schema=result_schema(role), host_mode=host_mode)
         else:
             raw, intervened = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
                              thread, use_app, restarting)
