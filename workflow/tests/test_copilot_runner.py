@@ -153,6 +153,32 @@ print(json.dumps({{"status": "blocked", "links": None, "reason": "Synthetic resp
         self.assertEqual("synthetic-token", launch.call_args.kwargs["token"])
         self.assertNotIn("COPILOT_GITHUB_TOKEN", launch.call_args.kwargs["environment"])
 
+    def test_host_cli_home_is_outside_the_masked_runtime(self):
+        runtime = self.home / "kanban-workflow"
+        run_dir = runtime / "runs/1"
+        run_dir.mkdir(parents=True)
+        self.executable("copilot", """#!/bin/sh
+if [ "$2" = "--version" ]; then
+    echo 'GitHub Copilot CLI 1.0.125.'
+    exit 0
+fi
+echo '{}'
+""")
+
+        def host_command(command, env, private_paths):
+            self.assertEqual((runtime,), private_paths)
+            self.assertFalse(Path(env["COPILOT_HOME"]).is_relative_to(runtime))
+            self.assertIn("--secret-env-vars=COPILOT_GITHUB_TOKEN", command)
+            self.assertNotIn("--sandbox", command)
+            return command
+
+        with patch.object(copilot_runner, "host_copilot_command", side_effect=host_command):
+            with (run_dir / "lease").open("w") as lease:
+                self.assertEqual("{}", copilot_runner.run_copilot(
+                    self.workspace, "", "auto", run_dir, lease, policy=DEFAULT_POLICY, private_paths=(runtime,),
+                    environment=self.env, token="synthetic-token", schema={}, host_mode=True,
+                ))
+
     @patch.object(copilot_runner.os, "getuid", return_value=1000)
     def test_host_command_uses_private_mount_and_unprivileged_exec(self, _uid):
         alternate = self.policy.with_name("host-settings.json")

@@ -211,7 +211,9 @@ def isolated_environment(environment, *, github):
 
 def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
                 schema, timeout=780, host_mode=False):
-    with tempfile.TemporaryDirectory(prefix="copilot-", dir=run_dir) as directory:
+    # Host mode masks the managed runtime that contains the durable run directory.
+    # Its disposable CLI home must remain visible after the mounts.
+    with tempfile.TemporaryDirectory(prefix="copilot-", dir=None if host_mode else run_dir) as directory:
         private = Path(directory)
         # Trust only the empty launch directory. Repository config inside the card workspace
         # must not supply hooks, MCP servers, or tool permissions to the CLI.
