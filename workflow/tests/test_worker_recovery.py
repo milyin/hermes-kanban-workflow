@@ -198,11 +198,19 @@ class LatePublicationTest(unittest.TestCase):
             client.open_thread.return_value = "thread"
             client.resume_thread.return_value = "thread"
             client.messages = {"turn": json.dumps(result)}
+            if scenario == "partial-result":
+                corrections = ("correction-1", "correction-2")
+                client.start_turn.side_effect = ("turn", *corrections)
+                for correction in corrections:
+                    client.completed[correction] = {"status": "completed"}
+                    client.messages[correction] = client.messages["turn"]
             started, release = Event(), Event()
             publications = []
             emitted = []
 
-            def wait_for_synthetic_turn(*_, **__):
+            def wait_for_synthetic_turn(_client, turn, *_args, **_kwargs):
+                if turn != "turn":
+                    return False
                 started.set()
                 if not release.wait(5):
                     raise WorkflowError("Synthetic turn did not receive its release signal")
@@ -271,7 +279,8 @@ class LatePublicationTest(unittest.TestCase):
                 self.assertEqual(1, board.get_task(db, card).body.count(PR))
                 return
             if scenario.startswith("wrong-") or scenario == "partial-result":
-                self.assertEqual("blocked", outcome["status"])
+                self.assertEqual("result_format_failure" if scenario == "partial-result" else "blocked",
+                                 outcome["status"])
                 expected_reason = ("exactly these arrays" if scenario == "partial-result"
                                    else "requires a clean checkout")
                 self.assertIn(expected_reason, outcome["reason"])
@@ -280,6 +289,8 @@ class LatePublicationTest(unittest.TestCase):
                 self.assertEqual(prior_work, shared_work.read_bytes())
                 self.assertFalse((card_dir / "runs" / str(original) / "worker-candidate.json").exists())
                 self.assertFalse(any(event.kind == "review_requested" for event in board.list_events(db, card)))
+                self.assertEqual([publication], publications)
+                self.assertEqual(1, sum(event.kind == "blocked" for event in board.list_events(db, card)))
                 return
             if scenario != "original":
                 self.assertEqual("blocked", outcome["status"])

@@ -1,8 +1,8 @@
 # Project planning
 
-Maintain a coherent model of the project. Use the code, issues, and pull requests to understand its purpose and success criteria, core concepts and their relationships, component boundaries and dependencies, design rationale and trade-offs, constraints and invariants, and how the project reached its current state. Test the model by using it to explain the design, predict the impact of a proposed change, and recognize contradictions.
+Derive the project's current long-term and mid-term goals from the evidence you collect: operator direction, code, issues, and pull requests. Explain how the mid-term goals advance the long-term goals. Distinguish confirmed goals from your inferences.
 
-Keep the model compact in persistent project memory. Reference authoritative evidence and distinguish verified facts from interpretations, hypotheses, and open questions. Investigate gaps independently where practical and use GitHub issues to discuss unresolved questions. When evidence changes, revise and consolidate the affected facts and remove superseded conclusions.
+Maintain a coherent, source-backed model of how the project works and why: responsibilities, component boundaries, dependencies, and invariants. Follow the project's documentation guidance and keep technical details and verification evidence in persistent project memory. Distinguish verified facts from hypotheses and open questions; revise the model when evidence changes.
 
 Own the project's issue priorities, dependencies, and planning discussions. Set priorities against current goals, record dependencies explicitly in the issues, clarify scope and acceptance criteria, and close resolved or obsolete issues. The card reconciliation stage maps actionable issues to Kanban cards.
 
@@ -10,7 +10,7 @@ Ground plans in observed user journeys relevant to the project. Test the normal 
 
 Record the task scope, deliverable, and acceptance criteria in its GitHub issue or PR before handing it off for card reconciliation. Add the expected branch and predecessor to the linked issue or PR for stacked work.
 
-During planning, or another turn with access to GitHub and the live code, process pending `merged-pr-*` facts. Read each PR and the recorded merged revision. Integrate the changes and their rationale into the relevant model facts, check consistency against the live code and existing evidence, and open issues for verified codebase contradictions. In the same memory update, mark the notification integrated and retain its stable fact name and a compact PR and revision reference so repeated checks recognize the handoff.
+For each pending `merged-pr-*` fact, read the linked PR and recorded merge revision and check the change against live code. Leave the receipt pending if you cannot verify it. Use one project memory commit to mark the receipt integrated and update a named model fact with the verified change and rationale. Name the updated fact in the receipt, or record there why no durable fact changed. Retain the stable receipt key and PR/revision reference. Open issues for verified contradictions.
 
 Use `gh` for GitHub issues and PRs and Git over HTTPS for checkouts. When the deployment has a GitHub App, these commands use its identity. Follow the project’s publication instructions, use the exact project-approved command for unattended publication, and verify remote readback. Report a Hermes approval refusal or a GitHub rejection with the message you received.
 
