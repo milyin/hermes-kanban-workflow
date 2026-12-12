@@ -81,8 +81,80 @@ class WorkerContractTest(unittest.TestCase):
         with self.assertRaises(WorkflowError):
             parse_result('{"status":"approved","links":null,"reason":null}', "developer")
 
+    def test_strict_json_rejects_duplicate_fields_constants_and_invalid_utf8(self):
+        for raw in (
+            '{"status":"approved","links":null,"reason":null,"reason":null}',
+            '{"status":"approved","links":null,"reason":NaN}',
+            b'{"status":"blocked","links":null,"reason":"\xff"}',
+        ):
+            with self.subTest(raw=raw), self.assertRaises(WorkflowError):
+                parse_result(raw, "reviewer")
+
 
 class WorkerRunTest(unittest.TestCase):
+    def test_correction_in_same_dispatch_routes_only_the_validated_outcome(self):
+        blocker = "Synthetic blocker\nSecond line"
+        malformed = json.dumps({"status": "blocked", "links": None, "reason": blocker}).replace(r"\n", "\n")
+        corrected = json.dumps({"status": "blocked", "links": None, "reason": blocker})
+        secret = "synthetic-secret-in-an-unexpected-key"
+        duplicate = f'{{"{secret}":null,"{secret}":null}}'
+        schema_invalid = '{"status":"approved","links":null,"reason":"unexpected reason"}'
+        for responses, status, diagnostic in (
+            ([corrected], "blocked", None),
+            ([malformed, corrected], "blocked", "Invalid control character"),
+            ([schema_invalid, corrected], "blocked", "only valid for a blocked result"),
+            ([duplicate, schema_invalid, malformed], "result_format_failure", "Duplicate JSON field"),
+            ([malformed, WorkflowError(secret)], "result_format_failure", "Invalid control character"),
+        ):
+            with self.subTest(status=status, diagnostic=diagnostic), TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                args = SimpleNamespace(card="t_1", board="project", worker="reviewer", run_id=3)
+                show = {"task": {"body": BODY}}
+                client = Mock(permission_profile="profile")
+                client.open_thread.return_value = "thread"
+                client.start_turn.side_effect = [str(index) for index in range(len(responses))]
+                client.completed = {str(index): {"status": "completed"} for index in range(len(responses))}
+                client.messages = {str(index): raw for index, raw in enumerate(responses)}
+                waits = [raw if isinstance(raw, Exception) else False for raw in responses]
+                with patch.multiple(worker, require_dispatch=Mock(), card_dir=Mock(return_value=root),
+                                    files_for_run=Mock(return_value=root), active_card=Mock(return_value=(show, "reviewer")),
+                                    implementation_handoff=Mock(return_value={"profile": "developer"}),
+                                    card_scratch_workspace=Mock(return_value=root), signal=Mock(),
+                                    worker_preset=Mock(return_value=("codex", "model", "Original task")),
+                                    configured=Mock(return_value=False), private_paths=Mock(return_value=()),
+                                    launch_configuration=Mock(return_value=("profile", ())),
+                                    worker_sandbox_policy=Mock(return_value=None),
+                                    candidate_heads=Mock(return_value={}), update_links=Mock(),
+                                    board_command=Mock(), emit=Mock()), \
+                        patch.object(worker, "codex_environment", return_value=nullcontext({})), \
+                        patch.object(worker, "app_server", return_value=nullcontext((client, root / "socket"))), \
+                        patch.object(worker, "wait_for_handoff", side_effect=waits) as wait:
+                    worker.run(args)
+                    worker.run(args)
+                    receipt = worker.load(root / "worker-result.json")
+                    self.assertEqual(status, receipt["status"])
+                    self.assertNotIn(secret, receipt["reason"])
+                    if status == "blocked":
+                        self.assertEqual(blocker, receipt["reason"])
+                    else:
+                        self.assertIn("Worker result format failure", receipt["reason"])
+                    worker.board_command.assert_called_once_with(args, "block", "--", args.card, receipt["reason"])
+                    worker.update_links.assert_not_called()
+                    self.assertEqual([receipt, receipt], [call.args[0] for call in worker.emit.call_args_list])
+                client.open_thread.assert_called_once()
+                self.assertEqual(len(responses), client.start_turn.call_count)
+                self.assertEqual(1, len({call.kwargs["deadline"] for call in wait.call_args_list}))
+                prompts = [call.args[2] for call in client.start_turn.call_args_list]
+                self.assertIn("Original task", prompts[0])
+                if diagnostic:
+                    self.assertIn(diagnostic, prompts[1])
+                for prompt in prompts[1:]:
+                    self.assertIn("Expected schema:", prompt)
+                    self.assertIn("Do not use tools", prompt)
+                    self.assertNotIn("Original task", prompt)
+                    self.assertNotIn(secret, prompt)
+                    self.assertNotIn(blocker, prompt)
+
     def test_live_operator_attachment_discards_the_earlier_worker_result(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
