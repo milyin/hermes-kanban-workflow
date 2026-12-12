@@ -127,7 +127,12 @@ class DashboardSettingsTest(unittest.TestCase):
         fields["approve_unsafe"] = True
         self.assertEqual(updates, cards("save", "t_1", fields=fields)["configuration"])
         self.assertEqual(409, cards("save", "t_1", fields=fields)["status_code"])
-        self.assertEqual(updates, cards()["cards"][0]["configuration"])
+        configured, = cards()["cards"]
+        self.assertEqual(updates, configured["configuration"])
+        self.assertEqual({"profile": "developer", "agent": "copilot", "model": "fixture"},
+                         configured["effective"]["developer"])
+        self.assertEqual({"profile": "developer", "agent": "codex", "model": "fixture-default"},
+                         configured["defaults"]["developer"])
 
         with closing(sqlite3.connect(home / "kanban.db")) as db, db:
             db.execute("INSERT INTO task_runs VALUES (4, 't_1', 'A later attempt', NULL, 'blocked')")

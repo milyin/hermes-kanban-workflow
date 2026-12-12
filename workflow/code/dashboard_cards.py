@@ -106,7 +106,7 @@ def resolved_settings(home, row, configuration):
     result = {}
     for role, profile in worker_profiles(row).items():
         if profile:
-            agent, model, _ = resolve_worker(home, profile, configuration.get(role))
+            agent, model, _, _ = resolve_worker(home, profile, configuration.get(role))
         else:
             agent, model = configuration.get(role, {}).get("agent", "codex"), configuration.get(role, {}).get("model")
         result[role] = {"profile": profile, "agent": agent, "model": model}

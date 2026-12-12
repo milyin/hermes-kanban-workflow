@@ -22,7 +22,7 @@ from card_settings import EFFORTS, read_card_settings
 from codex_runner import (attach_live, card_scratch_workspace, codex_env, files_for_run,
                           prepare_reported_workspace, resume_saved, wait_for_handoff, worker_sandbox_policy)
 from codex_session import Cancelled, WorkflowError, app_server
-from copilot_runner import LOGIN_TOKEN, isolated_environment, run_copilot
+from copilot_runner import LOGIN_TOKEN, copilot_token, isolated_environment, run_copilot
 from github_app import configured
 from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, card_dir, emit,
                     hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
@@ -85,11 +85,11 @@ def worker_prompt_paths(role):
 
 
 def worker_preset(args, role, overrides=None):
-    agent, model, extra_prompt = resolve_worker(hermes_home(), args.worker, overrides)
+    agent, model, extra_prompt, host_mode = resolve_worker(hermes_home(), args.worker, overrides)
     prompt = "\n".join(path.read_text() for path in worker_prompt_paths(role))
     if extra_prompt:
         prompt += "\n\n" + extra_prompt
-    return agent, model, prompt
+    return agent, model, prompt, host_mode
 
 
 def private_paths(args):
@@ -175,21 +175,23 @@ def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruct
 
 def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False, expected_review=None):
     overrides = read_card_settings(args).get(role, {})
-    agent, model, prompt = worker_preset(args, role, overrides)
+    agent, model, prompt, host_mode = worker_preset(args, role, overrides)
     effort = overrides.get("effort")
     if effort is not None and effort not in EFFORTS[agent]:
         raise WorkflowError(f"Reasoning effort {effort!r} is unavailable for {agent}")
     instruction = f"{prompt}\n\nCurrent named links:\n{json.dumps(links, indent=2)}"
     thread = saved_thread(directory) if agent == "codex" and not restarting else None
     unsafe = overrides.get("unsafe", False)
+    host_mode = host_mode and not unsafe
     sandbox = None if unsafe else worker_sandbox_policy() or DEFAULT_POLICY
     home = hermes_home()
     use_app = configured(home) or bool(thread and thread.get("github_app_required"))
     environment = dict(os.environ) if unsafe else codex_env(workspace, managed=True, named_worker=True)
+    environment.pop(LOGIN_TOKEN, None)
     if unsafe and agent == "codex":
         environment.setdefault("CODEX_HOME", str(home / "codex"))
     if agent == "copilot":
-        copilot_token = os.environ.get(LOGIN_TOKEN, "")
+        model_token = copilot_token(home, os.environ)
         if not unsafe:
             environment = isolated_environment(environment, github=False)
     scratch = scratch_repository(home) if use_app else None
@@ -202,11 +204,11 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         if any(reviewed.get(url) != head for url, head in (expected_review or {}).items()):
             raise WorkflowError("A PR head changed after the Developer handoff. Request a fresh review.")
         if agent == "copilot":
-            save(directory / "copilot-run.json", {"run_id": args.run_id})
+            save(directory / "copilot-run.json", {"run_id": args.run_id, "host_mode": host_mode})
             result, raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
                                      private_paths=() if unsafe else (*private_paths(args),
                                                                       *(home / name for name in PRIVATE_PATHS)),
-                                     environment=env, token=copilot_token, role=role, effort=effort)
+                                     environment=env, token=model_token, role=role, host_mode=host_mode, effort=effort)
         else:
             result, raw = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
                                      thread, use_app, restarting, effort=effort)
