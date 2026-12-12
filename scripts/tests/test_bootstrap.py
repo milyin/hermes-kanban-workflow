@@ -46,7 +46,13 @@ class BootstrapTest(unittest.TestCase):
         }
         self.git(self.remote, "init", "-b", CURRENT)
         (self.remote / "install.sh").write_text(
-            "#!/usr/bin/env bash\nset -eu\n[[ -t 0 ]]\n"
+            "#!/usr/bin/env bash\nset -eu\n"
+            "if [[ ${1:-} == --non-interactive ]]; then\n"
+            "    [[ ! -t 0 ]]\n"
+            "    if read -r unexpected; then exit 1; fi\n"
+            "else\n"
+            "    [[ -t 0 ]]\n"
+            "fi\n"
             "printf '%s\\n' \"$PWD\" \"$HERMES_INSTALL_PARENT\" \"$GIT_TERMINAL_PROMPT\" \"$@\" > \"$BOOTSTRAP_RECEIPT\"\n"
         )
         (self.remote / "update.sh").write_text(
@@ -380,11 +386,35 @@ class BootstrapTest(unittest.TestCase):
         unattended = self.area / "unattended"
         result = subprocess.run(
             ["bash", "-s", "--", "--parent", str(unattended)], input=BOOTSTRAP.read_bytes(),
-            capture_output=True, env=self.env, start_new_session=True,
+            capture_output=True, env=self.env, start_new_session=True, timeout=15,
         )
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(1, result.returncode)
         self.assertIn(b"interactive terminal", result.stderr)
         self.assertFalse(unattended.exists())
+
+    def test_unattended_clone_forwards_explicit_local_git_with_closed_stdin(self):
+        parent = self.area / "unattended with spaces"
+        options = ["--non-interactive", "--workflow-repo", "", "--workflow-branch", ALTERNATE]
+        result = subprocess.run(
+            ["bash", str(BOOTSTRAP), "--parent", str(parent), *options],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            env=self.env, start_new_session=True, timeout=15,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([str(parent), str(parent), "0", *options], self.receipt.read_text().splitlines())
+        self.assertNotIn("Installation directory >", result.stderr)
+        self.assertEqual(CURRENT, self.git(parent / TEMPLATE, "branch", "--show-current"))
+
+    def test_unattended_requires_explicit_parent(self):
+        result = subprocess.run(
+            ["bash", str(BOOTSTRAP), "--non-interactive", "--workflow-repo", ""],
+            cwd=self.area, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            env=self.env, start_new_session=True, timeout=15,
+        )
+        self.assertEqual(1, result.returncode)
+        self.assertIn("Use --parent DIRECTORY", result.stderr)
+        self.assertFalse((self.area / TEMPLATE).exists())
+        self.assertFalse(self.receipt.exists())
 
 
 if __name__ == "__main__":
