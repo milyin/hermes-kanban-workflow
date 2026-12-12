@@ -114,13 +114,16 @@ From the installation directory, show or update a profile’s worker preset. Cha
 
 ```sh
 ./setup.sh worker developer
-./setup.sh worker developer --agent copilot --model auto
+./setup.sh worker developer --agent copilot
+./setup.sh worker developer --check
 ./setup.sh worker reviewer --agent codex --default-model
 ```
 
 These settings control the named worker. Hermes profile models still come from the Hermes profile configuration. Preset changes take effect on the next dispatch and are synchronized like other project workflow edits.
 
-Copilot requires GitHub Copilot CLI 1.0.124 or later and Linux with a working bubblewrap sandbox. Network-enabled runs also require the Copilot CLI sandbox’s Linux networking dependencies.
+### Set up managed Copilot
+
+Install GitHub Copilot CLI 1.0.124 or later and make it available on the Hermes gateway's PATH. The gateway host must support Linux user namespaces and bubblewrap. For a project with outbound tool networking enabled, also install `slirp4netns`, `unshare`, `nsenter`, `iptables`, `ip6tables`, and the corresponding restore binaries, and make `/dev/net/tun` accessible to the gateway user. [GitHub Copilot sandbox requirements](https://docs.github.com/en/copilot/concepts/security-governance-and-network-settings/about-cloud-and-local-sandboxes)
 
 Ask the host administrator to include these keys in `/etc/github-copilot/managed-settings.json`. The file and its parent directories must be root-owned and protected against modification by other users. Copilot loads this policy at startup and blocks the turn if it cannot enforce the sandbox. Workflow setup leaves device policy under administrator control.
 
@@ -136,7 +139,23 @@ Ask the host administrator to include these keys in `/etc/github-copilot/managed
 
 [Deploy Copilot managed settings](https://docs.github.com/en/copilot/how-tos/administer-copilot/manage-for-enterprise/use-managed-settings/deploy-managed-settings)
 
-Supply a Copilot-authorized `COPILOT_GITHUB_TOKEN` to the gateway’s process environment. The adapter uses a private, temporary Copilot home and keeps the model token out of shell tools. The deployment GitHub App still supplies the identity for GitHub operations. Copilot runs one unattended turn per dispatch and saves its final response for `session.sh`. Live viewing and interactive control are available on Codex.
+Provision a separate Copilot-authorized credential, such as a fine-grained token with the **Copilot Requests** account permission. Use your secret manager to write the raw token to `.hermes-local/kanban-workflow/credentials/copilot-token` under the deployment directory. The credential directory must be owned by the gateway user with mode `0700` and the file with mode `0600`. Keep the deployment credential outside Git. The named worker reads this file even when Hermes starts an assignee gateway on demand. [Authenticating GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli)
+
+The runner also accepts `COPILOT_GITHUB_TOKEN` from the process environment when the file is absent. If using this option, inject the token into the gateway that serves the selected profile and into the setup process. A token in the dispatcher's environment may be filtered when Hermes starts an assignee gateway. Managed turns use a private Copilot home, so an interactive `copilot login` cannot provision them. The GitHub App supplies the GitHub operations identity separately.
+
+Run `./setup.sh worker PROFILE --agent copilot` for the chosen profile. Setup uses the managed runner to request a model response and execute a synthetic sandboxed shell command with the project's policy and closed stdin. The command checks that the model credential is absent from the tool environment. Setup saves the preset only after preflight passes. To run the same check without saving, add `--check`, or use `./setup.sh worker PROFILE --check` for an existing Copilot preset.
+
+Worker presets and the deployment credential file are read on the next dispatch. Rotate the file by replacing it atomically with the same ownership and mode. If the gateway's injected environment or PATH changed, arrange a restart after active turns finish. Setup does not restart the gateway.
+
+#### Opt a profile into Copilot host mode
+
+`./setup.sh worker PROFILE --agent copilot --host-mode` selects host mode for that profile. Use `--sandboxed` to restore native sandboxing. The preset stores the opt-in as `host_mode: true`. The default for every profile is the native sandbox.
+
+Host mode gives Copilot shell tools the gateway Unix user's filesystem and network access. Enable it only for trusted projects and tasks. It requires a Linux host where the non-root gateway user can run the administrator-approved mount namespace launcher with noninteractive sudo. The administrator must provide a root-controlled `/etc/github-copilot/hermes-host-settings.json` containing `{"sandbox":{"enabled":false}}`. At launch, Hermes mounts that policy over the system policy only in Copilot's private mount namespace, hides process environment files there, and drops privileges before executing Copilot. The system-wide policy remains active elsewhere.
+
+Host mode uses the same deployment credential and preflight. Preflight checks that the shell runs without the model token in its environment, as a non-root user, and without access to process environment files.
+
+Copilot runs one unattended turn per dispatch and saves its final response for `session.sh`. Live viewing and interactive control are available on Codex.
 
 Use the card’s Worker links section to point the worker at the current task. Put project-wide worker instructions in the worker preset and requirements for a single task in the linked issue or PR. [Card links and worker results](WORKFLOW.md#card-links-and-worker-results)
 

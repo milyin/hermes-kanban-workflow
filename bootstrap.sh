@@ -116,7 +116,7 @@ main() {
                 [[ $# -ge 2 ]] || fail "$1 requires a value"
                 installer_args+=("$1" "$2")
                 shift 2 ;;
-            --workflow-branch)
+            --workflow-branch|--copilot-worker)
                 [[ $# -ge 2 && -n $2 ]] || fail "$1 requires a value"
                 installer_args+=("$1" "$2")
                 shift 2 ;;
@@ -133,7 +133,7 @@ main() {
                 shift 2 ;;
             -h|--help)
                 printf '%s\n' \
-                    "Usage: bootstrap.sh [--non-interactive] [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH] [--enable-field-service-upstream] [--enable-field-service-downstream]" \
+                    "Usage: bootstrap.sh [--non-interactive] [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH] [--enable-field-service-upstream] [--enable-field-service-downstream] [--copilot-worker PROFILE]" \
                     "Use --parent with --non-interactive. For a fresh project, pass --workflow-repo '' for local Git."
                 return ;;
             *) fail "Unknown option: $1" ;;

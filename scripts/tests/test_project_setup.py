@@ -4,8 +4,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import install
+import project_setup
 from runtime_packages import deploy, prepare
 from workprompts import initialize, register
 
@@ -26,6 +28,7 @@ class ProjectSetupTest(unittest.TestCase):
         python.symlink_to(sys.executable)
         (self.home / "kanban-workflow/default-codex-model").write_text("fixture-default\n")
         self.env = {**os.environ, "HERMES_KANBAN_TASK": "", "HERMES_DELEGATED_CHILD_CONTEXT": ""}
+        self.env.pop("COPILOT_GITHUB_TOKEN", None)
         self.cron = self.checkout / "cron.yaml"
 
     def setup_command(self, *args, status=0):
@@ -49,8 +52,8 @@ class ProjectSetupTest(unittest.TestCase):
         approval.write_text("developer: []\n")
         auth = self.home / "auth.json"
         auth.write_text('{"synthetic": true}\n')
-        self.assertIn("copilot with model fixture-model", self.setup_command(
-            "worker", "developer", "--agent", "copilot", "--model", "fixture-model").stdout)
+        self.assertIn("codex with model fixture-model", self.setup_command(
+            "worker", "developer", "--model", "fixture-model").stdout)
         self.assertIn("Keep this guidance.", preset.read_text())
         before = preset.read_bytes()
         self.assertIn("single model ID", self.setup_command(
@@ -59,7 +62,76 @@ class ProjectSetupTest(unittest.TestCase):
         self.assertIn("codex with model fixture-default", self.setup_command("worker", "reviewer").stdout)
         self.assertEqual("developer: []\n", approval.read_text())
         self.assertEqual('{"synthetic": true}\n', auth.read_text())
-        self.assertIn("copilot with model auto", self.setup_command("worker", "developer", "--default-model").stdout)
+        self.assertIn("codex with model fixture-default",
+                      self.setup_command("worker", "developer", "--default-model").stdout)
+
+    def test_installed_setup_rejects_interactive_login_only_without_changing_preset(self):
+        profile = self.checkout / "developer"
+        profile.mkdir(exist_ok=True)
+        preset = profile / "worker.yaml"
+        before = b"agent: codex\nmodel: previous-codex\n"
+        preset.write_bytes(before)
+        login_home = self.root / "user"
+        login = login_home / ".copilot/config.json"
+        login.parent.mkdir(parents=True)
+        login.write_text('{"token": "synthetic-interactive-token"}')
+        self.env["HOME"] = str(login_home)
+        result = self.setup_command("worker", "developer", "--agent", "copilot", status=1)
+        self.assertIn("Configure COPILOT_GITHUB_TOKEN", result.stderr)
+        self.assertNotIn("synthetic-interactive-token", result.stdout + result.stderr)
+        self.assertEqual(before, preset.read_bytes())
+
+    def test_preflight_validates_the_candidate_before_saving_and_can_check_without_writing(self):
+        (self.home / "profiles/custom").mkdir(parents=True)
+        (self.home / "profiles/custom/config.yaml").touch()
+        preset = self.checkout / "custom/worker.yaml"
+        with patch.object(project_setup, "check_copilot") as check:
+            command = ["--deployment-root", str(self.root), "worker", "custom", "--agent", "copilot"]
+            self.assertEqual(0, project_setup.main([*command, "--check"]))
+            self.assertFalse(preset.exists())
+            check.assert_called_once_with(self.home, self.checkout, "auto", host_mode=False)
+            self.assertEqual(0, project_setup.main(command))
+            self.assertEqual("agent: copilot\n", preset.read_text())
+            self.assertFalse((self.checkout / "reviewer/worker.yaml").exists())
+            check.side_effect = ValueError("fixture policy failure")
+            self.assertEqual(1, project_setup.main([*command, "--model", "other"]))
+            self.assertEqual("agent: copilot\n", preset.read_text())
+
+    def test_host_mode_is_an_explicit_profile_option_and_checks_before_writing(self):
+        command = ["--deployment-root", str(self.root), "worker", "developer", "--agent", "copilot"]
+        preset = self.checkout / "developer/worker.yaml"
+        with patch.object(project_setup, "check_copilot") as check:
+            self.assertEqual(0, project_setup.main([*command, "--host-mode", "--check"]))
+            check.assert_called_once_with(self.home, self.checkout, "auto", host_mode=True)
+            self.assertFalse(preset.exists())
+            self.assertEqual(0, project_setup.main([*command, "--host-mode"]))
+            self.assertIn("host_mode: true", preset.read_text())
+            self.assertFalse((self.checkout / "reviewer/worker.yaml").exists())
+            check.side_effect = ValueError("fixture policy failure")
+            self.assertEqual(1, project_setup.main([*command, "--sandboxed"]))
+            self.assertIn("host_mode: true", preset.read_text())
+            check.side_effect = None
+            self.assertEqual(0, project_setup.main([*command, "--sandboxed"]))
+            check.assert_called_with(self.home, self.checkout, "auto", host_mode=False)
+            self.assertIn("host_mode: false", preset.read_text())
+
+    def test_initial_selection_checks_all_candidates_before_saving(self):
+        answers = iter([True, "copilot", "", "copilot", "fixture-model"])
+
+        def ask(_label, _default, validate):
+            return validate(next(answers))
+
+        with patch.object(project_setup, "check_copilot", side_effect=[None, ValueError("fixture failure")]):
+            with self.assertRaisesRegex(ValueError, "fixture failure"):
+                project_setup.select_initial_workers(self.home, self.checkout, ask, lambda value: value)
+        self.assertFalse((self.checkout / "developer/worker.yaml").exists())
+        self.assertFalse((self.checkout / "reviewer/worker.yaml").exists())
+        with patch.object(project_setup, "check_copilot") as check:
+            answers = iter([True, "codex", "", "copilot", ""])
+            project_setup.select_initial_workers(self.home, self.checkout, ask, lambda value: value)
+            check.assert_called_once_with(self.home, self.checkout, "auto", host_mode=False)
+        self.assertFalse((self.checkout / "developer/worker.yaml").exists())
+        self.assertEqual("agent: copilot\n", (self.checkout / "reviewer/worker.yaml").read_text())
 
     def test_cron_show_edit_cancel_and_invalid_input(self):
         self.assertIn("operational:", self.setup_command("cron", "show").stdout)

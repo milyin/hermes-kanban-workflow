@@ -34,7 +34,7 @@ from project import (github_repo, require_dedicated_install_parent, validate_git
 from project_policy import project_repositories
 from worker_settings import CODEX_MODEL_FILE
 from field_service_settings import SETTINGS as FIELD_SERVICE_SETTINGS, directions
-from profile_names import installed_profile_names
+from profile_names import installed_profile_names, profile_name
 from runtime_packages import (BUILTINS, CODE_ROOT, check_parents, info, read_file,
                               profile_distributions, read_state, write_atomic)
 from template_guard import protect_if_deployed
@@ -797,9 +797,10 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
             from template_update import INSTALLED_REF, revision
 
             installed = revision(TEMPLATE, INSTALLED_REF)
+            copilot_workers = getattr(args, "copilot_worker", ())
             supplied_repo = args is not None and (args.workflow_repo is not None or args.workflow_branch is not None)
             if marker is not None and installed and not pending.exists():
-                if supplied_repo or field_service:
+                if supplied_repo or field_service or copilot_workers:
                     raise ValueError("Reinstall restores the existing workflow. Run init again to change setup options.")
                 restore_launchers(home)
                 if dispatch_state is not None:
@@ -836,10 +837,14 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
         if setup:
             settings, models, codex_model = setup_settings(home, env, non_interactive)
             approvals = desired_approvals(home)
-            if not non_interactive and not (home / "kanban-workflow" / CODEX_MODEL_FILE).exists():
+            if copilot_workers:
+                from project_setup import save_workers
+
+                save_workers(home, checkout, [(name, "copilot", "") for name in dict.fromkeys(copilot_workers)])
+            elif not non_interactive and not (home / "kanban-workflow" / CODEX_MODEL_FILE).exists():
                 from project_setup import select_initial_workers
 
-                select_initial_workers(checkout, ask, yes_no)
+                select_initial_workers(home, checkout, ask, yes_no)
             refresh_workflow(root, env, models, codex_model)
             configure_approvals(root, approvals)
             if not settings_file.is_file() or read_dashboard_settings(settings_file) != settings:
@@ -912,6 +917,8 @@ def main(argv=None):
     parser.add_argument("--workflow-branch", help="project workflow starting branch (default: main)")
     parser.add_argument("--enable-field-service-upstream", action="store_true", default=None)
     parser.add_argument("--enable-field-service-downstream", action="store_true", default=None)
+    parser.add_argument("--copilot-worker", type=profile_name, action="append", default=[],
+                        help="enable Copilot with its default model for this named profile during init (repeatable)")
     parser.add_argument("--non-interactive", action="store_true", help="use defaults for new settings")
     add_upgrade_options(parser)
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -920,6 +927,8 @@ def main(argv=None):
             and os.environ.get("HERMES_TEMPLATE_UPDATE_COMMIT")):
         argv = argv[:1]
     args = parser.parse_args(argv)
+    if args.copilot_worker and args.mode != "init":
+        parser.error("--copilot-worker requires init")
     if args.approve_command is not None and args.mode != "update":
         parser.error("--approve-command requires update")
     try:
