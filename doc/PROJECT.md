@@ -196,6 +196,18 @@ If a board pass for a profile is already active, the schedule proxy logs the ove
 
 An optional `.hermes-kanban-project-workflow/cron.yaml` overrides the system file. A job name identifies its schedule and element mapping. An element name identifies its profile, mode, and prompt list. Set only the fields you want to override. Use `prompts` to replace the inherited list or `append_prompts` to add files after it. Prompt paths are relative to the checkout layer that lists them. Use a new name to add a job or element, `null` or `{}` to remove an inherited entry, or `enabled: false` to pause it. `jobs: {}` clears the entire schedule. `elements: {}` clears every step of that job. Omit a mapping to inherit it.
 
+The default `tactical / cards` element loads `cron-prompts/cards.md` followed by `cron-prompts/issue-sources/github.md` from the installed workflow code. The second file selects `gh` and uses the deployment's GitHub App identity when configured. A project can replace just that file by setting `integration_prompts` to a list of project-relative files. The loader inserts those files between the core instructions and any `append_prompts`. Setting `prompts` replaces the entire inherited list, including any inherited integration.
+
+```yaml
+jobs:
+  tactical:
+    elements:
+      cards:
+        integration_prompts: [cron-prompts/local-issue-source.md]
+```
+
+In the project file, describe how to read the issue source, including its canonical links, current state, priority, discussion, and dependencies.
+
 Run `./setup.sh cron show` to print the project override, or the system defaults when there is no override. Run `./setup.sh cron edit` to open a temporary copy in `VISUAL` or `EDITOR`. When creating an override, the editor starts with an empty YAML mapping. Save and exit successfully to apply valid changes. Quit without changes or exit the editor with an error to cancel.
 
 The top-level `modes` mapping gives each mode its tool list. A project can add a mode with any name using lowercase letters, digits, underscores, and hyphens, starting with a letter. It can replace an inherited list by defining the same mode, remove one with `null` or `{}`, or clear them all with `modes: {}`. Use `toolset:kanban` for native board tools, `toolset:hermes_kanban_delivery` for card recovery and closeout, and `toolset:skills` with `hermes_project_memory` for project memory. Project guidance loads automatically. Hermes exposes other named groups through `toolset:NAME`. A mode with `[]` asks Hermes for an empty tool selection. Set `mode: null` or leave the mode unset for a new element to use the profile's default tool selection.
