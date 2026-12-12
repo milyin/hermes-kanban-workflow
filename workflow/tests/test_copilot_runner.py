@@ -172,7 +172,8 @@ echo '{}'
             self.assertNotIn("--sandbox", command)
             return command
 
-        with patch.object(copilot_runner, "host_copilot_command", side_effect=host_command):
+        with patch.object(copilot_runner.tempfile, "tempdir", str(runtime)), \
+                patch.object(copilot_runner, "host_copilot_command", side_effect=host_command):
             with (run_dir / "lease").open("w") as lease:
                 self.assertEqual("{}", copilot_runner.run_copilot(
                     self.workspace, "", "auto", run_dir, lease, policy=DEFAULT_POLICY, private_paths=(runtime,),
