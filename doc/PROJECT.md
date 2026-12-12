@@ -72,6 +72,21 @@ Network-enabled Codex workers can create and connect to Unix-domain sockets by d
 
 For tasks that need direct networking, such as multicast tests, set `network.enabled: true` and `network.direct: true`. Direct networking bypasses the proxy and its hostname rules. The filesystem profile still applies. [Codex network proxy](https://github.com/openai/codex/tree/main/codex-rs/network-proxy)
 
+### Configure workers for an active card
+
+Open **Workflow → Cards** in the workspace dashboard. Filter the active board by status,
+assignee, or **Needs you**, or search by title or card ID. Each card shows its named links
+and current block reason. Save Developer and Reviewer overrides independently. Blank model and
+effort fields keep the selected worker's defaults. Changes apply when the next worker starts.
+
+Use **Relaunch** after resolving a card's blocker. A blocked or scheduled card follows Hermes'
+native Ready-drop behavior. It can return to Review or wait in Todo for its parents. A Todo or
+Triage card can move to Ready once its parents have finished.
+
+Unsafe mode is a separate opt-in for each role and requires confirmation when saved.
+It gives that worker access as the Hermes host user, including host files and the inherited
+environment. Copilot still respects administrator device policies that require its sandbox.
+
 ### Configure a GitHub App
 
 Interactive `init` offers optional App setup, including when you rerun it on an existing installation. The wizard records the public App ID, slug and repository settings in the project workflow checkout’s local Git history. Provision the private key separately on each host. [GitHub App setup](GITHUB_APP.md)

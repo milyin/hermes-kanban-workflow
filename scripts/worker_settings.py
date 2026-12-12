@@ -38,10 +38,12 @@ def read_worker(checkout, profile):
     return validate_worker(read_yaml(path) or {}, path)
 
 
-def resolve_worker(home, profile):
+def resolve_worker(home, profile, overrides=None):
     settings = read_worker(recorded_repository(home), profile)
-    agent = settings.get("agent", "codex")
-    model = settings.get("model")
+    overrides = overrides or {}
+    preset = settings.get("agent", "codex")
+    agent = overrides.get("agent", preset)
+    model = overrides.get("model", settings.get("model") if agent == preset else None)
     if model is None:
         model = "auto" if agent == "copilot" else (
             home / "kanban-workflow" / CODEX_MODEL_FILE

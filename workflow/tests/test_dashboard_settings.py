@@ -1,7 +1,9 @@
 """Check the workflow dashboard against an installed layout and committed project prompts."""
 
+from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -79,3 +81,49 @@ class DashboardSettingsTest(unittest.TestCase):
         self.assertEqual(plan["profile"], "coordinator")
         for excluded in ("SYNTHETIC_CREDENTIAL_SENTINEL", "second-deployment", "second-reviewer"):
             self.assertNotIn(excluded, json.dumps([default, override, replacement]))
+
+    def test_cards_preserve_worker_reason_and_require_explicit_role_approval(self):
+        home, _ = self.install("cards")
+        (home / "kanban-workflow/default-codex-model").write_text("fixture-default\n")
+        with closing(sqlite3.connect(home / "kanban.db")) as db, db:
+            db.executescript("""
+                CREATE TABLE tasks (id, title, status, assignee, body, claim_lock, current_run_id,
+                                    last_failure_error, priority, created_at);
+                CREATE TABLE task_events (id, task_id, run_id, kind, payload, created_at);
+                CREATE TABLE task_runs (id, task_id, summary, error, outcome);
+                INSERT INTO tasks VALUES ('t_1', 'NEEDS YOU: Fixture', 'blocked', 'developer', NULL,
+                                          NULL, NULL, NULL, 0, 0);
+                INSERT INTO tasks VALUES ('t_2', 'Completed fixture', 'done', 'developer', NULL,
+                                          NULL, NULL, NULL, 0, 0);
+                INSERT INTO task_runs VALUES (3, 't_1', 'Abbreviated', NULL, 'blocked');
+            """)
+            exact = "  Worker blocker on line one.\nLine two has punctuation [42].  "
+            db.execute("INSERT INTO task_events VALUES (1, 't_1', 3, 'blocked', ?, 0)",
+                       (json.dumps({"reason": exact.strip()}),))
+            db.execute("UPDATE tasks SET body = ? WHERE id = 't_1'",
+                       ("## Worker links\n\n- Issue: [Synthetic](https://github.com/example/project/issues/42)",))
+        saved = home / "kanban-workflow/cards/default/t_1/runs/3"
+        saved.mkdir(parents=True)
+        (saved / "worker-result.json").write_text(json.dumps({"status": "blocked", "links": None, "reason": exact}))
+
+        def cards(*args, fields=None):
+            return json.loads(subprocess.check_output(
+                [sys.executable, "-B", str(home / "kanban-workflow/code/dashboard_cards.py"), *args],
+                input=json.dumps(fields).encode(),
+            ))
+
+        card, = cards()["cards"]
+        self.assertEqual("t_1", card["id"])
+        self.assertTrue(card["needs_you"])
+        self.assertTrue(card["can_relaunch"])
+        self.assertEqual(exact, card["reason"])
+        self.assertEqual(["https://github.com/example/project/issues/42"], card["links"]["issues"])
+
+        updates = {"developer": {"agent": "copilot", "model": "fixture", "effort": "max", "unsafe": True},
+                   "reviewer": {"effort": "high"}}
+        fields = {"board": "default", "configuration": updates, "expected": {}}
+        self.assertEqual(400, cards("save", "t_1", fields=fields)["status_code"])
+        fields["approve_unsafe"] = True
+        self.assertEqual(updates, cards("save", "t_1", fields=fields)["configuration"])
+        self.assertEqual(409, cards("save", "t_1", fields=fields)["status_code"])
+        self.assertEqual(updates, cards()["cards"][0]["configuration"])

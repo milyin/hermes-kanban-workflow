@@ -54,21 +54,22 @@ def require_managed_sandbox():
         raise WorkflowError(diagnostic)
 
 
-def check_cli(env, token):
+def check_cli(env, token, *, managed=True):
     path = env.get("PATH", os.defpath)
     binary = shutil.which("copilot", path=path)
     if not binary:
         raise WorkflowError("Install GitHub Copilot CLI on the Hermes host and make copilot available on PATH")
     if not token.strip():
         raise WorkflowError(f"Configure {LOGIN_TOKEN} for the Hermes gateway with a Copilot-authorized token")
-    bubblewrap = shutil.which("bwrap", path=path)
-    if sys.platform != "linux" or not bubblewrap:
-        raise WorkflowError("Managed Copilot isolation requires Linux with bubblewrap (bwrap) on PATH")
     try:
-        probe = subprocess.run([bubblewrap, "--unshare-all", "--ro-bind", "/", "/", "--", "/bin/true"],
-                               env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
-        if probe.returncode:
-            raise WorkflowError(f"Managed Copilot isolation is unavailable: {probe.stderr.strip() or 'bwrap failed'}")
+        if managed:
+            bubblewrap = shutil.which("bwrap", path=path)
+            if sys.platform != "linux" or not bubblewrap:
+                raise WorkflowError("Managed Copilot isolation requires Linux with bubblewrap (bwrap) on PATH")
+            probe = subprocess.run([bubblewrap, "--unshare-all", "--ro-bind", "/", "/", "--", "/bin/true"],
+                                   env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+            if probe.returncode:
+                raise WorkflowError(f"Managed Copilot isolation is unavailable: {probe.stderr.strip() or 'bwrap failed'}")
         version = subprocess.run([binary, "--no-auto-update", "--version"], env=env, stdin=subprocess.DEVNULL,
                                  capture_output=True, text=True, timeout=15)
     except subprocess.TimeoutExpired as error:
@@ -124,24 +125,61 @@ def isolated_environment(environment, *, github):
             github and key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
 
 
-def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token, schema):
+def require_host_mode():
+    try:
+        settings = json.loads(MANAGED_SETTINGS.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as error:
+        raise WorkflowError(f"Cannot read the Copilot device policy at {MANAGED_SETTINGS}: {error}") from error
+    sandbox = settings.get("sandbox") if isinstance(settings, dict) else None
+    if isinstance(sandbox, dict) and sandbox.get("enabled") is True:
+        raise WorkflowError(f"Copilot device policy at {MANAGED_SETTINGS} requires sandboxing")
+
+
+def final_copilot_message(raw):
+    message = None
+    try:
+        for line in raw.splitlines():
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            if event["type"] == "assistant.message" and not event["data"].get("toolRequests"):
+                message = event["data"].get("content")
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise WorkflowError("GitHub Copilot CLI returned invalid JSON events") from error
+    if not isinstance(message, str) or not message.strip():
+        raise WorkflowError("GitHub Copilot CLI returned no final assistant message")
+    return message
+
+
+def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token, schema, effort=None):
+    managed = policy is not None
+    if not managed:
+        require_host_mode()
     with tempfile.TemporaryDirectory(prefix="copilot-", dir=run_dir) as directory:
         private = Path(directory)
         # Trust only the empty launch directory. Repository config inside the card workspace
         # must not supply hooks, MCP servers, or tool permissions to the CLI.
         cwd = private / "launch"
         cwd.mkdir(mode=0o700)
-        env = isolated_environment(environment, github=True)
-        env.update(HOME=str(private), COPILOT_HOME=str(private / "copilot"), COPILOT_CACHE_HOME=str(private / "cache"),
-                   GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
-        # Keep Git discovery in both the neutral launch directory and the card workspace.
-        env["GIT_CEILING_DIRECTORIES"] = os.pathsep.join(map(str, (private, workspace.parent)))
-        probe_env = {key: env[key] for key in ("PATH", "HOME", "COPILOT_HOME", "COPILOT_CACHE_HOME") if key in env}
-        binary = check_cli(probe_env, token)
-        config = Path(env["COPILOT_HOME"])
+        config = private / "copilot"
         config.mkdir(mode=0o700)
-        (config / "settings.json").write_text(json.dumps(sandbox_settings(policy, workspace, cwd, private_paths, env)),
-                                             encoding="utf-8")
+        env = isolated_environment(environment, github=True) if managed else dict(environment)
+        env["COPILOT_HOME"] = str(config)
+        if managed:
+            env.update(HOME=str(private), COPILOT_CACHE_HOME=str(private / "cache"),
+                       GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
+            # Keep Git discovery in both the neutral launch directory and the card workspace.
+            env["GIT_CEILING_DIRECTORIES"] = os.pathsep.join(map(str, (private, workspace.parent)))
+        probe_env = {key: env[key] for key in ("PATH", "HOME", "COPILOT_HOME", "COPILOT_CACHE_HOME") if key in env}
+        binary = check_cli(probe_env, token, managed=managed)
+        if managed:
+            require_managed_sandbox()
+            settings = sandbox_settings(policy, workspace, cwd, private_paths, env)
+        else:
+            settings = {"disableAllHooks": True, "sandbox": {"enabled": False}}
+        (config / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
         env[LOGIN_TOKEN] = token
         prompt = (
             f"{instruction}\n\nUse the shell tool with {shlex.quote(str(workspace))} as your working directory "
@@ -151,9 +189,13 @@ def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, privat
         command = [binary, "--prompt", prompt, "--model", model, "--silent", "--stream=off",
                    "--no-ask-user", "--no-auto-update", "--no-bash-env", "--no-color", "--no-custom-instructions",
                    "--disable-builtin-mcps", "--disable-mcp-server=computer-use", "--sync-session=off",
-                   "--trust-folder", "--sandbox", "--disallow-temp-dir", "--available-tools=bash",
-                   "--allow-tool=shell", f"--secret-env-vars={LOGIN_TOKEN}"]
-        require_managed_sandbox()
+                   "--trust-folder", "--available-tools=bash", f"--secret-env-vars={LOGIN_TOKEN}"]
+        if managed:
+            command.extend(("--sandbox", "--disallow-temp-dir", "--allow-tool=shell"))
+        else:
+            command.extend(("--allow-tool=shell", "--allow-all-paths", "--allow-all-urls", "--output-format=json"))
+        if effort is not None:
+            command.extend(("--reasoning-effort", effort))
         log = run_dir / "copilot.log"
         with log.open("wb") as errors, subprocess.Popen(
             command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -175,4 +217,5 @@ def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, privat
             if re.search(r"authenticat|not logged in|sign.in|401", diagnostics, re.IGNORECASE):
                 raise WorkflowError(f"GitHub Copilot CLI authentication failed. Check {LOGIN_TOKEN}. See {log}")
             raise WorkflowError(f"GitHub Copilot CLI exited with status {process.returncode}. See {log}")
-        return raw.decode("utf-8", errors="replace").strip()
+        text = raw.decode("utf-8", errors="replace")
+        return text.strip() if managed else final_copilot_message(text)

@@ -88,14 +88,15 @@ print(json.dumps({{"status": "blocked", "links": None, "reason": "Synthetic resp
         path.chmod(0o700)
 
     def test_project_preset_model_reaches_copilot_process(self):
-        args = SimpleNamespace(worker="developer", run_id=1)
+        args = SimpleNamespace(worker="developer", run_id=1, card="t_1", board="default")
         links = {"repositories": [], "issues": ["https://github.com/example/project/issues/1"],
                  "pull_requests": [], "wiki_pages": []}
         with patch.object(worker, "hermes_home", return_value=self.home), \
                 patch.object(worker, "configured", return_value=False), \
                 patch.object(worker, "private_paths", return_value=()), \
                 patch.object(worker, "worker_sandbox_policy", return_value=DEFAULT_POLICY), \
-                patch.dict(os.environ, {**self.env, "COPILOT_ALLOW_ALL": "true", "GITHUB_TOKEN": "ambient"}, clear=True):
+                patch.dict(os.environ, {**self.env, "HERMES_KANBAN_HOME": str(self.home),
+                                        "COPILOT_ALLOW_ALL": "true", "GITHUB_TOKEN": "ambient"}, clear=True):
             self.assertEqual(("codex", "fixture-default"), worker.worker_preset(args, "developer")[:2])
             (self.checkout / "developer/worker.yaml").write_text(
                 "agent: copilot\nmodel: fixture-copilot\nprompt: Synthetic preset\n")
@@ -105,6 +106,38 @@ print(json.dumps({{"status": "blocked", "links": None, "reason": "Synthetic resp
         self.assertEqual("Synthetic response", result["reason"])
         self.assertEqual({}, metadata)
         self.assertEqual(result, json.loads((self.run_dir / "worker-response.json").read_text()))
+
+    def test_explicit_host_mode_passes_environment_and_uses_structured_response(self):
+        self.policy.unlink()
+        self.executable("copilot", f"""#!{sys.executable}
+import json
+import os
+from pathlib import Path
+import sys
+
+if "--version" in sys.argv:
+    print("GitHub Copilot CLI 1.0.124.")
+    raise SystemExit(0)
+assert "--sandbox" not in sys.argv and "--allow-all-paths" in sys.argv
+assert sys.argv[sys.argv.index("--reasoning-effort") + 1] == "max"
+assert "--output-format=json" in sys.argv
+assert os.environ["HERMES_FIXTURE"] == "synthetic-value"
+settings = json.loads((Path(os.environ["COPILOT_HOME"]) / "settings.json").read_text())
+assert settings["sandbox"]["enabled"] is False
+print(json.dumps({{"type": "assistant.message", "data": {{"content": "ignored", "toolRequests": [{{}}]}}}}))
+result = {{"status": "blocked", "links": None, "reason": "  Line one\\nLine two.  "}}
+print(json.dumps({{"type": "assistant.message", "data": {{"content": json.dumps(result)}}}}))
+""")
+        (self.bin / "bwrap").unlink()
+        with (self.run_dir / "lease").open("w") as lease:
+            arguments = dict(policy=None, private_paths=(), token="synthetic-token", schema=result_schema("developer"),
+                             environment={**self.env, "HERMES_FIXTURE": "synthetic-value"}, effort="max")
+            raw = copilot_runner.run_copilot(
+                self.workspace, "", "model", self.run_dir, lease, **arguments)
+            self.assertEqual("  Line one\nLine two.  ", json.loads(raw)["reason"])
+            self.policy.write_text('{"sandbox":{"enabled":true,"allowBypass":false}}')
+            with self.assertRaisesRegex(WorkflowError, "requires sandboxing"):
+                copilot_runner.run_copilot(self.workspace, "", "model", self.run_dir, lease, **arguments)
 
     def run_copilot(self):
         with (self.run_dir / "lease").open("w") as lease:
