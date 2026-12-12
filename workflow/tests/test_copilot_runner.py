@@ -162,13 +162,16 @@ if [ "$2" = "--version" ]; then
     echo 'GitHub Copilot CLI 1.0.125.'
     exit 0
 fi
-echo '{}'
+echo '{"type":"assistant.message","data":{"content":"working","toolRequests":[{}]}}'
+echo '{"type":"tool.execution_complete","data":{"result":"ignored"}}'
+echo '{"type":"assistant.message","data":{"content":"{}","toolRequests":[]}}'
 """)
 
         def host_command(command, env, private_paths):
             self.assertEqual((runtime,), private_paths)
             self.assertFalse(Path(env["COPILOT_HOME"]).is_relative_to(runtime))
             self.assertIn("--secret-env-vars=COPILOT_GITHUB_TOKEN", command)
+            self.assertIn("--output-format=json", command)
             self.assertNotIn("--sandbox", command)
             return command
 

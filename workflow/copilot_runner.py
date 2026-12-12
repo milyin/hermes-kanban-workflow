@@ -209,6 +209,25 @@ def isolated_environment(environment, *, github):
             github and key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
 
 
+def copilot_host_response(raw):
+    """Read the assistant's final message without the CLI's terminal formatting."""
+    content = None
+    try:
+        for line in raw.splitlines():
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            if event["type"] == "assistant.message":
+                data = event["data"]
+                if not data.get("toolRequests"):
+                    content = data.get("content")
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise WorkflowError("GitHub Copilot CLI returned invalid host-mode event output") from error
+    if not isinstance(content, str) or not content.strip():
+        raise WorkflowError("GitHub Copilot CLI returned no final host-mode assistant message")
+    return content.strip()
+
+
 def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
                 schema, timeout=780, host_mode=False):
     # Hermes can put both the run directory and TMPDIR under masked deployment paths.
@@ -234,9 +253,10 @@ def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, privat
         (config / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
         env[LOGIN_TOKEN] = token
         prompt = (
+            f"Your final response must conform to this JSON schema:\n{json.dumps(schema)}\n\n"
             f"{instruction}\n\nUse the shell tool with {shlex.quote(str(workspace))} as your working directory "
-            "for all card work. Read repository instructions there. End with exactly one JSON object "
-            f"matching this schema, with no Markdown fences or surrounding prose:\n{json.dumps(schema)}"
+            "for all card work. Read repository instructions there. Return exactly one JSON object with the result, "
+            "with no Markdown fences or surrounding prose."
         )
         command = [binary, "--prompt", prompt, "--model", model, "--silent", "--stream=off",
                    "--no-ask-user", "--no-auto-update", "--no-bash-env", "--no-color", "--no-custom-instructions",
@@ -244,7 +264,8 @@ def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, privat
                    "--trust-folder", "--available-tools=bash",
                    "--allow-tool=shell", f"--secret-env-vars={LOGIN_TOKEN}"]
         if host_mode:
-            command = host_copilot_command([*command, "--allow-all-paths", "--allow-all-urls"], env, private_paths)
+            command = host_copilot_command([*command, "--output-format=json", "--allow-all-paths", "--allow-all-urls"],
+                                          env, private_paths)
         else:
             command.extend(("--sandbox", "--disallow-temp-dir"))
         log = run_dir / "copilot.log"
@@ -273,7 +294,7 @@ def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, privat
             if re.search(r"authenticat|not logged in|sign.in|401", combined, re.IGNORECASE):
                 raise WorkflowError(f"GitHub Copilot CLI authentication failed. Check {LOGIN_TOKEN}. See {log}")
             raise WorkflowError(f"GitHub Copilot CLI exited with status {process.returncode}. See {log}")
-        return raw
+        return copilot_host_response(raw) if host_mode else raw
 
 
 def preflight_copilot(model, *, policy, private_paths, environment, token, host_mode=False):
