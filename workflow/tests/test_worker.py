@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import worker
+import worker_contract
 from codex_session import WorkflowError
 from worker_contract import card_links, parse_result, replace_card_links
 
@@ -43,43 +44,163 @@ class WorkerContractTest(unittest.TestCase):
         with self.assertRaisesRegex(WorkflowError, "changed while"):
             replace_card_links(body, links, links)
 
-    def test_rejects_task_text_masquerading_as_links_or_result(self):
-        for raw in ('{"status":"ready","links":null,"reason":null,"scope":"extra"}',
-                    '{"status":"approved","links":null,"reason":null}',
-                    '{"status":"ready","links":{"issues":["https://example.com/issues/1"]},"reason":null}'):
+    def test_result_links_require_complete_replacements_for_both_roles(self):
+        complete = {"repositories": [], "issues": [ISSUE], "pull_requests": [PR], "wiki_pages": []}
+        for role, status in (("developer", "ready"), ("reviewer", "approved")):
+            with self.subTest(role=role):
+                result = {"status": status, "links": None, "reason": None}
+                self.assertEqual(result, parse_result(json.dumps(result), role))
+                result["links"] = complete
+                self.assertEqual(result, parse_result(json.dumps(result), role))
+
+                for missing in complete:
+                    links = {name: urls for name, urls in complete.items() if name != missing}
+                    with self.subTest(missing=missing), self.assertRaisesRegex(WorkflowError, "exactly these arrays"):
+                        parse_result(json.dumps({**result, "links": links}), role)
+
+                for links in ([], {**complete, "scope": []}, {**complete, "issues": ISSUE},
+                              {**complete, "pull_requests": [2]}, {**complete, "issues": ["https://example.com"]},
+                              dict.fromkeys(complete, [])):
+                    with self.subTest(links=links), self.assertRaises(WorkflowError):
+                        parse_result(json.dumps({**result, "links": links}), role)
+
+    def test_result_fields_and_blocked_rules(self):
+        result = {"status": "blocked", "links": None, "reason": "Synthetic blocker"}
+        for role, status in (("developer", "ready"), ("reviewer", "approved")):
+            with self.subTest(role=role):
+                self.assertEqual(result, parse_result(json.dumps(result), role))
+                for missing in result:
+                    malformed = {name: value for name, value in result.items() if name != missing}
+                    with self.subTest(missing=missing), self.assertRaises(WorkflowError):
+                        parse_result(json.dumps(malformed), role)
+                for malformed in ({**result, "scope": "extra"}, {**result, "status": []},
+                                  {**result, "status": status, "reason": "Unexpected reason"},
+                                  {**result, "reason": 1}, {**result, "reason": " "},
+                                  {**result, "links": card_links(BODY)}):
+                    with self.subTest(malformed=malformed), self.assertRaises(WorkflowError):
+                        parse_result(json.dumps(malformed), role)
+        with self.assertRaises(WorkflowError):
+            parse_result('{"status":"approved","links":null,"reason":null}', "developer")
+
+    def test_strict_json_rejects_duplicate_fields_constants_and_invalid_utf8(self):
+        for raw in (
+            '{"status":"approved","links":null,"reason":null,"reason":null}',
+            '{"status":"approved","links":null,"reason":NaN}',
+            b'{"status":"blocked","links":null,"reason":"\xff"}',
+        ):
             with self.subTest(raw=raw), self.assertRaises(WorkflowError):
-                parse_result(raw, "developer")
-        self.assertEqual("approved", parse_result('{"status":"approved","links":null,"reason":null}', "reviewer")["status"])
+                parse_result(raw, "reviewer")
 
 
 class WorkerRunTest(unittest.TestCase):
+    def test_correction_in_same_dispatch_routes_only_the_validated_outcome(self):
+        blocker = "Synthetic blocker\nSecond line"
+        malformed = json.dumps({"status": "blocked", "links": None, "reason": blocker}).replace(r"\n", "\n")
+        corrected = json.dumps({"status": "blocked", "links": None, "reason": blocker})
+        secret = "synthetic-secret-in-an-unexpected-key"
+        duplicate = f'{{"{secret}":null,"{secret}":null}}'
+        schema_invalid = '{"status":"approved","links":null,"reason":"unexpected reason"}'
+        for responses, status, diagnostic in (
+            ([corrected], "blocked", None),
+            ([malformed, corrected], "blocked", "Invalid control character"),
+            ([schema_invalid, corrected], "blocked", "only valid for a blocked result"),
+            ([duplicate, schema_invalid, malformed], "result_format_failure", "Duplicate JSON field"),
+            ([malformed, WorkflowError(secret)], "result_format_failure", "Invalid control character"),
+        ):
+            with self.subTest(status=status, diagnostic=diagnostic), TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                args = SimpleNamespace(card="t_1", board="project", worker="reviewer", run_id=3)
+                show = {"task": {"body": BODY}}
+                client = Mock(permission_profile="profile")
+                client.open_thread.return_value = "thread"
+                client.start_turn.side_effect = [str(index) for index in range(len(responses))]
+                client.completed = {str(index): {"status": "completed"} for index in range(len(responses))}
+                client.messages = {str(index): raw for index, raw in enumerate(responses)}
+                waits = [raw if isinstance(raw, Exception) else False for raw in responses]
+                with patch.multiple(worker, require_dispatch=Mock(), card_dir=Mock(return_value=root),
+                                    files_for_run=Mock(return_value=root), active_card=Mock(return_value=(show, "reviewer")),
+                                    implementation_handoff=Mock(return_value={"profile": "developer"}),
+                                    card_scratch_workspace=Mock(return_value=root), signal=Mock(),
+                                    worker_preset=Mock(return_value=("codex", "model", "Original task")),
+                                    configured=Mock(return_value=False), private_paths=Mock(return_value=()),
+                                    launch_configuration=Mock(return_value=("profile", ())),
+                                    worker_sandbox_policy=Mock(return_value=None),
+                                    candidate_heads=Mock(return_value={}), update_links=Mock(),
+                                    board_command=Mock(), emit=Mock()), \
+                        patch.object(worker, "codex_environment", return_value=nullcontext({})), \
+                        patch.object(worker, "app_server", return_value=nullcontext((client, root / "socket"))), \
+                        patch.object(worker, "wait_for_handoff", side_effect=waits) as wait:
+                    worker.run(args)
+                    worker.run(args)
+                    receipt = worker.load(root / "worker-result.json")
+                    self.assertEqual(status, receipt["status"])
+                    self.assertNotIn(secret, receipt["reason"])
+                    if status == "blocked":
+                        self.assertEqual(blocker, receipt["reason"])
+                    else:
+                        self.assertIn("Worker result format failure", receipt["reason"])
+                    worker.board_command.assert_called_once_with(args, "block", "--", args.card, receipt["reason"])
+                    worker.update_links.assert_not_called()
+                    self.assertEqual([receipt, receipt], [call.args[0] for call in worker.emit.call_args_list])
+                client.open_thread.assert_called_once()
+                self.assertEqual(len(responses), client.start_turn.call_count)
+                self.assertEqual(1, len({call.kwargs["deadline"] for call in wait.call_args_list}))
+                prompts = [call.args[2] for call in client.start_turn.call_args_list]
+                self.assertIn("Original task", prompts[0])
+                if diagnostic:
+                    self.assertIn(diagnostic, prompts[1])
+                for prompt in prompts[1:]:
+                    self.assertIn("Expected schema:", prompt)
+                    self.assertIn("Do not use tools", prompt)
+                    self.assertNotIn("Original task", prompt)
+                    self.assertNotIn(secret, prompt)
+                    self.assertNotIn(blocker, prompt)
+
     def test_live_operator_attachment_discards_the_earlier_worker_result(self):
-        with TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            args = SimpleNamespace(card="t_1", board="project", worker="reviewer", run_id=3)
-            client = Mock(permission_profile="profile", completed={"initial": {"status": "completed"}})
-            client.start_turn.return_value = "initial"
-            client.open_thread.return_value = "thread"
-            client.messages = {"initial": json.dumps({"status": "approved", "links": None, "reason": None})}
-            with patch.dict(os.environ, {"COPILOT_GITHUB_TOKEN": "synthetic-copilot-token"}), \
-                    patch.object(worker, "worker_preset", return_value=("codex", "model", "Review policy")), \
-                    patch.object(worker, "configured", return_value=False), \
-                    patch.object(worker, "private_paths", return_value=()), \
-                    patch.object(worker, "worker_sandbox_policy", return_value=None), \
-                    patch.object(worker, "launch_configuration", return_value=("profile", ())), \
-                    patch.object(worker, "codex_environment",
-                                 side_effect=lambda environment, *_args, **_kwargs: nullcontext(environment)), \
-                    patch.object(worker, "app_server", return_value=nullcontext((client, root / "socket"))) as server, \
-                    patch.object(worker, "wait_for_handoff", return_value=True):
-                result, metadata = worker.execute(args, "reviewer", root, root, root, card_links(BODY), Mock())
-            self.assertNotIn("COPILOT_GITHUB_TOKEN", server.call_args.args[1])
-            self.assertEqual("operator_intervened", result["status"])
-            self.assertEqual({}, metadata)
-            prompt = client.start_turn.call_args.args[2]
-            self.assertIn(ISSUE, prompt)
-            self.assertNotIn("Administrative note", prompt)
-            self.assertNotIn("Another note", prompt)
-            self.assertFalse((root / "worker-response.json").exists())
+        approved = json.dumps({"status": "approved", "links": None, "reason": None})
+        for responses in ([approved], ["invalid JSON", approved]):
+            with self.subTest(turns=len(responses)), TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                marker = root / "live.json"
+                args = SimpleNamespace(card="t_1", board="project", worker="reviewer", run_id=3)
+                client = Mock(permission_profile="profile", active=set())
+                turns = list(range(len(responses)))
+                client.start_turn.side_effect = turns
+                client.open_thread.return_value = "thread"
+                client.settled.return_value = True
+                client.completed = {turn: {"status": "completed"} for turn in turns}
+                client.messages = dict(zip(turns, responses))
+
+                def receive(_timeout):
+                    if client.start_turn.call_count == len(turns):
+                        with worker.lock(root / "join.lock"):
+                            live = worker.load(marker)
+                            self.assertTrue(live["accepting"])
+                            worker.save(marker, {**live, "operator_attached": True})
+
+                client.receive.side_effect = receive
+                with patch.dict(os.environ, {"COPILOT_GITHUB_TOKEN": "synthetic-copilot-token"}), \
+                        patch.object(worker, "worker_preset", return_value=("codex", "model", "Review policy")), \
+                        patch.object(worker, "configured", return_value=False), \
+                        patch.object(worker, "private_paths", return_value=()), \
+                        patch.object(worker, "worker_sandbox_policy", return_value=None), \
+                        patch.object(worker, "launch_configuration", return_value=("profile", ())), \
+                        patch.object(worker, "codex_environment",
+                                     side_effect=lambda environment, *_args, **_kwargs: nullcontext(environment)), \
+                        patch.object(worker, "app_server", return_value=nullcontext((client, root / "socket"))) as server, \
+                        patch.object(worker_contract, "parse_result", wraps=parse_result) as validate:
+                    result, metadata = worker.execute(args, "reviewer", root, root, root, card_links(BODY), Mock())
+                self.assertNotIn("COPILOT_GITHUB_TOKEN", server.call_args.args[1])
+                self.assertEqual({"status": "operator_intervened", "reason": worker.OPERATOR_HOLD}, result)
+                self.assertEqual({}, metadata)
+                self.assertEqual(len(turns), client.start_turn.call_count)
+                self.assertEqual(len(turns) - 1, validate.call_count)
+                self.assertFalse(worker.load(marker)["accepting"])
+                prompt = client.start_turn.call_args_list[0].args[2]
+                self.assertIn(ISSUE, prompt)
+                self.assertNotIn("Administrative note", prompt)
+                self.assertNotIn("Another note", prompt)
+                self.assertFalse((root / "worker-response.json").exists())
 
     def test_done_restores_the_developer_only_for_this_review_run(self):
         with TemporaryDirectory() as temporary:

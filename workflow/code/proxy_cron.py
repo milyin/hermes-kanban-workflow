@@ -20,7 +20,7 @@ from websockets.exceptions import WebSocketException
 from codex_runner import codex_env
 from codex_session import WorkflowError, app_server
 from profile_names import profile_name
-from deployment import environment
+from deployment import UNINSTALLED, environment
 from project_policy import read_yaml
 from roles import (WORKFLOW_TOOLSETS, command, fresh_role_chat, hermes_home, installation_root, load, lock,
                    private_role_directory, save, scheduled_run, workprompt_repository)
@@ -29,7 +29,8 @@ from roles import (WORKFLOW_TOOLSETS, command, fresh_role_chat, hermes_home, ins
 CONFIG = "cron.yaml"
 POLL_SECONDS = 300
 JOB_FIELDS = {"schedule", "enabled", "elements"}
-ELEMENT_FIELDS = {"profile", "mode", "enabled", "prompts", "append_prompts", "check_quota"}
+PROMPT_FIELDS = ("prompts", "integration_prompts", "append_prompts")
+ELEMENT_FIELDS = {"profile", "mode", "enabled", "check_quota", *PROMPT_FIELDS}
 BOARD_TOOLSET = "kanban"
 
 
@@ -128,13 +129,19 @@ def effective_jobs(system, project, *, project_config=None):
                     continue
                 change = mapping(raw_element, where, ELEMENT_FIELDS)
                 element = job["elements"].setdefault(name, {
-                    "mode": None, "enabled": True, "prompts": [],
+                    "mode": None, "enabled": True,
                 })
-                element.update({key: value for key, value in change.items() if key not in {"prompts", "append_prompts"}})
+                element.update({key: value for key, value in change.items() if key not in PROMPT_FIELDS})
                 if "prompts" in change:
-                    element["prompts"] = prompt_paths(root, change["prompts"], f"{where}.prompts")
+                    # A full replacement also drops previously inherited integrations and additions.
+                    for field in PROMPT_FIELDS:
+                        element.pop(field, None)
+                for field in ("prompts", "integration_prompts"):
+                    if field in change:
+                        element[field] = prompt_paths(root, change[field], f"{where}.{field}")
                 if "append_prompts" in change:
-                    element["prompts"].extend(prompt_paths(root, change["append_prompts"], f"{where}.append_prompts"))
+                    element.setdefault("append_prompts", []).extend(
+                        prompt_paths(root, change["append_prompts"], f"{where}.append_prompts"))
 
     for name, job in jobs.items():
         expression = job.get("schedule")
@@ -142,6 +149,10 @@ def effective_jobs(system, project, *, project_config=None):
             raise ValueError(f"{name}.schedule must be a five-field cron expression")
         boolean(job["enabled"], f"{name}.enabled")
         for key, element in job["elements"].items():
+            paths = []
+            for field in PROMPT_FIELDS:
+                paths.extend(element.pop(field, []))
+            element["prompts"] = paths
             where = f"{name}.{key}"
             if not re.fullmatch(r"[a-z][a-z0-9_-]*", key):
                 raise ValueError(f"Invalid cron element name: {where}")
@@ -305,11 +316,17 @@ def main():
     diagnostics.add_argument("--quota-text", action="store_true", help="show Codex quota in a readable report")
     args = parser.parse_args()
     try:
+        home = hermes_home()
+        marker = home / UNINSTALLED
+        if marker.exists() or marker.is_symlink():
+            if args.check or args.quota or args.quota_text:
+                parser.exit(1, "Workflow is uninstalled. Run ./install.sh init from the retained checkout.\n")
+            return 0
         if args.quota or args.quota_text:
             quota = read_quota()
             print(format_quota(quota) if args.quota_text else json.dumps(quota))
             return 0
-        home, root = hermes_home(), installation_root()
+        root = installation_root()
         project = workprompt_repository()
         if project is None:
             raise ValueError("Bind a project workflow checkout before running the proxy cron")

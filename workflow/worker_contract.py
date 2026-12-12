@@ -2,8 +2,11 @@
 
 import json
 import re
+import time
 
-from codex_session import WorkflowError
+from websockets.exceptions import WebSocketException
+
+from codex_session import Cancelled, WorkflowError
 from references import HEADING, markdown_lines
 from repository import GITHUB_REPO
 
@@ -18,10 +21,27 @@ LINK_PATTERNS = dict(zip(LINK_NAMES, (
 LABELS = dict(zip(LINK_NAMES, ("Repository", "Issue", "Pull request", "Wiki page")))
 LINK_ROW = re.compile(r"- (Repository|Issue|Pull request|Wiki page): \[[^\]\n]+\]\((?:<([^<>\s]+)>|([^()<>\s]+))\)")
 STATUSES = {"developer": ("ready", "blocked"), "reviewer": ("approved", "changes_requested", "blocked")}
+WORKER_TIMEOUT = 780
+RESULT_CORRECTIONS = 2
 LINK_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": list(LINK_NAMES),
     "properties": {name: {"type": "array", "items": {"type": "string"}} for name in LINK_NAMES},
 }
+
+
+class InvalidResult(WorkflowError):
+    """A safe diagnostic about the response format."""
+
+
+class ResultFormatFailure(WorkflowError):
+    """The worker finished its task turn without producing a usable result."""
+
+
+def remaining_worker_time(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise WorkflowError("The worker exhausted its execution timeout")
+    return remaining
 
 
 def result_schema(role):
@@ -35,17 +55,17 @@ def unique_fields(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise WorkflowError(f"Duplicate JSON field {key!r}")
+            raise InvalidResult("Duplicate JSON field")
         result[key] = value
     return result
 
 
 def normalize_links(value):
-    if not isinstance(value, dict) or set(value) - LINK_PATTERNS.keys():
-        raise WorkflowError("Worker links must use repositories, issues, pull_requests, and wiki_pages")
+    if not isinstance(value, dict) or value.keys() != LINK_PATTERNS.keys():
+        raise WorkflowError(f"Worker links must contain exactly these arrays: {', '.join(LINK_NAMES)}")
     links = {}
     for name, pattern in LINK_PATTERNS.items():
-        entries = value.get(name, [])
+        entries = value[name]
         if not isinstance(entries, list):
             raise WorkflowError(f"Worker links {name} must be a list of URLs")
         urls = []
@@ -112,20 +132,71 @@ def replace_card_links(body, expected, links):
 
 
 def parse_result(raw, role):
+    if raw is None:
+        raise InvalidResult("Missing final JSON response")
     try:
-        result = json.loads(raw, object_pairs_hook=unique_fields)
-    except (TypeError, json.JSONDecodeError) as error:
-        raise WorkflowError("The worker did not return valid result JSON") from error
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        result = json.loads(raw, object_pairs_hook=unique_fields, parse_constant=reject_non_json_constant)
+    except json.JSONDecodeError as error:
+        # JSONDecodeError.msg is a parser diagnostic. Never include .doc or raw text.
+        raise InvalidResult(f"Invalid JSON at line {error.lineno}, column {error.colno} ({error.msg})") from None
+    except (TypeError, ValueError, RecursionError):
+        raise InvalidResult("Invalid JSON encoding or unsupported JSON value") from None
     if not isinstance(result, dict) or set(result) != {"status", "links", "reason"}:
-        raise WorkflowError("The worker result requires status, links, and reason")
+        raise InvalidResult("The worker result requires exactly status, links, and reason")
     status, reason = result["status"], result["reason"]
     if status not in STATUSES[role]:
-        raise WorkflowError(f"Invalid {role} worker status")
+        raise InvalidResult(f"Invalid {role} worker status")
     if status == "blocked":
         if not isinstance(reason, str) or not reason.strip() or result["links"] is not None:
-            raise WorkflowError("A blocked worker result requires a reason and null links")
+            raise InvalidResult("A blocked worker result requires a nonempty string reason and null links")
+        try:
+            reason.encode("utf-8")
+        except UnicodeEncodeError:
+            raise InvalidResult("The worker reason contains invalid Unicode") from None
     elif reason is not None:
-        raise WorkflowError("A worker reason is only valid for a blocked result")
+        raise InvalidResult("A worker reason is only valid for a blocked result")
     if result["links"] is not None:
-        result["links"] = normalize_links(result["links"])
+        try:
+            result["links"] = normalize_links(result["links"])
+        except WorkflowError as error:
+            raise InvalidResult(str(error)) from None
     return result
+
+
+def reject_non_json_constant(_value):
+    raise InvalidResult("Non-JSON numeric constant")
+
+
+def correct_result(raw, role, retry):
+    for attempt in range(RESULT_CORRECTIONS + 1):
+        try:
+            result = parse_result(raw, role)
+        except InvalidResult as error:
+            diagnostic = str(error)
+        else:
+            return result, raw
+
+        if attempt == RESULT_CORRECTIONS:
+            raise ResultFormatFailure(
+                f"Worker result format failure after {attempt} correction attempts. {diagnostic}. "
+                "Inspect the worker logs before requeuing."
+            )
+        prompt = (
+            "Re-emit only the corrected JSON object for your previous result. Preserve the outcome and reason. "
+            "Do not use tools, redo the task, or repeat any edits, tests, or external writes. "
+            "Escape line breaks inside strings and omit Markdown fences. A blocked result requires null links "
+            "and a nonempty reason. All other statuses require a null reason. Replacement links must contain "
+            "typed GitHub URLs and at least one URL.\n\n"
+            f"Validation diagnostic: {diagnostic}\nExpected schema:\n{json.dumps(result_schema(role))}"
+        )
+        try:
+            raw = retry(prompt)
+        except Cancelled:
+            raise
+        except (WorkflowError, OSError, WebSocketException):
+            raise ResultFormatFailure(
+                f"Worker result format failure. Correction attempt {attempt + 1} could not complete within "
+                f"the dispatch. Last validation diagnostic: {diagnostic}. Inspect the worker logs before requeuing."
+            ) from None

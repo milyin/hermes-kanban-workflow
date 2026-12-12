@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import sqlite3
+import stat
 
 TEMPLATE = Path(__file__).resolve().parents[1]
 sys.path.insert(1, str(TEMPLATE / "workflow"))
@@ -25,7 +26,8 @@ from hermes_dashboard import (PORT_ENV, DashboardPortInUse, dashboard_running, p
                               read_dashboard_settings, ssh_defaults)
 
 
-from deployment import (BOARD_SLUG, board_database, configured_board, deployment_home, environment, hermes,
+from deployment import (BOARD_SLUG, UNINSTALLED, board_database, configured_board, deployment_home, environment,
+                        hermes,
                         installation_lock, installation_root, prepare_board, read_board, source_checkout)
 from project import (github_repo, require_dedicated_install_parent, validate_git_checkout,
                      write_runtime_text)
@@ -33,7 +35,8 @@ from project_policy import project_repositories
 from worker_settings import CODEX_MODEL_FILE
 from field_service_settings import SETTINGS as FIELD_SERVICE_SETTINGS, directions
 from profile_names import installed_profile_names
-from runtime_packages import profile_distributions, write_atomic
+from runtime_packages import (BUILTINS, CODE_ROOT, check_parents, info, read_file,
+                              profile_distributions, read_state, write_atomic)
 from template_guard import protect_if_deployed
 from workprompts import edit_lock, initialize, prompt_commit, register as register_workprompts
 from workprompts import registered_repository
@@ -44,6 +47,10 @@ from workspace_setup import (WORKPROMPTS_NAME, acquire_workprompts, branch_name,
 
 
 FRESH_INSTALL_PENDING = Path("kanban-workflow/fresh-install-pending")
+ROOT_LAUNCHERS = ("env.sh", "update.sh", "session.sh", "quota.sh", "setup.sh")
+GATEWAY_DISPATCH = "dispatch_in_gateway"
+DISABLED_GATEWAY_CONFIG = b"kanban:\n  dispatch_in_gateway: false\n"
+GATEWAY_SUSPENSION_BLOCK = b"\n# Temporary Hermes Kanban uninstall setting\n" + DISABLED_GATEWAY_CONFIG
 MIN_CODEX = (0, 172, 0)
 HERMES_PROVIDER = "openai-codex"
 DEFAULT_NETWORK_DOMAINS = (
@@ -89,12 +96,12 @@ def check_hermes_features(env):
         raise RuntimeError("Upgrade Hermes to a version with Kanban scratch workspaces.")
 
 
-def configure_native_dispatch(env, home):
+def configure_native_dispatch(env, home, *, gateway_dispatch=True):
     config = ("hermes", "-p", "default", "config")
     settings = {
         "kanban.auto_decompose": "false",
         "kanban.review_dispatch": "true",
-        "kanban.dispatch_in_gateway": "true",
+        f"kanban.{GATEWAY_DISPATCH}": json.dumps(gateway_dispatch),
     }
     for key in settings:
         try:
@@ -271,8 +278,7 @@ def load_workflow_site(home):
         site.addsitedir(str(directory))
 
 
-def install_root_launcher(home, *, script="env.sh"):
-    parent = home.parent
+def root_launcher(script):
     action, source, source_message = {
         "env.sh": ("shell", "env.sh", "Run ./env.sh to open the project shell. Type exit to return."),
         "update.sh": ("update", "update.sh", "Run ./update.sh to update the Hermes Kanban deployment."),
@@ -280,7 +286,6 @@ def install_root_launcher(home, *, script="env.sh"):
         "quota.sh": ("quota", "quota.sh", "Run ./quota.sh to show the current Codex quota."),
         "setup.sh": ("setup", "setup.sh", "Run ./setup.sh to configure workers and cron."),
     }[script]
-    launcher = parent / script
     template_script = f".hermes-local/kanban-workflow/{script}"
     previous_target = f".hermes-kanban-workflow/{source}"
     marker = "# Hermes Kanban session launcher.\n" if script == "session.sh" else ""
@@ -297,6 +302,13 @@ set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "${{BASH_SOURCE[0]}}")" && pwd -P)
 exec "$root"/{template_script} --deployment-root "$root" "$@"
 '''.encode("utf-8")
+    return action, contents, contents.replace(template_script.encode(), previous_target.encode(), 1)
+
+
+def install_root_launcher(home, *, script="env.sh"):
+    parent = home.parent
+    launcher = parent / script
+    action, contents, legacy_contents = root_launcher(script)
     try:
         if not launcher.exists() and not launcher.is_symlink():
             with tempfile.NamedTemporaryFile(dir=parent, prefix=".hermes-env-", delete=True) as staged:
@@ -313,13 +325,203 @@ exec "$root"/{template_script} --deployment-root "$root" "$@"
                 and launcher.read_bytes() == contents and os.access(launcher, os.X_OK)):
             return launcher
         if (not launcher.is_symlink() and launcher.is_file()
-                and launcher.read_bytes() == contents.replace(template_script.encode(), previous_target.encode(), 1)):
+                and launcher.read_bytes() == legacy_contents):
             write_atomic(launcher, contents, 0o755)
             return launcher
         print(f"Using the template {action} command because {launcher} is already occupied.", file=sys.stderr)
     except OSError as error:
         print(f"Using the template {action} command because the root launcher is unavailable ({error}).", file=sys.stderr)
     return None
+
+
+def uninstall_marker(home):
+    marker = home / UNINSTALLED
+    check_parents(home, marker)
+    return marker if info(marker) is not None else None
+
+
+def saved_gateway_dispatch(marker):
+    contents = read_file(marker)[0]
+    if contents == b"Hermes Kanban workflow uninstalled\n":
+        return None  # The earlier marker did not change native gateway configuration.
+    try:
+        state = json.loads(contents)
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Invalid uninstall marker at {marker}") from error
+    if (not isinstance(state, dict) or set(state) != {"had_config", "dispatch"}
+            or type(state["had_config"]) is not bool
+            or (state["dispatch"] is not None and type(state["dispatch"]) is not bool)
+            or (not state["had_config"] and state["dispatch"] is not None)):
+        raise ValueError(f"Invalid uninstall marker at {marker}")
+    return state
+
+
+def blank_gateway_config(contents):
+    return all(not line or line.startswith(b"#")
+               for line in map(bytes.strip, contents.removeprefix(b"\xef\xbb\xbf").splitlines()))
+
+
+def retained_config_comments(contents):
+    before, suspension, after = contents.partition(GATEWAY_SUSPENSION_BLOCK)
+    comments = before + after
+    return comments if suspension and blank_gateway_config(comments) else None
+
+
+def gateway_dispatch_setting(root, home):
+    path = home / "config.yaml"
+    if info(path) is None:
+        return None
+    contents, _ = read_file(path)
+    if blank_gateway_config(contents):
+        return None
+    if contents == DISABLED_GATEWAY_CONFIG or retained_config_comments(contents) is not None:
+        return False
+
+    load_workflow_site(home)
+    try:
+        import yaml
+    except ModuleNotFoundError as error:
+        if error.name != "yaml":
+            raise
+        raise ValueError(f"PyYAML is required to read {path}. Restore the workflow Python dependencies.") from error
+    try:
+        settings = yaml.safe_load(contents)
+    except (UnicodeError, yaml.YAMLError) as error:
+        raise ValueError(f"{path} must contain valid YAML") from error
+    if settings is None:
+        return None
+    if not isinstance(settings, dict):
+        raise ValueError(f"Expected a settings mapping in {path}")
+    kanban = settings.get("kanban", {})
+    if not isinstance(kanban, dict):
+        raise ValueError(f"Expected a Kanban settings mapping in {path}")
+    if GATEWAY_DISPATCH not in kanban:
+        return None
+
+    value = kanban[GATEWAY_DISPATCH]
+    if type(value) is bool:
+        return value
+    if isinstance(value, str):
+        # Hermes also accepts the YAML 1.1 booleans y and n, which PyYAML reads as strings.
+        effective = native_gateway_dispatch(root)
+        if effective in {"true", "false"}:
+            return effective == "true"
+    raise ValueError(f"Expected a boolean for kanban.{GATEWAY_DISPATCH} in {path}")
+
+
+def native_gateway_dispatch(root):
+    return hermes(root, "config", "get", f"kanban.{GATEWAY_DISPATCH}", "--json", capture=True).strip()
+
+
+def suspend_gateway_dispatch(root, home, marker):
+    path = home / "config.yaml"
+    previous = gateway_dispatch_setting(root, home)
+    if marker is None or saved_gateway_dispatch(marker) is None:
+        state = {"had_config": info(path) is not None, "dispatch": previous}
+        write_atomic(home / UNINSTALLED, json.dumps(state).encode() + b"\n", 0o600)
+
+    if info(path) is None:
+        # An interrupted install can lack both the config and a working Hermes CLI.
+        write_atomic(path, DISABLED_GATEWAY_CONFIG, 0o600)
+        return
+    contents, _ = read_file(path)
+    if blank_gateway_config(contents):
+        # Hermes replaces comment-only documents on a config write. Keep the text and
+        # add only the temporary gate so reinstall can remove it without a rewrite.
+        write_atomic(path, contents + GATEWAY_SUSPENSION_BLOCK, stat.S_IMODE(path.lstat().st_mode))
+        return
+    if contents == DISABLED_GATEWAY_CONFIG or retained_config_comments(contents) is not None:
+        return
+    if previous is not False:
+        hermes(root, "config", "set", f"kanban.{GATEWAY_DISPATCH}", "false")
+        if gateway_dispatch_setting(root, home) is not False:
+            raise ValueError("Hermes did not save the disabled native gateway dispatch setting.")
+    if native_gateway_dispatch(root) != "false":
+        raise ValueError("Hermes did not disable native gateway dispatch.")
+
+
+def restore_gateway_dispatch(root, home, state):
+    path = home / "config.yaml"
+    current = gateway_dispatch_setting(root, home)
+    previous = state["dispatch"]
+    if current is previous:
+        return
+    if previous is None:
+        contents, _ = read_file(path)
+        comments = retained_config_comments(contents)
+        if not state["had_config"] and contents == DISABLED_GATEWAY_CONFIG:
+            path.unlink()
+        elif comments is not None:
+            write_atomic(path, comments, stat.S_IMODE(path.lstat().st_mode))
+        else:
+            hermes(root, "config", "unset", f"kanban.{GATEWAY_DISPATCH}")
+    else:
+        hermes(root, "config", "set", f"kanban.{GATEWAY_DISPATCH}", json.dumps(previous))
+    if gateway_dispatch_setting(root, home) is not previous:
+        raise ValueError("Hermes did not restore the previous native gateway dispatch setting.")
+
+
+def workflow_aliases(home):
+    state = read_state(home)
+    if state is None:
+        return
+    owned = state["files"] | (state["pending_files"] or {})
+    for name in sorted(BUILTINS):
+        target = Path("code") / name
+        if (CODE_ROOT / name).as_posix() in owned:
+            yield home / CODE_ROOT.parent / name, target
+
+
+def uninstall(root):
+    home = deployment_home(root)
+    with installation_lock(root):
+        marker = uninstall_marker(home)
+        aliases = list(workflow_aliases(home))
+        suspend_gateway_dispatch(root, home, marker)
+        for path, target in aliases:
+            if path.is_symlink() and path.readlink() == target:
+                path.unlink()
+                print(f"Removed {path.relative_to(root)}")
+            elif info(path) is not None:
+                print(f"Kept occupied {path.relative_to(root)}")
+        for script in ROOT_LAUNCHERS:
+            path = root / script
+            details = info(path)
+            if details is None:
+                continue
+            _, current, legacy = root_launcher(script)
+            if (stat.S_IMODE(details.st_mode) == 0o755 and stat.S_ISREG(details.st_mode)
+                    and details.st_nlink == 1 and read_file(path)[0] in (current, legacy)):
+                path.unlink()
+                print(f"Removed {script}")
+            else:
+                print(f"Kept occupied {script}")
+        print("Workflow uninstalled. Kept the source checkout, project workflow and Hermes state.")
+        print("Kept runtime code, profiles, dependencies, schedules and user data for reinstall.")
+
+
+def restore_launchers(home):
+    collisions = []
+    missing = []
+    for path, target in workflow_aliases(home):
+        check_parents(home, home / CODE_ROOT.parent / target)
+        details = info(path.parent / target)
+        if details is None or not stat.S_ISREG(details.st_mode):
+            collisions.append(path.parent / target)
+        elif info(path) is None:
+            missing.append((path, target))
+        elif not (path.is_symlink() and path.readlink() == target):
+            collisions.append(path)
+    if collisions:
+        raise ValueError("Restore or move these retained paths before reinstalling: " + ", ".join(map(str, collisions)))
+    for path, target in missing:
+        path.symlink_to(target)
+    check_managed_runtime(home)
+    for script in ROOT_LAUNCHERS:
+        if info(home.parent / script) is None:
+            install_root_launcher(home, script=script)
+        else:
+            print(f"Kept occupied {home.parent / script}")
 
 
 def shell_entry_command(launcher):
@@ -562,10 +764,12 @@ def setup_settings(home, env, non_interactive):
     return settings, models, codex_model
 
 
-def install(root, mode, non_interactive, *, workprompts=None, field_service=None, approve_command=None):
+def install(root, mode, non_interactive, *, workprompts=None, field_service=None, approve_command=None, args=None):
     home = deployment_home(root)
     require_dedicated_install_parent(home)
     if mode == "check":
+        if uninstall_marker(home) is not None:
+            raise ValueError("Workflow is uninstalled. Run ./install.sh init from the retained checkout.")
         check_managed_runtime(home)
         load_workflow_site(home)
         prompt_commit(configure_workprompts(root, home))
@@ -581,16 +785,34 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
 
     setup = mode == "init"
     with installation_lock(root):
+        marker = uninstall_marker(home)
+        if marker is not None and not setup:
+            raise ValueError("Workflow is uninstalled. Run ./install.sh init from the retained checkout.")
+        dispatch_state = saved_gateway_dispatch(marker) if marker is not None else None
         pending = home / FRESH_INSTALL_PENDING
-        if workprompts is not None:
-            write_runtime_text(pending, "pending\n")
         env = environment(root, home=home)
         if setup:
             from template_update import INSTALLED_REF, revision
 
             installed = revision(TEMPLATE, INSTALLED_REF)
+            supplied_repo = args is not None and (args.workflow_repo is not None or args.workflow_branch is not None)
+            if marker is not None and installed and not pending.exists():
+                if supplied_repo or field_service:
+                    raise ValueError("Reinstall restores the existing workflow. Run init again to change setup options.")
+                restore_launchers(home)
+                if dispatch_state is not None:
+                    restore_gateway_dispatch(root, home, dispatch_state)
+                marker.unlink()
+                print("Workflow reinstalled using the retained runtime and settings. Run ./install.sh check.")
+                return
             if installed and installed != revision(TEMPLATE):
                 raise ValueError("Field Service has pending workflow changes. Apply them downstream before rerunning setup.")
+            if args is not None and registered_repository(home) is None:
+                workprompts, _ = select_project_workflow(args, root, interactive=not non_interactive)
+            elif supplied_repo:
+                raise ValueError("Repository and branch flags are for fresh init. Existing deployments keep their workflow.")
+            if workprompts is not None:
+                write_runtime_text(pending, "pending\n")
             env = check_prerequisites(root)
             initialize_workflow(root, env)
             check_hermes_features(env)
@@ -624,11 +846,14 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
             refresh_workflow(root, env)
             reconcile_upgrade(root, home, approve_command=approve_command)
         launcher = install_root_launcher(home)
-        for script in ("update.sh", "session.sh", "quota.sh", "setup.sh"):
+        for script in ROOT_LAUNCHERS[1:]:
             install_root_launcher(home, script=script)
         protect_if_deployed(TEMPLATE, root, home)
         configure_cron_jobs(root)
-        configure_native_dispatch(env, home)
+        if dispatch_state is None:
+            configure_native_dispatch(env, home)
+        else:
+            configure_native_dispatch(env, home, gateway_dispatch=False)
         if mode == "init" and TEMPLATE == source_checkout(home):
             from template_update import INSTALLED_REF, SOURCE_REF, git, revision
 
@@ -636,7 +861,11 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
                 head = revision(TEMPLATE)
                 git(TEMPLATE, "update-ref", "--stdin",
                     data=f"update {INSTALLED_REF} {head}\nupdate {SOURCE_REF} {head}\n")
+        if dispatch_state is not None:
+            restore_gateway_dispatch(root, home, dispatch_state)
         pending.unlink(missing_ok=True)
+        if marker is not None:
+            marker.unlink()
     print(f"Kanban board {board} uses per-card scratch directories.")
     if mode == "update":
         print(f"Updated managed workflow files in {home}")
@@ -676,7 +905,7 @@ def select_project_workflow(args, root, *, interactive):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("mode", choices=("init", "update", "check"), nargs="?", default="init")
+    parser.add_argument("mode", choices=("init", "update", "check", "uninstall"), nargs="?", default="init")
     parser.add_argument("--workflow-repo", help="GitHub project workflow repository, or empty for local Git")
     parser.add_argument("--workflow-branch", help="project workflow starting branch (default: main)")
     parser.add_argument("--enable-field-service-upstream", action="store_true", default=None)
@@ -698,8 +927,16 @@ def main(argv=None):
             raise ValueError(f"HERMES_INSTALL_PARENT must match the template's parent directory {root}")
         home = deployment_home(root)
         require_dedicated_install_parent(home)
-        if args.mode == "init" and TEMPLATE != source_checkout(home):
+        if args.mode in ("init", "uninstall") and TEMPLATE != source_checkout(home):
             raise ValueError("Run ./bootstrap.sh to install the shared workflow inside the Hermes runtime.")
+        if args.mode == "uninstall":
+            if any((args.workflow_repo is not None, args.workflow_branch is not None,
+                    args.enable_field_service_upstream, args.enable_field_service_downstream)):
+                parser.error("Repository and Field Service options are only available during init")
+            uninstall(root)
+            return 0
+        if args.mode != "init" and uninstall_marker(home) is not None:
+            raise ValueError("Workflow is uninstalled. Run ./install.sh init from the retained checkout.")
         pending = home / FRESH_INSTALL_PENDING
         if pending.is_symlink():
             raise ValueError(f"The installation recovery marker must be a regular file inside {home}")
@@ -710,17 +947,14 @@ def main(argv=None):
             return subprocess.run([str(launcher), "--deployment-root", str(root), *approval_args(args.approve_command)], cwd=root).returncode
         interactive = not args.non_interactive and sys.stdin.isatty()
         supplied = args.workflow_repo is not None or args.workflow_branch is not None
-        workprompts = None
-        if args.mode == "init" and registered_repository(home) is None:
-            workprompts, _ = select_project_workflow(args, root, interactive=interactive)
-        elif supplied:
+        if supplied and args.mode != "init":
             raise ValueError("Repository and branch flags are for fresh init. Existing deployments keep their workflow.")
         requested = {key: True for key in ("upstream", "downstream")
                      if getattr(args, f"enable_field_service_{key}")}
         if requested and args.mode != "init":
             parser.error("Field Service directions can only be enabled during init")
-        install(root, args.mode, not interactive, workprompts=workprompts, field_service=requested,
-                approve_command=args.approve_command)
+        install(root, args.mode, not interactive, field_service=requested,
+                approve_command=args.approve_command, args=args)
     except (EOFError, KeyboardInterrupt):
         print("\nInstallation cancelled.", file=sys.stderr)
         return 1

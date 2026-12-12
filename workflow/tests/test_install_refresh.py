@@ -108,8 +108,7 @@ class InstallRefreshTest(unittest.TestCase):
             self.assertEqual(str(home), env["HERMES_HOME"])
             if argv[1] == "-p":
                 if argv[3:5] == ["plugins", "enable"]:
-                    self.assertEqual("hermes-kanban-role", argv[5])
-                    enabled_plugins.add(argv[2])
+                    enabled_plugins.add((argv[2], argv[5]))
                 elif argv[5].startswith("platform_toolsets."):
                     self.assertEqual(["config", "set"], argv[3:5])
                     toolsets[argv[2], argv[5]] = json.loads(argv[6])
@@ -153,8 +152,13 @@ class InstallRefreshTest(unittest.TestCase):
         runner.assert_called_once()
         dispatch.assert_called_once()
         self.assertEqual((home,), dispatch.call_args.args[1:])
-        self.assertEqual(20, command.call_count)
-        self.assertEqual({"default", *roles, "custom-planning"}, enabled_plugins)
+        self.assertEqual(21, command.call_count)
+        self.assertEqual({
+            ("default", "hermes-kanban-workflow"),
+            *((role, "hermes-kanban-role") for role in ("default", *roles, "custom-planning")),
+        }, enabled_plugins)
+        manifest = home / "plugins/hermes-kanban-workflow/dashboard/manifest.json"
+        self.assertEqual("/workflow", json.loads(manifest.read_text())["tab"]["path"])
         github_shell = str(home / "kanban-workflow/code/github-shell.sh")
         self.assertEqual({"default", *roles, "custom-planning", "opted-out"}, shell_init.keys())
         self.assertEqual(["/custom/init.sh", github_shell], shell_init["custom-planning"])
@@ -185,7 +189,7 @@ class InstallRefreshTest(unittest.TestCase):
             self.assertEqual(expected, workprompts.read_prompt(project, role).strip())
         code = runtime / "code"
         for name in ("cron.yaml", "cron-prompts/plan.md", "cron-prompts/cards.md",
-                     "cron-prompts/flow.md", "cron-prompts/memory.md"):
+                     "cron-prompts/issue-sources/github.md", "cron-prompts/flow.md", "cron-prompts/memory.md"):
             self.assertEqual((kanban.SOURCE / "code" / name).read_bytes(), (code / name).read_bytes())
         jobs = effective_jobs(code, project)
         self.assertEqual("architect", jobs["strategic"]["elements"]["plan"]["profile"])

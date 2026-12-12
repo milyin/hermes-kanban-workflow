@@ -99,6 +99,9 @@ def register(context):
         profile, home = profile_home.name, profile_home.parents[1]
     else:
         profile, home = "default", profile_home
+    marker = home / "kanban-workflow" / "uninstalled"
+    if marker.exists() or marker.is_symlink():
+        return
     command = [str(home / "workflow-venv" / "bin" / "python"),
                str(home / "kanban-workflow" / "roles.py"), "--profile", profile]
     delivery = [command[0], str(home / "kanban-workflow" / "role_evidence.py")]

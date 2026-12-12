@@ -63,6 +63,8 @@ HERMES_DASHBOARD_PORT=9120 ./env.sh
 
 The launcher prints the browser URL when the configured port is available to this installation. If you chose SSH access, it also prints the tunnel command to run on the machine with your browser. Leave the tunnel running while using the dashboard. The Files tab opens at the project workflow checkout. Dashboard startup errors are logged to `.hermes-local/cache/dashboard.log`.
 
+From the Kanban board, select **Workflow** to inspect default card routing, enabled scheduled roles, and the paths of their core and project prompts. Reload the tab after changing the project configuration or committing project prompts.
+
 Run the authentication commands printed by the installer from the project shell. The Hermes profiles share the installation's default Hermes login. If Hermes is logged out, sign in once with `hermes -p default auth add openai-codex --type oauth`. The Codex CLI that does the work on cards has its own session. Run `codex login` if its status reports that it is logged out. [Hermes profile authentication](https://hermes-agent.nousresearch.com/docs/user-guide/profiles)
 
 The installer installs Hermes’s bundled `sdlc-review` skill for the reviewer and disables automatic card decomposition.
@@ -106,3 +108,30 @@ To verify a fresh installation, use a disposable issue with a small deliverable.
 On the Hermes host, run `./session.sh WORKER CARD_ID` from the installation directory, alongside `env.sh` and `update.sh`. Use the profile’s worker name, such as `developer` or `reviewer`. It uses the bound board unless you pass `--board BOARD`. For Codex, view a live or saved transcript and use `--take` to open an interactive session. For Copilot, view the final response of the most recent dispatch. After an operator dialogue, record decisions in the linked issue or PR and move the card to Ready to resume the workflow.
 
 Set `HERMES_WORKFLOW_PYTHON` if the session launcher should use a Python interpreter outside the installed workflow virtual environment.
+
+## 6. Uninstall and reinstall a project workflow
+
+Use the installer from this project's retained source checkout. If its `install.sh --help` does not list `uninstall`, update the workflow first. For an older, interrupted setup, finish setup with a release that supports `uninstall` before using this procedure.
+
+Wait for this project's active cards and scheduled jobs to finish. Stop its gateway and dashboard, close its project shells and Codex sessions, and leave the project's processes stopped during uninstall and reinstall. For a foreground gateway or dashboard, stop it in the terminal that launched it. For a background process, verify that it belongs to this project's `.hermes-local/` before stopping it.
+
+From the project directory, run:
+
+```bash
+bash .hermes-local/kanban-workflow/source/install.sh uninstall
+```
+
+The command removes the project's unchanged generated root launchers and known installer-owned runtime links. It prints each removal and any occupied launcher it leaves behind. Run it again safely if setup or uninstall was interrupted. The local inactive marker keeps the installed workflow entry points, schedule proxy, and role plugin inactive. Uninstall sets the project’s native `kanban.dispatch_in_gateway` to `false` so restarting its Hermes gateway cannot dispatch cards. It records the previous setting for reinstall. Native schedules, review settings, and profile settings stay on disk.
+
+The project directory, source checkout, and `.hermes-kanban-project-workflow/` remain. So do runtime code and dependencies, native profiles, configuration, Codex and Hermes credentials, board databases, attachments, workspaces, card logs, and unknown or edited files. Other Hermes and Codex installations are outside this operation. Keep the retained paths if you want to reinstall with the same data.
+
+```bash
+bash .hermes-local/kanban-workflow/source/install.sh init
+bash .hermes-local/kanban-workflow/source/install.sh check
+```
+
+For a completed setup, `init` restores missing workflow entry points and reuses the retained runtime and settings. It restores the previous native gateway dispatch setting, including an explicit `false` or the Hermes default when the key was absent. If a retained file blocks a required runtime link, preserve it somewhere else in the project before retrying. An interrupted first setup resumes the guided installation and needs the prerequisites in section 1. Start the project's gateway and dashboard again when ready.
+
+`check` inspects the installed runtime, project binding, and board without a model call. To verify signed-in Hermes, Codex, and reviewer execution, run the live smoke card in section 5 separately.
+
+To reproduce the offline uninstall and reinstall regression checks from a source checkout, run `python3 -m unittest discover -s scripts/tests -p test_uninstall.py -v`.

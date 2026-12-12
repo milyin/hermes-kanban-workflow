@@ -128,7 +128,7 @@ def cmd_install(args):
     try:
         from profile_names import installed_profile_names, profile_directory
         from project_policy import read_yaml
-        from runtime_packages import (SKILL_ROOTS, check_parents, deploy, distribution_yaml,
+        from runtime_packages import (DASHBOARD_PLUGIN, DASHBOARD_ROOT, SKILL_ROOTS, check_parents, deploy, distribution_yaml,
                                       prepare, profile_distributions, write_atomic)
     finally:
         sys.path.pop(0)
@@ -153,6 +153,10 @@ def cmd_install(args):
         command(["hermes", "profile", "install", str(directory), "--force", "--yes"], env=env)
 
     deploy(packages)
+    if (DASHBOARD_ROOT / "dashboard/manifest.json").as_posix() in packages.sources:
+        dashboard_plugins = (read_yaml(home / "config.yaml") or {}).get("plugins") or {}
+        if all(DASHBOARD_PLUGIN not in (dashboard_plugins.get(key) or ()) for key in ("enabled", "disabled")):
+            command(["hermes", "-p", "default", "plugins", "enable", DASHBOARD_PLUGIN], env=env)
     needs_lock = []
     configured_workprompts = (destination / "workprompts-root").is_file()
     plugin_id = "hermes-kanban-role"
@@ -526,7 +530,7 @@ def require_reported_ancestor(repository, url, before, head, description, *, env
         raise WorkflowError(f"{url} does not include the {description} {before}")
 
 
-def reported_pr_links(args, work, urls, verification, *, env=None):
+def reported_pr_links(args, work, urls, verification, *, env=None, verify_checkout=None):
     previous = {reference_url(item["pr_url"]): item for item in work["reported_prs"]}
     project_bases = work.get("project_pr_bases")
     allowed = work.get("allowed_pr_repositories")
@@ -543,8 +547,9 @@ def reported_pr_links(args, work, urls, verification, *, env=None):
         if reference_url(pr["url"]) != url or not COMMIT.fullmatch(head or ""):
             raise WorkflowError(f"GitHub did not return the expected pull request and head for {url}")
         saved = previous.get(url, {})
-        if not (pr["state"] == "MERGED" and saved.get("head_sha") == head
-                and saved.get("base_branch") == pr["baseRefName"]):
+        merged = (pr["state"] == "MERGED" and saved.get("head_sha") == head
+                  and saved.get("base_branch") == pr["baseRefName"])
+        if not merged:
             verify_draft(pr, verification)
         link = {"pr_url": url, "head_sha": head, "base_branch": pr["baseRefName"]}
         if project_bases is not None:
@@ -572,6 +577,8 @@ def reported_pr_links(args, work, urls, verification, *, env=None):
                 require_reported_ancestor(repository, url, pr.get("baseRefOid"), head, "approved base", env=env)
                 if saved.get("head_sha"):
                     require_reported_ancestor(repository, url, saved["head_sha"], head, "previously verified head", env=env)
+        if verify_checkout is not None and not merged:
+            link["checkout_source"] = verify_checkout(pr, saved)
         pulls.append(link)
     return pulls
 

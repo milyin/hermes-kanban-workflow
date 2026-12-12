@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import closing
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -27,15 +28,20 @@ from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, c
                     read_card_data, references_db, reported_pr_links, save, saved_thread)
 from profile_github import codex_environment, repository_for_url, scratch_repository
 from profile_names import profile_name
-from references import reference_url
-from repository import PR_PATTERN, command, head_repository, read_pr, verify_draft
+from references import reference_url, remove_legacy_pr_entries
+from repository import PR_PATTERN, command, head_repository, read_pr, verify_draft, verify_worker_checkout
 from roles import implementation_handoff, review_target
-from worker_contract import card_links, parse_result, replace_card_links, result_schema
+from worker_contract import (WORKER_TIMEOUT, ResultFormatFailure, card_links, correct_result, remaining_worker_time,
+                             replace_card_links, result_schema)
 from worker_sandbox import DEFAULT_POLICY, PRIVATE_PATHS, launch_configuration
 from worker_settings import resolve_worker
 
 
 OPERATOR_HOLD = "Operator joined the worker session. Return the card to Ready after updating the linked scope."
+
+
+class OperatorIntervened(Exception):
+    """The operator took control before the named worker could hand off."""
 
 
 def worker_directory(card, worker):
@@ -70,12 +76,16 @@ def active_card(args):
     return show, "reviewer" if (claim.get("payload") or {}).get("source_status") == "review" else "developer"
 
 
-def worker_preset(args, role):
-    agent, model, extra_prompt = resolve_worker(hermes_home(), args.worker)
+def worker_prompt_paths(role):
     prompts = SOURCE / "worker-prompts"
     if not prompts.is_dir():
         prompts = SOURCE / "code/worker-prompts"
-    prompt = (prompts / "common.md").read_text() + "\n" + (prompts / f"{role}.md").read_text()
+    return prompts / "common.md", prompts / f"{role}.md"
+
+
+def worker_preset(args, role):
+    agent, model, extra_prompt = resolve_worker(hermes_home(), args.worker)
+    prompt = "\n".join(path.read_text() for path in worker_prompt_paths(role))
     if extra_prompt:
         prompt += "\n\n" + extra_prompt
     return agent, model, prompt
@@ -118,7 +128,12 @@ def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruct
             raise WorkflowError("Codex did not report the configured worker permissions")
         (directory / "copilot-run.json").unlink(missing_ok=True)
         client.output_schema = result_schema(role)
-        turn = client.start_turn(workspace, model, instruction)
+        deadline = time.monotonic() + WORKER_TIMEOUT
+
+        def start(message):
+            return client.start_turn(workspace, model, message, timeout=min(45, remaining_worker_time(deadline)))
+
+        turn = start(instruction)
         live = {"thread_id": thread_id, "socket": str(endpoint), "accepting": True}
         # Publish the live marker before a viewer can find this thread as saved history.
         save(directory / "live.json", live)
@@ -127,13 +142,26 @@ def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruct
                                           "run_id": args.run_id})
         if restarting:
             (card_dir(args) / SESSION_RESTART).unlink(missing_ok=True)
-        if wait_for_handoff(client, turn, directory, live, timeout=780):
-            return None, True
-        completed = client.completed[turn]
-        if completed["status"] != "completed":
-            raise WorkflowError((completed.get("error") or {}).get("message") or "The Codex worker did not complete")
-        return client.messages.get(turn), False
 
+        def response(turn_id):
+            if wait_for_handoff(client, turn_id, directory, live, deadline=deadline):
+                raise OperatorIntervened
+            completed = client.completed[turn_id]
+            if completed["status"] != "completed":
+                raise WorkflowError((completed.get("error") or {}).get("message") or "The Codex worker did not complete")
+            return client.messages.get(turn_id)
+
+        def retry(prompt):
+            correction = start(prompt)
+            # The previous handoff closed attachment while its response was validated.
+            with lock(directory / "join.lock"):
+                save(directory / "live.json", live)
+            return response(correction)
+
+        try:
+            return correct_result(response(turn), role, retry)
+        except OperatorIntervened:
+            return {"status": "operator_intervened", "reason": OPERATOR_HOLD}, None
 
 
 def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False, expected_review=None):
@@ -158,24 +186,23 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             raise WorkflowError("A PR head changed after the Developer handoff. Request a fresh review.")
         if agent == "copilot":
             save(directory / "copilot-run.json", {"run_id": args.run_id})
-            raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
-                              private_paths=(*private_paths(args), *(home / name for name in PRIVATE_PATHS)),
-                              environment=env, token=copilot_token, schema=result_schema(role))
+            result, raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
+                                     private_paths=(*private_paths(args), *(home / name for name in PRIVATE_PATHS)),
+                                     environment=env, token=copilot_token, role=role)
         else:
-            raw, intervened = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
-                             thread, use_app, restarting)
-            if intervened:
-                return {"status": "operator_intervened", "reason": OPERATOR_HOLD}, {}
-        if raw is not None:
-            (run_dir / "worker-response.json").write_text(raw, encoding="utf-8")
-        result = parse_result(raw, role)
+            result, raw = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
+                                     thread, use_app, restarting)
+            if result["status"] == "operator_intervened":
+                return result, {}
+        (run_dir / "worker-response.json").write_bytes(raw if isinstance(raw, bytes) else raw.encode("utf-8"))
 
         current = result["links"] or links
         metadata = {}
         if result["status"] == "ready":
             card = card_dir(args)
             work = prepare_reported_workspace(args, workspace, project_manifest(args), load(card / "work.json"))
-            pulls = reported_pr_links(args, work, current["pull_requests"], None, env=env)
+            pulls = reported_pr_links(args, work, current["pull_requests"], None, env=env,
+                                      verify_checkout=partial(verify_worker_checkout, workspace))
             metadata["pull_requests"] = pulls
             if pulls:
                 save(run_dir / "worker-candidate.json", {
@@ -190,7 +217,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         return result, metadata
 
 
-def update_links(args, original, links, *, work=None):
+def update_links(args, original, links, *, work=None, verified_pr_urls=()):
     with closing(sqlite3.connect(references_db(args).resolve().as_uri() + "?mode=rw", uri=True, timeout=5)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT body FROM tasks WHERE id = ? AND status = 'running' AND current_run_id = ? AND assignee = ?",
@@ -198,6 +225,7 @@ def update_links(args, original, links, *, work=None):
         if row is None:
             raise WorkflowError("The active card run changed before worker handoff")
         updated = replace_card_links(row[0], original, links)
+        updated = remove_legacy_pr_entries(updated, set(links["pull_requests"]).intersection(verified_pr_urls))
         if updated != row[0]:
             db.execute("UPDATE tasks SET body = ? WHERE id = ?", (updated, args.card))
             db.execute("INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, ?, 'edited', ?, ?)",
@@ -302,9 +330,11 @@ def recover_candidate(args, show, workspace, links, candidate, run_dir):
     with codex_environment(environment, home, require_app=use_app,
                            repository=scratch if scratch in repositories else None) as env:
         pulls = reported_pr_links(args, work, current["pull_requests"], None, env=env)
-        if pulls != candidate["pull_requests"]:
+        saved = [{key: value for key, value in pull.items() if key != "checkout_source"}
+                 for pull in candidate["pull_requests"]]
+        if pulls != saved:
             raise WorkflowError(f"The live PR head or base differs from the verified publication for run {source}")
-        for pull in pulls:
+        for pull, prior in zip(pulls, candidate["pull_requests"], strict=True):
             url = pull["pr_url"]
             pr = read_pr(url, PR_PATTERN.fullmatch(url)[1], env=env)
             verify_draft(pr, None)
@@ -314,6 +344,7 @@ def recover_candidate(args, show, workspace, links, candidate, run_dir):
             if (pr["headRefOid"], pr["baseRefName"], remote_head) != (
                     pull["head_sha"], pull["base_branch"], pull["head_sha"]):
                 raise WorkflowError(f"The live PR or branch changed during verification for {url}")
+            pull["checkout_source"] = verify_worker_checkout(workspace, pr, prior)
     save(run_dir / "worker-work.json", {**work, "reported_prs": pulls})
     return result, {"pull_requests": pulls, "recovered_from_run": source}
 
@@ -412,14 +443,17 @@ def run(args):
                 expected_review = review_receipt(show) if role == "reviewer" else None
                 result, metadata = execute(args, role, directory, run_dir, workspace, links, lease,
                                            restarting=restarting, expected_review=expected_review)
+        except ResultFormatFailure as error:
+            result, metadata = {"status": "result_format_failure", "reason": str(error)}, {}
         except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error, WebSocketException) as error:
             result, metadata = {"status": "blocked", "reason": str(error)}, {}
         finally:
             with lock(directory / "join.lock"):
                 (directory / "live.json").unlink(missing_ok=True)
         try:
-            if result["status"] not in ("blocked", "operator_intervened"):
+            if result["status"] in ("ready", "approved", "changes_requested"):
                 update_links(args, links, result["links"] or links,
+                             verified_pr_urls=[pr["pr_url"] for pr in metadata.get("pull_requests", [])],
                              work=load(run_dir / "worker-work.json") if result["status"] == "ready" else None)
             else:
                 active_card(args)
@@ -429,7 +463,10 @@ def run(args):
             if (candidate := load(run_dir / "worker-candidate.json")) is not None:
                 reason += (f". A verified publication is saved for run {args.run_id}. "
                            f"After the card settles, use {recovery_instruction(args, candidate)}.")
-            result = {"status": "blocked", "reason": reason}
+            if result["status"] == "result_format_failure":
+                result["reason"] += f" Card routing failed: {reason}"
+            else:
+                result = {"status": "blocked", "reason": reason}
         save(run_dir / "worker-result.json", result)
         emit(result)
 

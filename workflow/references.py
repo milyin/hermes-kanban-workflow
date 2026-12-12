@@ -13,6 +13,7 @@ from repository import PR_PATTERN
 
 HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
+MANAGED_PR_ENTRY = re.compile(rf"- <({PR_PATTERN.pattern})>[ \t]*", re.IGNORECASE)
 
 
 def markdown_lines(body):
@@ -80,6 +81,25 @@ def add_references(body, urls):
     links = "".join(f"- <{url}>{newline}" for url in urls)
     suffix = newline + body[unclosed_fence:] if unclosed_fence is not None else ""
     return prefix + separator + f"## References{newline}{newline}" + links + suffix
+
+
+def remove_legacy_pr_entries(body, urls):
+    """Remove standalone autolink bullets written by the legacy References writer."""
+    if not urls:
+        return body
+    kept = []
+    cursor = 0
+    in_references = False
+    lines, _ = markdown_lines(body)
+    for start, end, line in lines:
+        if heading := HEADING.fullmatch(line):
+            in_references = heading[2].strip().casefold() == "references"
+        elif in_references and (entry := MANAGED_PR_ENTRY.fullmatch(line)):
+            if reference_url(entry[1]) in urls:
+                kept.append(body[cursor:start])
+                cursor = end
+    kept.append(body[cursor:])
+    return "".join(kept)
 
 
 def write_references(db_path, card_id, urls, *, running_run_id=None):
