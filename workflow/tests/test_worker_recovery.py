@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import role_evidence
 import role_plugin
 import roles
 import worker
@@ -97,6 +98,64 @@ class WorkerDeadlineTest(unittest.TestCase):
 
 @unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")
 class LatePublicationTest(unittest.TestCase):
+    def test_native_review_retry_preserves_the_delivery_and_older_routing_runs_are_recoverable(self):
+        for retry in ("unblock", "recorded"):
+            with self.subTest(retry=retry):
+                self.exercise_review_retry(retry=retry, claimed_delivery=True)
+
+    def test_native_retry_rejects_an_unclaimed_delivery_even_when_its_pr_matches(self):
+        self.exercise_review_retry(retry="recorded", claimed_delivery=False)
+
+    def test_native_runless_retry_rejects_an_unclaimed_delivery(self):
+        self.exercise_review_retry(retry="runless", claimed_delivery=False)
+
+    def test_native_runless_retry_rejects_a_claimed_delivery_even_with_independent_review(self):
+        for live_base in ("other", "main"):
+            with self.subTest(live_base=live_base):
+                self.exercise_review_retry(retry="runless", claimed_delivery=True, live_base=live_base)
+
+    def exercise_review_retry(self, *, retry, claimed_delivery, live_base="main"):
+        head = "a" * 40
+        publication = {"pr_url": PR, "head_sha": head, "base_branch": "main"}
+        with tempfile.TemporaryDirectory() as temporary, \
+                kanban_db_connect.connect_closing(db_path=Path(temporary) / "board.db") as db:
+            body = BODY + f"- Pull request: [Synthetic draft](<{PR}>)\n"
+            card = board.create_task(db, title="Synthetic review retry", body=body, assignee="developer")
+            delivery = board.claim_task(db, card, expect_assignee="developer").current_run_id if claimed_delivery else None
+            self.assertTrue(board.request_review(db, card, reviewer="reviewer", expected_run_id=delivery,
+                                                 metadata={"pull_requests": [publication]}))
+            failed = board.claim_review_task(db, card, expect_assignee="reviewer").current_run_id
+            self.assertTrue(board.block_task(db, card, reason="Synthetic launch failure", expected_run_id=failed))
+            self.assertTrue(board.unblock_task(db, card))
+            if retry != "unblock":
+                self.assertTrue(board.reopen_review_task(db, card))
+                summary = "Retry review." if retry == "recorded" else None
+                self.assertTrue(board.request_review(db, card, reviewer="reviewer", summary=summary))
+            reviewer = board.claim_review_task(db, card, expect_assignee="reviewer").current_run_id
+            self.assertTrue(board.complete_task(db, card, expected_run_id=reviewer,
+                                               summary="Accepted the synthetic candidate.",
+                                               metadata={"approved_prs": {PR: head}}))
+            snapshot = {"task": vars(board.get_task(db, card)),
+                        "runs": [vars(run) for run in board.list_runs(db, card)],
+                        "events": [vars(event) for event in board.list_events(db, card)]}
+            with patch.object(role_evidence, "pull_request", return_value=("example/service", "42", {
+                "state": "OPEN", "headRefOid": head, "baseRefName": live_base,
+            })) as pull:
+                if retry == "runless":
+                    self.assertIsNone(roles.last_event(snapshot, "review_requested")["run_id"])
+                    with self.assertRaisesRegex(WorkflowError, "latest review request has no run ID"):
+                        role_evidence.all_reviewed_prs(snapshot)
+                    pull.assert_not_called()
+                elif claimed_delivery:
+                    routing = roles.implementation_handoff(snapshot)
+                    self.assertEqual(delivery, role_evidence.delivery_handoff(snapshot, routing)["id"])
+                    self.assertEqual({PR: (PR, head)}, role_evidence.all_reviewed_prs(snapshot))
+                    self.assertEqual(int(retry == "recorded"), pull.call_count)
+                else:
+                    with self.assertRaisesRegex(WorkflowError, "no unique implementation claim"):
+                        role_evidence.all_reviewed_prs(snapshot)
+                    pull.assert_not_called()
+
     def test_original_claim_reconciles(self):
         self.exercise("original")
 

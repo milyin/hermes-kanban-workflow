@@ -10,6 +10,8 @@ For a failed push or draft update, use the card’s exact error to fix the cause
 
 Hermes claims eligible implementation and review work through the gateway. For a stalled card, inspect its blockers, dependencies, latest run and dispatch events. Report exact technical errors in the linked source or operational report; record only the routing decision and administrative action on the card. Preserve explicit operator holds and leave ordinary dependency waits to Hermes.
 
+When a Reviewer dispatch fails and leaves the card Blocked with Review as its source lane, unblock the card and confirm that it returns to Review under the recorded reviewer. This keeps the original delivery handoff linked to the retry.
+
 When a stacked draft’s predecessor merges, use `role_evidence.py resume-stack` to return the card directly to its recorded implementer for retargeting.
 
 Use the card’s requested deliverables and accepted handoff to identify release work. On Done cards, compare each accepted PR’s live head and base with the review record using `gh pr view`. Mark accepted open drafts ready with `gh pr ready` and verify their heads. Use `hermes_merge_reviewed_pr` to merge PRs with operator approval of the live reviewed head. Return verified merge conflicts to the recorded implementer. Archive cards once GitHub confirms all accepted PRs landed on their intended branches. Keep local-only cards in Done.
