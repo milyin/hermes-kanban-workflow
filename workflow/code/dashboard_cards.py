@@ -74,8 +74,9 @@ def block_reason(scope, row):
         return None
     data = payload(row["payload"]) if row["kind"] in BLOCK_EVENTS else {}
     reason = data.get("reason")
-    if row["run_id"] == row["latest_run"] and row["run_id"] is not None and row["kind"] in BLOCK_EVENTS:
-        # Hermes trims CLI reasons. The raw structured response preserves the worker's text.
+    if (row["kind"] in {"blocked", "block_loop_detected"} and row["outcome"] == "blocked"
+            and row["run_id"] is not None and row["run_id"] == row["latest_run"]):
+        # The matching attempt identifies the receipt even when Hermes normalizes or clips the event text.
         directory = settings_path(scope).parent / "runs" / str(row["run_id"])
         for name in ("worker-result.json", "worker-response.json", "result.json"):
             try:
@@ -85,7 +86,7 @@ def block_reason(scope, row):
             if not isinstance(result, dict):
                 continue
             exact = result.get("reason")
-            if result.get("status") == "blocked" and isinstance(exact, str) and exact.strip() == reason:
+            if result.get("status") == "blocked" and isinstance(exact, str) and exact.strip():
                 return exact
     return (reason or data.get("error") or row["last_failure_error"]
             or (row["error"] or row["summary"] if row["outcome"] in

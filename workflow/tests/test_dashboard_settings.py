@@ -97,9 +97,10 @@ class DashboardSettingsTest(unittest.TestCase):
                                           NULL, NULL, NULL, 0, 0);
                 INSERT INTO task_runs VALUES (3, 't_1', 'Abbreviated', NULL, 'blocked');
             """)
-            exact = "  Worker blocker on line one.\nLine two has punctuation [42].  "
+            exact = "  Worker blocker on line one.\n" + "detail " * 310 + "\nLine two has punctuation [42].  "
+            clipped = exact.strip()[:2000]
             db.execute("INSERT INTO task_events VALUES (1, 't_1', 3, 'blocked', ?, 0)",
-                       (json.dumps({"reason": exact.strip()}),))
+                       (json.dumps({"reason": clipped}),))
             db.execute("UPDATE tasks SET body = ? WHERE id = 't_1'",
                        ("## Worker links\n\n- Issue: [Synthetic](https://github.com/example/project/issues/42)",))
         saved = home / "kanban-workflow/cards/default/t_1/runs/3"
@@ -127,3 +128,9 @@ class DashboardSettingsTest(unittest.TestCase):
         self.assertEqual(updates, cards("save", "t_1", fields=fields)["configuration"])
         self.assertEqual(409, cards("save", "t_1", fields=fields)["status_code"])
         self.assertEqual(updates, cards()["cards"][0]["configuration"])
+
+        with closing(sqlite3.connect(home / "kanban.db")) as db, db:
+            db.execute("INSERT INTO task_runs VALUES (4, 't_1', 'A later attempt', NULL, 'blocked')")
+            db.execute("INSERT INTO task_events VALUES (2, 't_1', 4, 'blocked', ?, 1)",
+                       (json.dumps({"reason": "A later blocker"}),))
+        self.assertEqual("A later blocker", cards()["cards"][0]["reason"])
