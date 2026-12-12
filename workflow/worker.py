@@ -21,9 +21,10 @@ from websockets.exceptions import WebSocketException
 from card_settings import EFFORTS, read_card_settings
 from codex_runner import (attach_live, card_scratch_workspace, codex_env, files_for_run,
                           prepare_reported_workspace, resume_saved, wait_for_handoff, worker_sandbox_policy)
-from codex_session import Cancelled, WorkflowError, app_server
+from codex_session import Cancelled, UNATTENDED_INSTRUCTIONS, WorkflowError, app_server
 from copilot_runner import LOGIN_TOKEN, copilot_token, isolated_environment, run_copilot
 from github_app import configured
+from github_signature import signing_instructions
 from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, card_dir, emit,
                     hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
                     read_card_data, references_db, reported_pr_links, save, saved_thread)
@@ -124,12 +125,14 @@ def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruct
     else:
         profile, overrides = launch_configuration(sandbox, hermes_home(), workspace, private_paths=private_paths(args))
         permissions = {"permissions": profile}
+    instructions = UNATTENDED_INSTRUCTIONS + "\n\n" + signing_instructions(args.worker, model)
     with app_server(workspace, env, run_dir / "app-server.log", lease_fd=lease.fileno(),
                     config_overrides=overrides) as (client, endpoint):
         if thread:
-            thread_id = client.resume_thread(thread["thread_id"], workspace, model, **permissions)
+            thread_id = client.resume_thread(thread["thread_id"], workspace, model, **permissions,
+                                             developer_instructions=instructions)
         else:
-            thread_id = client.open_thread(workspace, model, **permissions)
+            thread_id = client.open_thread(workspace, model, **permissions, developer_instructions=instructions)
         actual = client.sandbox if sandbox is None else client.permission_profile
         expected = "dangerFullAccess" if sandbox is None else profile
         if actual != expected:
@@ -205,6 +208,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             raise WorkflowError("A PR head changed after the Developer handoff. Request a fresh review.")
         if agent == "copilot":
             save(directory / "copilot-run.json", {"run_id": args.run_id, "host_mode": host_mode})
+            instruction += "\n\n" + signing_instructions(args.worker, model)
             result, raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
                                      private_paths=() if unsafe else (*private_paths(args),
                                                                       *(home / name for name in PRIVATE_PATHS)),
