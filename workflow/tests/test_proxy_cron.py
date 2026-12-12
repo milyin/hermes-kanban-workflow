@@ -29,6 +29,20 @@ class ProxyCronTest(unittest.TestCase):
         self.system = WORKFLOW / "code"
         self.state = root / "state.json"
 
+    def test_shipped_jobs_grant_board_tools_only_to_the_intended_memory_passes(self):
+        jobs = proxy_cron.effective_jobs(self.system, None)
+        board_memory = f"kanban,terminal,skills,{roles.MEMORY_TOOLSET}"
+        memory = f"skills,{roles.MEMORY_TOOLSET}"
+        self.assertEqual({
+            "plan": f"kanban,terminal,file,skills,{roles.MEMORY_TOOLSET}",
+            "architect-memory": memory,
+            "coordinator-memory": memory,
+            "developer-memory": board_memory,
+            "reviewer-memory": board_memory,
+            "cards": f"kanban,terminal,file,skills,{roles.MEMORY_TOOLSET}",
+            "keep-flowing": f"kanban,terminal,file,skills,hermes_kanban_delivery,{roles.MEMORY_TOOLSET}",
+        }, {name: element["toolsets"] for job in jobs.values() for name, element in job["elements"].items()})
+
     def test_all_applicable_windows_admit(self):
         result = {"rateLimitsByLimitId": {"codex": {
             "primary": {"usedPercent": 40, "windowDurationMins": 60, "resetsAt": 2800},
@@ -201,7 +215,6 @@ jobs:
                 jobs[job]["elements"][element]["toolsets"].split(",")))
         for name, element in jobs["strategic"]["elements"].items():
             if name.endswith("-memory"):
-                self.assertEqual("skills,hermes_kanban_memory", element["toolsets"])
                 self.assertIn("hermes-kanban-role:project-memory", element["prompt"])
         self.assertIn("preserve them for the next planning pass",
                       jobs["strategic"]["elements"]["architect-memory"]["prompt"])
@@ -224,7 +237,7 @@ jobs:
             self.assertEqual(0, proxy_cron.run_due(jobs, self.state, tactical, timezone.utc, run))
             self.assertEqual(0, proxy_cron.run_due(jobs, self.state, tactical + 1, timezone.utc, run))
         self.assertEqual([("architect", "plan"), ("architect", "memory"), ("coordinator", "memory"),
-                          ("developer", "memory"), ("reviewer", "memory"), ("coordinator", "coordinate"),
+                          ("developer", "review-memory"), ("reviewer", "review-memory"), ("coordinator", "coordinate"),
                           ("coordinator", "cards"), ("coordinator", "coordinate")], launches)
         self.assertIn("model unavailable", output.getvalue())
 
