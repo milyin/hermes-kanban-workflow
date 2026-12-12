@@ -108,8 +108,8 @@ def commit_workflow_edits(repo):
         raise
 
 
-def sync_project_branch(repo, *, pull=True):
-    """Call under the project workflow lock. Keep commits locally if the remote fails."""
+def sync_project_branch(repo, *, pull=True, prepare_push=None):
+    """Sync under the project workflow lock, or return a prepared push for the caller."""
     branch = project_branch(repo)
     if branch is None:
         return
@@ -136,6 +136,8 @@ def sync_project_branch(repo, *, pull=True):
                 raise ValueError(f"Could not fast-forward the project workflow branch {branch}. "
                                  "Resolve local edits or reconcile the two histories and retry.")
             return
+    if prepare_push is not None:
+        return prepare_push(repo, branch, head, remote_head)
     result = git(repo, "push", "--no-follow-tags", "--set-upstream", "--", "origin", f"HEAD:{ref}", check=False)
     if result.returncode:
         raise ValueError(f"Project workflow commits are saved locally. Could not publish {branch} to origin. "

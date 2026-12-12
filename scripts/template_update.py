@@ -9,11 +9,11 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlencode
 
 from deployment import deployment_home, installation_lock, source_checkout
 from project import github_repo
@@ -24,6 +24,7 @@ SOURCE_REF = "refs/hermes/runtime-source"
 INSTALLED_REF = "refs/hermes/runtime-installed"
 PENDING_REF = "refs/hermes/runtime-update-pending"
 PUBLICATION_REF = "refs/hermes/field-service-publication"
+PUBLICATION_REPOSITORY = "milyin/hermes-kanban-workflow"
 UPSTREAM_KEY = "hermes.templateUpstream"
 UPDATE_ENV = "HERMES_TEMPLATE_UPDATE_COMMIT"
 MERGE_IDENTITY = ("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
@@ -267,7 +268,41 @@ def publication_tip(repository, upstream, head, keep_local):
                "commit-tree", tree, *parents, "-m", "Prepare shared workflow changes for publication").stdout.strip()
 
 
-def publish_pull_request(checkout, upstream, head, remote, source, branch, describe):
+def publication_token(home, checkout, repository, head, previous, *required_permissions):
+    from github_app import installation_token, load_config
+
+    permissions = ["contents", *required_permissions]
+    revisions = [head, f"^{previous}"] if previous else [head]
+    if git(checkout, "rev-list", "--full-history", "-1", *revisions, "--", ".github/workflows/").stdout:
+        permissions.append("workflows")
+    try:
+        config = load_config(home / "kanban-workflow/github-app.yaml")
+        return installation_token(config, repository, required_permissions=permissions)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise ValueError(f"Field Service could not authenticate the deployment GitHub App for {repository}. "
+                         f"Check its configuration, installation access, and write permissions "
+                         f"({', '.join(permissions)}). See doc/GITHUB_APP.md. {error}") from None
+
+
+def push_publication(checkout, repository, branch, head, token):
+    from github_app import git_env, git_read, run
+    from profile_github import git_environment
+
+    url = f"https://github.com/{repository}.git"
+    env = git_env()
+    objects = git_read(checkout, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    # Use the source objects without applying its Git transport settings or push hooks.
+    with tempfile.TemporaryDirectory(prefix="hermes-publication-git-") as directory:
+        run(["git", "init", "--bare", "--template=", directory], env=env)
+        env = git_environment(env, token, url)
+        env.update(GIT_OBJECT_DIRECTORY=objects, GIT_ALLOW_PROTOCOL="https", GH_TOKEN=token)
+        run(["git", "-C", directory, "push", "--no-follow-tags", "--", url, f"{head}:refs/heads/{branch}"],
+            env=env)
+
+
+def publish_pull_request(checkout, home, upstream, head, remote, source, branch, describe):
+    from github_app import GitHubError, api
+
     diff = git(checkout, "diff", "--quiet", "--no-ext-diff", "--no-textconv", upstream, head, "--", check=False)
     if diff.returncode == 0:
         return
@@ -276,53 +311,43 @@ def publish_pull_request(checkout, upstream, head, remote, source, branch, descr
 
     fetch_url = git(checkout, "remote", "get-url", remote).stdout.strip()
     push_urls = git(checkout, "remote", "get-url", "--push", "--all", remote).stdout.splitlines()
-    repository = "milyin/hermes-kanban-workflow"
+    repository = PUBLICATION_REPOSITORY
     if not push_urls or any(github_repo(url) != repository for url in (fetch_url, *push_urls)):
         raise ValueError(f"Field Service can publish only to {repository}. Set the workflow Git origin and retry.")
-    if not shutil.which("gh"):
-        raise ValueError("Install and sign in to the GitHub CLI (gh) to publish Field Service pull requests.")
 
     base = source.removeprefix("refs/heads/")
     if base == branch:
         raise ValueError("Field Service must publish from the installation branch.")
-    options = ["--repo", f"github.com/{repository}", "--head", branch, "--base", base]
-    env = {**os.environ, "GH_PROMPT_DISABLED": "1"}
+    token = publication_token(home, checkout, repository, head, upstream, "pull_requests")
 
-    def gh(*args, body=None):
-        return subprocess.run(
-            ["gh", "pr", *args], cwd=checkout, env=env, text=True, capture_output=True,
-            check=True, input=body, timeout=90,
-        ).stdout.strip()
+    endpoint = f"/repos/{repository}/pulls"
+    query = urlencode({"head": f"{repository.split('/')[0]}:{branch}", "base": base, "state": "open"})
 
     def find_open_pr():
-        pull_requests = json.loads(gh("list", *options, "--state", "open", "--json",
-                                     "url,baseRefName,headRefName,headRefOid,isCrossRepository,body"))
-        return next((pr for pr in pull_requests
-                     if pr["headRefName"] == branch and pr["baseRefName"] == base and not pr["isCrossRepository"]), None)
+        return next((pr for pr in api(f"{endpoint}?{query}", token)
+                     if pr["head"]["ref"] == branch and pr["base"]["ref"] == base
+                     and (pr["head"]["repo"] or {}).get("full_name", "").casefold() == repository), None)
 
     pr = find_open_pr()
     receipt = f"<!-- hermes-field-service:{head} -->"
-    if pr and pr["headRefOid"] == head and receipt in (pr["body"] or ""):
+    if pr and pr["head"]["sha"] == head and receipt in (pr["body"] or ""):
         git(checkout, "update-ref", PUBLICATION_REF, head)
-        print(f"Workflow pull request: {pr['url']}")
+        print(f"Workflow pull request: {pr['html_url']}")
         return
     title, body = describe(checkout, upstream, head)
-    body = body.rstrip() + f"\n\n{receipt}\n"
-    git(checkout, "push", "--no-follow-tags", "--", remote, f"{head}:refs/heads/{branch}")
+    changes = {"title": title, "body": body.rstrip() + f"\n\n{receipt}\n"}
+    push_publication(checkout, repository, branch, head, token)
     git(checkout, "update-ref", PUBLICATION_REF, head)
-    if pr:
-        gh("edit", pr["url"], "--repo", f"github.com/{repository}", "--title", title, "--body-file", "-", body=body)
-    else:
+    if pr is None:
         try:
-            url = gh("create", *options, "--draft", "--title", title, "--body-file", "-", body=body)
-        except subprocess.CalledProcessError:
-            pr = find_open_pr()
-            if pr is None:
+            pr = api(endpoint, token, {**changes, "head": branch, "base": base, "draft": True})
+        except GitHubError as error:
+            if error.status != 422 or (pr := find_open_pr()) is None:
                 raise
-            url = pr["url"]
-        print(f"Workflow pull request: {url}")
-        return
-    print(f"Workflow pull request: {pr['url']}")
+            api(f"{endpoint}/{pr['number']}", token, changes, method="PATCH")
+    else:
+        api(f"{endpoint}/{pr['number']}", token, changes, method="PATCH")
+    print(f"Workflow pull request: {pr['html_url']}")
 
 
 def run_update(template, root, home, *, downstream, describe=None, keep_local=(), approve_command=None):
@@ -405,7 +430,7 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
             reconcile_upgrade(root, home, approve_command=approve_command)
     if describe is not None:
         candidate = publication_tip(template, upstream, installed, keep_local)
-        publish_pull_request(template, upstream, candidate, remote, source, branch, describe)
+        publish_pull_request(template, home, upstream, candidate, remote, source, branch, describe)
     return 0
 
 

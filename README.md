@@ -12,6 +12,8 @@ curl -fsSL https://raw.githubusercontent.com/milyin/hermes-kanban-workflow/main/
 
 Choose an installation directory, then enter a GitHub repository for the project workflow or press Enter to start with local Git. The starting branch defaults to `main`. Setup creates a dedicated branch for the installation and pushes it if the project workflow has a GitHub remote.
 
+For terminal-free initialization, pass `--non-interactive --parent DIRECTORY --workflow-repo ''` to the bootstrap to start with local Git. [Unattended initialization and sign-in](INSTALLATION.md#initialize-without-a-terminal)
+
 ```text
 HERMES_KANBAN_PREBINDGEN/
 ├── env.sh                            opens this installation’s Hermes shell

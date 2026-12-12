@@ -263,21 +263,27 @@ def codex_instruction(card, intake, workspace_context, thread, *, restarting=Fal
     return "\n\n".join(sections)
 
 
-def wait_for_handoff(client, initial, directory, live, *, timeout=None):
+def wait_for_handoff(client, initial, directory, live, *, deadline=None):
     operator_attached = False
-    deadline = None if timeout is None else time.monotonic() + timeout
+
+    def bounded_timeout(default):
+        if deadline is None:
+            return default
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise WorkflowError("The managed Codex worker exhausted its execution timeout")
+        return min(default, remaining)
+
     while True:
-        if deadline is not None and time.monotonic() >= deadline:
-            raise WorkflowError(f"The managed Codex turn exceeded its {timeout}-second execution limit")
         try:
-            client.receive(0.25)
+            client.receive(bounded_timeout(0.25))
         except TimeoutError:
             pass
         if initial not in client.completed or client.active:
             continue
         with lock(directory / "join.lock"):
             with lock(directory / "operator.lock", blocking=False) as disconnected:
-                if disconnected and client.settled():
+                if disconnected and client.settled(timeout=bounded_timeout(45)):
                     current = load(directory / "live.json", live)
                     operator_attached = current.get("operator_attached", False)
                     save(directory / "live.json", {**current, "accepting": False})

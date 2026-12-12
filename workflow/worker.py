@@ -18,10 +18,11 @@ from uuid import UUID
 
 from websockets.exceptions import WebSocketException
 
+from card_settings import EFFORTS, read_card_settings
 from codex_runner import (attach_live, card_scratch_workspace, codex_env, files_for_run,
                           prepare_reported_workspace, resume_saved, wait_for_handoff, worker_sandbox_policy)
 from codex_session import Cancelled, WorkflowError, app_server
-from copilot_runner import LOGIN_TOKEN, isolated_environment, run_copilot
+from copilot_runner import LOGIN_TOKEN, copilot_token, isolated_environment, run_copilot
 from github_app import configured
 from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, card_dir, emit,
                     hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
@@ -31,12 +32,17 @@ from profile_names import profile_name
 from references import reference_url, remove_legacy_pr_entries
 from repository import PR_PATTERN, command, head_repository, read_pr, verify_draft, verify_worker_checkout
 from roles import implementation_handoff, review_target
-from worker_contract import card_links, parse_result, replace_card_links, result_schema
+from worker_contract import (WORKER_TIMEOUT, ResultFormatFailure, card_links, correct_result, remaining_worker_time,
+                             replace_card_links, result_schema)
 from worker_sandbox import DEFAULT_POLICY, PRIVATE_PATHS, launch_configuration
 from worker_settings import resolve_worker
 
 
 OPERATOR_HOLD = "Operator joined the worker session. Return the card to Ready after updating the linked scope."
+
+
+class OperatorIntervened(Exception):
+    """The operator took control before the named worker could hand off."""
 
 
 def worker_directory(card, worker):
@@ -78,21 +84,12 @@ def worker_prompt_paths(role):
     return prompts / "common.md", prompts / f"{role}.md"
 
 
-def worker_preset(args, role):
-    home = hermes_home()
-    agent, model, extra_prompt = resolve_worker(home, args.worker)
-    if role == "reviewer":
-        override = worker_directory(card_dir(args, create=False), args.worker) / "codex-model-override"
-        if override.is_file():
-            from worker_settings import validate_worker
-
-            model = override.read_text(encoding="utf-8").strip()
-            validate_worker({"agent": "codex", "model": model}, override)
-            agent = "codex"
+def worker_preset(args, role, overrides=None):
+    agent, model, extra_prompt, host_mode = resolve_worker(hermes_home(), args.worker, overrides)
     prompt = "\n".join(path.read_text() for path in worker_prompt_paths(role))
     if extra_prompt:
         prompt += "\n\n" + extra_prompt
-    return agent, model, prompt
+    return agent, model, prompt, host_mode
 
 
 def private_paths(args):
@@ -120,47 +117,83 @@ def review_receipt(show):
 
 
 def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox, thread,
-               use_app, restarting):
-    profile, overrides = launch_configuration(sandbox, hermes_home(), workspace, private_paths=private_paths(args))
+               use_app, restarting, *, effort=None):
+    if sandbox is None:
+        permissions = {"sandbox": "danger-full-access"}
+        overrides = ("features.network_proxy=false",)
+    else:
+        profile, overrides = launch_configuration(sandbox, hermes_home(), workspace, private_paths=private_paths(args))
+        permissions = {"permissions": profile}
     with app_server(workspace, env, run_dir / "app-server.log", lease_fd=lease.fileno(),
                     config_overrides=overrides) as (client, endpoint):
         if thread:
-            thread_id = client.resume_thread(thread["thread_id"], workspace, model, permissions=profile)
+            thread_id = client.resume_thread(thread["thread_id"], workspace, model, **permissions)
         else:
-            thread_id = client.open_thread(workspace, model, permissions=profile)
-        if client.permission_profile != profile:
+            thread_id = client.open_thread(workspace, model, **permissions)
+        actual = client.sandbox if sandbox is None else client.permission_profile
+        expected = "dangerFullAccess" if sandbox is None else profile
+        if actual != expected:
             raise WorkflowError("Codex did not report the configured worker permissions")
         (directory / "copilot-run.json").unlink(missing_ok=True)
         client.output_schema = result_schema(role)
-        turn = client.start_turn(workspace, model, instruction)
+        deadline = time.monotonic() + WORKER_TIMEOUT
+
+        def start(message):
+            return client.start_turn(workspace, model, message, effort=effort,
+                                     timeout=min(45, remaining_worker_time(deadline)))
+
+        turn = start(instruction)
         live = {"thread_id": thread_id, "socket": str(endpoint), "accepting": True}
         # Publish the live marker before a viewer can find this thread as saved history.
         save(directory / "live.json", live)
         save(directory / "thread.json", {"thread_id": thread_id, "cwd": str(workspace),
-                                          "sandbox_profile": profile, "github_app_required": use_app,
+                                          "sandbox_profile": permissions.get("permissions"), "github_app_required": use_app,
                                           "run_id": args.run_id})
         if restarting:
             (card_dir(args) / SESSION_RESTART).unlink(missing_ok=True)
-        if wait_for_handoff(client, turn, directory, live, timeout=780):
-            return None, True
-        completed = client.completed[turn]
-        if completed["status"] != "completed":
-            raise WorkflowError((completed.get("error") or {}).get("message") or "The Codex worker did not complete")
-        return client.messages.get(turn), False
 
+        def response(turn_id):
+            if wait_for_handoff(client, turn_id, directory, live, deadline=deadline):
+                raise OperatorIntervened
+            completed = client.completed[turn_id]
+            if completed["status"] != "completed":
+                raise WorkflowError((completed.get("error") or {}).get("message") or "The Codex worker did not complete")
+            return client.messages.get(turn_id)
+
+        def retry(prompt):
+            correction = start(prompt)
+            # The previous handoff closed attachment while its response was validated.
+            with lock(directory / "join.lock"):
+                save(directory / "live.json", live)
+            return response(correction)
+
+        try:
+            return correct_result(response(turn), role, retry)
+        except OperatorIntervened:
+            return {"status": "operator_intervened", "reason": OPERATOR_HOLD}, None
 
 
 def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False, expected_review=None):
-    agent, model, prompt = worker_preset(args, role)
+    overrides = read_card_settings(args).get(role, {})
+    agent, model, prompt, host_mode = worker_preset(args, role, overrides)
+    effort = overrides.get("effort")
+    if effort is not None and effort not in EFFORTS[agent]:
+        raise WorkflowError(f"Reasoning effort {effort!r} is unavailable for {agent}")
     instruction = f"{prompt}\n\nCurrent named links:\n{json.dumps(links, indent=2)}"
     thread = saved_thread(directory) if agent == "codex" and not restarting else None
-    sandbox = worker_sandbox_policy() or DEFAULT_POLICY
+    unsafe = overrides.get("unsafe", False)
+    host_mode = host_mode and not unsafe
+    sandbox = None if unsafe else worker_sandbox_policy() or DEFAULT_POLICY
     home = hermes_home()
     use_app = configured(home) or bool(thread and thread.get("github_app_required"))
-    environment = codex_env(workspace, managed=True, named_worker=True)
+    environment = dict(os.environ) if unsafe else codex_env(workspace, managed=True, named_worker=True)
+    environment.pop(LOGIN_TOKEN, None)
+    if unsafe and agent == "codex":
+        environment.setdefault("CODEX_HOME", str(home / "codex"))
     if agent == "copilot":
-        copilot_token = os.environ.get(LOGIN_TOKEN, "")
-        environment = isolated_environment(environment, github=False)
+        model_token = copilot_token(home, os.environ)
+        if not unsafe:
+            environment = isolated_environment(environment, github=False)
     scratch = scratch_repository(home) if use_app else None
     repositories = {repository_for_url(url) for url in links["repositories"]}
     if scratch and scratch in repositories and repositories != {scratch}:
@@ -171,42 +204,17 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         if any(reviewed.get(url) != head for url, head in (expected_review or {}).items()):
             raise WorkflowError("A PR head changed after the Developer handoff. Request a fresh review.")
         if agent == "copilot":
-            host_profiles = home / "kanban-workflow" / "copilot-host-profiles"
-            host_mode = host_profiles.is_file() and args.worker in host_profiles.read_text().splitlines()
-            policy_binding = home / "kanban-workflow" / "copilot-policy-root"
-            policy_options = {}
-            if policy_binding.is_file():
-                root = Path(policy_binding.read_text(encoding="utf-8").strip())
-                if not root.is_absolute() or root.resolve() != root:
-                    raise WorkflowError("Copilot policy root must be a canonical absolute path")
-                policy_options["project_policy_root"] = root
-            fixture_token = False
-            if host_mode and role == "reviewer":
-                try:
-                    (directory / "allow-fixture-token-once").unlink()
-                except FileNotFoundError:
-                    pass
-                else:
-                    fixture_token = True
-                    instruction += ("\n\nOperator authorization for this retry only: COPILOT_GITHUB_TOKEN "
-                                    "is available to your shell for the independent disposable gateway fixture. "
-                                    "Pass it by environment only; never print it, inspect the deployment dotenv, "
-                                    "persist it in the checkout, or change live configuration. Use the shared "
-                                    "heavy fixture wrapper. Return only the required worker JSON, without a type field.")
             save(directory / "copilot-run.json", {"run_id": args.run_id, "host_mode": host_mode})
-            raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
-                              private_paths=(*private_paths(args), *(home / name for name in PRIVATE_PATHS)),
-                              environment=env, token=copilot_token, schema=result_schema(role),
-                              **policy_options,
-                              **({"host_mode": True, "fixture_token": fixture_token} if host_mode else {}))
+            result, raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
+                                     private_paths=() if unsafe else (*private_paths(args),
+                                                                      *(home / name for name in PRIVATE_PATHS)),
+                                     environment=env, token=model_token, role=role, host_mode=host_mode, effort=effort)
         else:
-            raw, intervened = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
-                             thread, use_app, restarting)
-            if intervened:
-                return {"status": "operator_intervened", "reason": OPERATOR_HOLD}, {}
-        if raw is not None:
-            (run_dir / "worker-response.json").write_text(raw, encoding="utf-8")
-        result = parse_result(raw, role)
+            result, raw = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
+                                     thread, use_app, restarting, effort=effort)
+            if result["status"] == "operator_intervened":
+                return result, {}
+        (run_dir / "worker-response.json").write_bytes(raw if isinstance(raw, bytes) else raw.encode("utf-8"))
 
         current = result["links"] or links
         metadata = {}
@@ -455,13 +463,15 @@ def run(args):
                 expected_review = review_receipt(show) if role == "reviewer" else None
                 result, metadata = execute(args, role, directory, run_dir, workspace, links, lease,
                                            restarting=restarting, expected_review=expected_review)
+        except ResultFormatFailure as error:
+            result, metadata = {"status": "result_format_failure", "reason": str(error)}, {}
         except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error, WebSocketException) as error:
             result, metadata = {"status": "blocked", "reason": str(error)}, {}
         finally:
             with lock(directory / "join.lock"):
                 (directory / "live.json").unlink(missing_ok=True)
         try:
-            if result["status"] not in ("blocked", "operator_intervened"):
+            if result["status"] in ("ready", "approved", "changes_requested"):
                 update_links(args, links, result["links"] or links,
                              verified_pr_urls=[pr["pr_url"] for pr in metadata.get("pull_requests", [])],
                              work=load(run_dir / "worker-work.json") if result["status"] == "ready" else None)
@@ -473,7 +483,10 @@ def run(args):
             if (candidate := load(run_dir / "worker-candidate.json")) is not None:
                 reason += (f". A verified publication is saved for run {args.run_id}. "
                            f"After the card settles, use {recovery_instruction(args, candidate)}.")
-            result = {"status": "blocked", "reason": reason}
+            if result["status"] == "result_format_failure":
+                result["reason"] += f" Card routing failed: {reason}"
+            else:
+                result = {"status": "blocked", "reason": reason}
         save(run_dir / "worker-result.json", result)
         emit(result)
 

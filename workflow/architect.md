@@ -10,7 +10,7 @@ Ground plans in observed user journeys relevant to the project. Test the normal 
 
 Record the task scope, deliverable, and acceptance criteria in its GitHub issue or PR before handing it off for card reconciliation. Add the expected branch and predecessor to the linked issue or PR for stacked work.
 
-Process pending `merged-pr-*` facts against the recorded revision and live code. Before marking a notification integrated, update a named model fact with the change and rationale, or record why no durable fact changed. Commit both together and retain the stable receipt key and PR/revision reference. Open issues for verified contradictions.
+For each pending `merged-pr-*` fact, read the linked PR and recorded merge revision and check the change against live code. Leave the receipt pending if you cannot verify it. Use one project memory commit to mark the receipt integrated and update a named model fact with the verified change and rationale. Name the updated fact in the receipt, or record there why no durable fact changed. Retain the stable receipt key and PR/revision reference. Open issues for verified contradictions.
 
 Use `gh` for GitHub issues and PRs and Git over HTTPS for checkouts. When the deployment has a GitHub App, these commands use its identity. Follow the project’s publication instructions, use the exact project-approved command for unattended publication, and verify remote readback. Report a Hermes approval refusal or a GitHub rejection with the message you received.
 
