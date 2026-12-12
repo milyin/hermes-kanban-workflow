@@ -22,9 +22,10 @@ from websockets.exceptions import WebSocketException
 from card_settings import EFFORTS, read_card_settings
 from codex_runner import (attach_live, card_scratch_workspace, codex_env, files_for_run,
                           prepare_reported_workspace, saved_app_work, wait_for_handoff, worker_sandbox_policy)
-from codex_session import Cancelled, WorkflowError, app_server
+from codex_session import Cancelled, UNATTENDED_INSTRUCTIONS, WorkflowError, app_server
 from copilot_runner import LOGIN_TOKEN, copilot_token, isolated_environment, run_copilot
 from github_app import configured
+from github_signature import signing_instructions
 from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, card_dir, emit,
                     hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
                     read_card_data, references_db, reported_pr_links, save, saved_thread)
@@ -145,12 +146,14 @@ def verify_codex_permissions(client, permissions):
 def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox, thread,
                use_app, restarting, *, effort=None):
     permissions, overrides = codex_permissions(args, workspace, sandbox)
+    instructions = UNATTENDED_INSTRUCTIONS + "\n\n" + signing_instructions(args.worker, model)
     with app_server(workspace, env, run_dir / "app-server.log", lease_fd=lease.fileno(),
                     config_overrides=overrides) as (client, endpoint):
         if thread:
-            thread_id = client.resume_thread(thread["thread_id"], workspace, model, **permissions)
+            thread_id = client.resume_thread(thread["thread_id"], workspace, model, **permissions,
+                                             developer_instructions=instructions)
         else:
-            thread_id = client.open_thread(workspace, model, **permissions)
+            thread_id = client.open_thread(workspace, model, **permissions, developer_instructions=instructions)
         effective = verify_codex_permissions(client, permissions)
         (directory / "copilot-run.json").unlink(missing_ok=True)
         client.output_schema = result_schema(role)
@@ -224,6 +227,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             raise WorkflowError("A PR head changed after the Developer handoff. Request a fresh review.")
         if agent == "copilot":
             save(directory / "copilot-run.json", {"run_id": args.run_id, "host_mode": host_mode})
+            instruction += "\n\n" + signing_instructions(args.worker, model)
             result, raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
                                      private_paths=() if unsafe else (*private_paths(args),
                                                                       *(home / name for name in PRIVATE_PATHS)),
@@ -613,7 +617,8 @@ def resume_worker(args, directory, lease, show):
         with codex_environment(environment, home, require_app=require_app) as env, app_server(
             workspace, env, log_path, lease_fd=lease.fileno(), config_overrides=overrides,
         ) as (client, endpoint):
-            thread_id = client.resume_thread(thread["thread_id"], workspace, None, interactive=True, **permissions)
+            thread_id = client.resume_thread(thread["thread_id"], workspace, None, **permissions,
+                                             developer_instructions=signing_instructions(args.worker, None))
             effective = verify_codex_permissions(client, permissions)
             if inspect_only:
                 print("Original workspace cleaned up. Opening the saved conversation read-only.", file=sys.stderr)

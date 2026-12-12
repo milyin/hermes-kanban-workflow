@@ -15,6 +15,7 @@ from websockets.exceptions import WebSocketException
 
 from board_settings import board_settings
 from codex_session import WorkflowError
+from github_signature import model_id, signing_instructions
 from kanban import (CARD_PATTERN, SESSION_RESTART, board_comment, board_event, board_write, card_dir,
                     emit, hermes_home, load, lock,
                     pending_session_restart, references_db, save, saved_thread, workprompt_context,
@@ -345,8 +346,12 @@ def private_role_directory(home):
     return tempfile.TemporaryDirectory(prefix="hermes-role-context-", dir=temporary_root)
 
 
-def fresh_role_chat(role, context, instructions, env, *, toolsets, timeout=900):
-    argv = ["hermes", "-p", role, "chat", "--in", str(context)]
+def fresh_role_chat(role, context, instructions, env, *, toolsets, timeout=900, include_model=False):
+    argv = ["hermes", "-p", role]
+    usage_file = context / "usage.json"
+    if include_model:
+        argv.extend(["--usage-file", str(usage_file)])
+    argv.extend(["chat", "--in", str(context)])
     if toolsets is not None:
         argv.extend(["--toolsets", toolsets])
     argv.extend(["--oneshot", "--format", "stream-json", "-q", instructions])
@@ -369,7 +374,15 @@ def fresh_role_chat(role, context, instructions, env, *, toolsets, timeout=900):
                 final = event
     if not final or final.get("exit_code") != 0 or not str(final.get("text") or "").strip():
         raise WorkflowError(f"The {role} session returned no completed result")
-    return final["text"].strip() + "\n"
+    text = final["text"].strip() + "\n"
+    if include_model:
+        # Hermes' result event omits the model. The one-shot usage report has the settled turn's model.
+        try:
+            usage = load(usage_file)
+        except (OSError, ValueError):
+            usage = None
+        return text, model_id(usage.get("model")) if isinstance(usage, dict) else None
+    return text
 
 
 def workflow_code():
@@ -444,7 +457,8 @@ def role_document(args):
         snapshot = workprompt_snapshot(args.profile, include_logs=memory)
         if not memory:
             guidance = f"Default review target for new work: {configured_review_target()}."
-            snapshot["context"] = "\n\n".join(filter(None, (workprompt_context(snapshot), guidance)))
+            signature = signing_instructions(args.profile, args.model)
+            snapshot["context"] = "\n\n".join(filter(None, (workprompt_context(snapshot), guidance, signature)))
         if snapshot["status"] == "ready":
             stored_memory = snapshot.pop("memory")
             if memory:
@@ -508,6 +522,8 @@ def parser():
         elif action == "run":
             p.add_argument("target_profile", type=profile_name)
             p.add_argument("--prompt", help="Run this prompt instead of the first configured board prompt")
+        elif action == "workprompt-read":
+            p.add_argument("--model", help="Model reported by the active Hermes turn")
     migrate = sub.add_parser("migrate-review-contracts", allow_abbrev=False,
                              help="Move explicitly selected, settled cards to reviewer-owned acceptance")
     migrate.add_argument("cards", nargs="+", type=card_id)

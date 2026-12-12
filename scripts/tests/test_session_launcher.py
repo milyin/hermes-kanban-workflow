@@ -222,7 +222,9 @@ sys.exit(worker.main())
                     self.assertEqual(0, controller.returncode, (stdout, stderr))
                     request = json.loads(self.resume_request.read_text())
                     self.assertEqual(str(self.workspace), request["cwd"])
-                    self.assertTrue(request["interactive"])
+                    instructions = request["developer_instructions"]
+                    self.assertIn(f"Profile: {role}", instructions)
+                    self.assertNotIn("Work unattended", instructions)
                     if role in configuration:
                         self.assertEqual("danger-full-access", request["sandbox"])
                         self.assertIn("Unsafe (dangerFullAccess)", stderr)

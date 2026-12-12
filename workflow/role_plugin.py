@@ -117,8 +117,8 @@ def register(context):
     def invoke(action, arguments=(), *, data=None):
         return run_json([*command, action, *arguments], data=data)
 
-    def load_project_context(**_):
-        result = invoke("workprompt-read")
+    def load_project_context(model=None, **_):
+        result = invoke("workprompt-read", (f"--model={model}",) if model else ())
         if not isinstance(result, dict):
             result = {"status": "blocked", "reason": "The workflow did not return valid project context"}
         if result.get("status") == "blocked":

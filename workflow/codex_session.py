@@ -182,9 +182,10 @@ class CodexClient:
                     raise RpcError(method, message["error"])
                 return message["result"]
 
-    def open_thread(self, workspace, model, *, permissions=None, sandbox=None):
+    def open_thread(self, workspace, model, *, permissions=None, sandbox=None,
+                    developer_instructions=UNATTENDED_INSTRUCTIONS):
         params = {"cwd": str(workspace), "model": model, "approvalPolicy": "never",
-                  "developerInstructions": UNATTENDED_INSTRUCTIONS}
+                  "developerInstructions": developer_instructions}
         if permissions:
             params["permissions"] = permissions
         if sandbox:
@@ -193,11 +194,10 @@ class CodexClient:
             params["dynamicTools"] = [spec for spec, _ in self.tools.values()]
         return self._bind_thread(self.request("thread/start", params))
 
-    def resume_thread(self, thread_id, workspace, model, *, permissions=None, sandbox=None, interactive=False):
+    def resume_thread(self, thread_id, workspace, model, *, permissions=None, sandbox=None,
+                      developer_instructions=UNATTENDED_INSTRUCTIONS):
         params = {"threadId": thread_id, "cwd": str(workspace), "model": model,
-                  "approvalPolicy": "never", "excludeTurns": True}
-        if not interactive:
-            params["developerInstructions"] = UNATTENDED_INSTRUCTIONS
+                  "approvalPolicy": "never", "developerInstructions": developer_instructions, "excludeTurns": True}
         if permissions:
             params["permissions"] = permissions
         if sandbox:

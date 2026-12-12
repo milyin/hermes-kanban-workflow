@@ -9,15 +9,28 @@ import re
 import subprocess
 import sys
 
+from codex_session import WorkflowError
 from deployment import (UNINSTALLED, configured_board, deployment_home, environment, hermes,
                         installation_lock, source_checkout)
 from field_service_settings import PROFILE, directions
+from github_signature import model_id, signature_line
 from profile_names import installed_profile_names
 from project import github_repo
 from project_branches import commit_workflow_edits, sync_project_branch
+from repository import command
 from template_update import git, publication_token, push_publication, update
 from upgrade_configuration import add_upgrade_options, reconcile_upgrade
 from workprompts import edit_lock, read_prompt, registered_repository
+
+
+def configured_model(context, env):
+    try:
+        # Ask Hermes for the resolved model section so its config normalization applies.
+        config = json.loads(command(["hermes", "-p", PROFILE, "config", "get", "model", "--json"],
+                                    cwd=context, env=env, timeout=15))
+    except (WorkflowError, json.JSONDecodeError):
+        return None
+    return model_id(config.get("default") if isinstance(config, dict) else config)
 
 
 def describe_changes(home, checkout, base, head):
@@ -53,12 +66,14 @@ def describe_changes(home, checkout, base, head):
     for key in ("HERMES_PROFILE", "HERMES_PROFILE_NAME"):
         env.pop(key, None)
     with private_role_directory(home) as directory:
-        report = fresh_role_chat(PROFILE, Path(directory), prompt, env, toolsets="", timeout=240)
+        context = Path(directory)
+        report, model = fresh_role_chat(PROFILE, context, prompt, env, toolsets="", timeout=240, include_model=True)
+        model = model or configured_model(context, env)
     title, _, body = report.strip().partition("\n")
     title = title.strip().removeprefix("Title: ").strip("# *`").strip()
     if not title or not body.strip():
         raise ValueError("Field Service returned no pull request title or description.")
-    return title[:120], body.strip() + "\n"
+    return title[:120], f"{signature_line(PROFILE, model)}\n\n{body.strip()}\n"
 
 
 def merge_rules(project):

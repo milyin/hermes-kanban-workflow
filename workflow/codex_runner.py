@@ -15,10 +15,12 @@ import time
 
 from websockets.exceptions import WebSocketException
 
-from codex_session import LINK_REPORT_SCHEMA, Cancelled, RpcError, WorkflowError, app_server, read_report
+from codex_session import (LINK_REPORT_SCHEMA, UNATTENDED_INSTRUCTIONS, Cancelled, RpcError, WorkflowError,
+                           app_server, read_report)
 from components import (check_component_stack, check_components, intake_components,
                         prepare_components, save_verified_components)
 from evidence_only import applies, approved_base, check_draft, load_request
+from github_signature import signing_instructions
 from kanban import (CODEX_MODEL_FILE, SESSION_RESTART, SOURCE, card_dir,
                     cli as kanban_cli, collect_verified_prs, component_specs, emit, hermes_home, load, lock,
                     pending_session_restart, project_manifest, read_card,
@@ -450,13 +452,16 @@ def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, n
     require_app = (saved_app_work(thread, work) or bool(component_card and pr_work)
                    or bool((report_args is not None or work.get("target") or pr_work) and configured(home)))
     environment = codex_env(cwd, managed=bool(sandbox) or require_app)
+    worker = os.environ.get("HERMES_PROFILE") or os.environ.get("HERMES_PROFILE_NAME") or "default"
+    instructions = UNATTENDED_INSTRUCTIONS + "\n\n" + signing_instructions(worker, model)
     with codex_environment(environment, home, require_app=require_app) as env, app_server(
         cwd, env, log_path, lease_fd=lease.fileno(), **options,
     ) as (client, endpoint):
         if thread:
-            thread_id = client.resume_thread(thread["thread_id"], cwd, model, permissions=profile)
+            thread_id = client.resume_thread(thread["thread_id"], cwd, model, permissions=profile,
+                                             developer_instructions=instructions)
         else:
-            thread_id = client.open_thread(cwd, model, permissions=profile)
+            thread_id = client.open_thread(cwd, model, permissions=profile, developer_instructions=instructions)
         if profile and client.permission_profile != profile:
             raise WorkflowError("Codex did not report the configured sandbox profile for this thread")
         if evidence_paths:
