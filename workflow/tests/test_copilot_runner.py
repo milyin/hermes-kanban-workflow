@@ -88,6 +88,55 @@ print(json.dumps({{"status": "blocked", "links": None, "reason": "Synthetic resp
         path.write_text(content)
         path.chmod(0o700)
 
+    def test_resume_rebuilds_managed_settings_and_retains_only_redacted_events(self):
+        session_id = "3b18d03b-2291-42b7-89dc-009519cd0878"
+        history = self.run_dir / "history.jsonl"
+        events = [
+            {"type": "session.start", "data": {"sessionId": session_id}},
+            {"type": "user.message", "data": {"content": "Synthetic dispatch"}},
+        ]
+        history.write_text("".join(json.dumps(event) + "\n" for event in events))
+        self.executable("copilot", f"""#!{sys.executable}
+import json
+import os
+from pathlib import Path
+import sys
+
+if "--version" in sys.argv:
+    print("GitHub Copilot CLI 1.0.124.")
+    raise SystemExit(0)
+assert "--resume={session_id}" in sys.argv
+assert "--prompt" not in sys.argv and "--allow-all" not in sys.argv
+assert "--sync-session=off" in sys.argv and "--sandbox" in sys.argv
+config = Path(os.environ["COPILOT_HOME"])
+assert json.loads((config / "config.json").read_text())["remoteExport"] is False
+sandbox = json.loads((config / "settings.json").read_text())["sandbox"]
+assert sandbox["allowBypass"] is False
+assert sandbox["userPolicy"]["filesystem"]["readwritePaths"] == [{str(self.workspace)!r}]
+assert not sandbox["userPolicy"]["network"]["allowOutbound"]
+events = config / "session-state/{session_id}/events.jsonl"
+assert "Synthetic dispatch" in events.read_text()
+with events.open("a") as log:
+    log.write(json.dumps({{"type": "assistant.message", "data": {{
+        "content": os.environ["COPILOT_GITHUB_TOKEN"] + " " + os.environ["GH_TOKEN"]
+    }}}}) + chr(10))
+(config / "credentials.json").write_text(os.environ["COPILOT_GITHUB_TOKEN"])
+""")
+        environment = {**self.env, "GH_TOKEN": "synthetic-publication-token"}
+        joins = []
+        with (self.run_dir / "lease").open("w") as lease, \
+                patch.object(sys.stdin, "isatty", return_value=True), \
+                patch.object(sys.stdout, "isatty", return_value=True):
+            result = copilot_runner.resume_copilot(
+                self.workspace, "model", self.run_dir, lease, policy=DEFAULT_POLICY, private_paths=(),
+                environment=environment, token=self.env["COPILOT_GITHUB_TOKEN"], host_mode=False,
+                effort=None, session_id=session_id, history=history, on_join=lambda: joins.append(True),
+            )
+        self.assertEqual(0, result)
+        self.assertEqual([True], joins)
+        self.assertIn("[redacted] [redacted]", history.read_text())
+        self.assertEqual({"lease", "history.jsonl"}, {path.name for path in self.run_dir.iterdir()})
+
     def test_project_preset_model_reaches_copilot_process(self):
         args = SimpleNamespace(worker="developer", run_id=1, card="t_1", board="default")
         links = {"repositories": [], "issues": ["https://github.com/example/project/issues/1"],
@@ -127,7 +176,7 @@ assert "--sandbox" not in sys.argv
 assert sys.argv[sys.argv.index("--reasoning-effort") + 1] == "max"
 assert "--output-format=json" in sys.argv
 config = Path(os.environ["COPILOT_HOME"])
-assert json.loads((config / "config.json").read_text()) == {{"trustedFolders": [str(Path.cwd())]}}
+assert json.loads((config / "config.json").read_text()) == {{"trustedFolders": [str(Path.cwd())], "remoteExport": False, "memory": False}}
 assert "--trust-folder" not in sys.argv
 settings = json.loads((config / "settings.json").read_text())
 assert settings["sandbox"]["enabled"] is False
@@ -178,7 +227,7 @@ if "--version" in sys.argv:
     print("GitHub Copilot CLI 1.0.124.")
     raise SystemExit(0)
 config = Path(os.environ["COPILOT_HOME"])
-assert json.loads((config / "config.json").read_text()) == {{"trustedFolders": [str(Path.cwd())]}}
+assert json.loads((config / "config.json").read_text()) == {{"trustedFolders": [str(Path.cwd())], "remoteExport": False, "memory": False}}
 assert Path.cwd() == config.parent / "launch"
 assert "--trust-folder" not in sys.argv
 session = config / "synthetic-session"

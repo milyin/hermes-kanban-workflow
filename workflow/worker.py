@@ -14,7 +14,7 @@ import sys
 import time
 import unicodedata
 from urllib.parse import quote
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from websockets.exceptions import WebSocketException
 
@@ -22,7 +22,7 @@ from card_settings import EFFORTS, read_card_settings
 from codex_runner import (attach_live, card_scratch_workspace, codex_env, files_for_run,
                           prepare_reported_workspace, resume_saved, wait_for_handoff, worker_sandbox_policy)
 from codex_session import Cancelled, WorkflowError, app_server
-from copilot_runner import LOGIN_TOKEN, copilot_token, isolated_environment, run_copilot
+from copilot_runner import LOGIN_TOKEN, copilot_token, isolated_environment, resume_copilot, run_copilot
 from github_app import configured
 from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, card_dir, emit,
                     hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
@@ -31,13 +31,15 @@ from profile_github import codex_environment, repository_for_url, scratch_reposi
 from profile_names import profile_name
 from references import reference_url, remove_legacy_pr_entries
 from repository import PR_PATTERN, command, head_repository, read_pr, verify_draft, verify_worker_checkout
-from roles import implementation_handoff, review_target
+from roles import hold_card, implementation_handoff, review_target
 from worker_contract import (WORKER_TIMEOUT, ResultFormatFailure, card_links, correct_result, remaining_worker_time,
                              replace_card_links, result_schema)
-from worker_sandbox import DEFAULT_POLICY, PRIVATE_PATHS, launch_configuration
+from worker_sandbox import DEFAULT_POLICY, PRIVATE_PATHS, launch_configuration, validate_policy
 from worker_settings import resolve_worker
 
 
+COPILOT_HISTORY = "copilot-events.jsonl"
+COPILOT_RUN = "copilot-run.json"
 OPERATOR_HOLD = "Operator joined the worker session. Return the card to Ready after updating the linked scope."
 
 
@@ -134,7 +136,8 @@ def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruct
         expected = "dangerFullAccess" if sandbox is None else profile
         if actual != expected:
             raise WorkflowError("Codex did not report the configured worker permissions")
-        (directory / "copilot-run.json").unlink(missing_ok=True)
+        (directory / COPILOT_HISTORY).unlink(missing_ok=True)
+        (directory / COPILOT_RUN).unlink(missing_ok=True)
         client.output_schema = result_schema(role)
         deadline = time.monotonic() + WORKER_TIMEOUT
 
@@ -173,6 +176,54 @@ def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruct
             return {"status": "operator_intervened", "reason": OPERATOR_HOLD}, None
 
 
+def copilot_mode(overrides, host_mode):
+    if overrides.get("unsafe", False):
+        return None, False
+    return validate_policy(worker_sandbox_policy() or DEFAULT_POLICY), host_mode
+
+
+def copilot_private_paths(args, home, policy):
+    return () if policy is None else (*private_paths(args), *(home / name for name in PRIVATE_PATHS))
+
+
+def credential_repository(links, home, use_app):
+    scratch = scratch_repository(home) if use_app else None
+    repositories = {repository_for_url(url) for url in links["repositories"]}
+    if scratch and scratch in repositories:
+        if repositories != {scratch}:
+            raise WorkflowError("Run scratch credential validation on a card with only the scratch repository target")
+        return scratch
+    return None
+
+
+def workspace_for_role(args, task, role, *, create=False):
+    workspace = card_scratch_workspace(args, task)
+    if role == "reviewer":
+        workspace = workspace / ".review" / args.worker
+        if workspace.resolve() != workspace:
+            raise WorkflowError("The review workspace must be inside the card workspace")
+        if create:
+            workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return workspace
+
+
+def workspace_identity(workspace):
+    info = workspace.stat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise WorkflowError("The Copilot workspace is no longer a directory")
+    # A filesystem may immediately reuse the inode of a removed scratch directory.
+    birth = getattr(info, "st_birthtime_ns", None)
+    if birth is None and sys.platform == "linux":
+        try:
+            birth = command(["stat", "--format=%w", "--", str(workspace)],
+                            env={"PATH": os.defpath, "LC_ALL": "C", "TZ": "UTC"}, timeout=5)
+        except (WorkflowError, OSError):
+            return None
+    if birth in (None, "", "-"):
+        return None
+    return [str(workspace), info.st_dev, info.st_ino, birth]
+
+
 def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False, expected_review=None):
     overrides = read_card_settings(args).get(role, {})
     agent, model, prompt, host_mode = worker_preset(args, role, overrides)
@@ -182,8 +233,10 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
     instruction = f"{prompt}\n\nCurrent named links:\n{json.dumps(links, indent=2)}"
     thread = saved_thread(directory) if agent == "codex" and not restarting else None
     unsafe = overrides.get("unsafe", False)
-    host_mode = host_mode and not unsafe
-    sandbox = None if unsafe else worker_sandbox_policy() or DEFAULT_POLICY
+    if agent == "copilot":
+        sandbox, host_mode = copilot_mode(overrides, host_mode)
+    else:
+        sandbox = None if unsafe else worker_sandbox_policy() or DEFAULT_POLICY
     home = hermes_home()
     use_app = configured(home) or bool(thread and thread.get("github_app_required"))
     environment = dict(os.environ) if unsafe else codex_env(workspace, managed=True, named_worker=True)
@@ -194,21 +247,24 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         model_token = copilot_token(home, os.environ)
         if not unsafe:
             environment = isolated_environment(environment, github=False)
-    scratch = scratch_repository(home) if use_app else None
-    repositories = {repository_for_url(url) for url in links["repositories"]}
-    if scratch and scratch in repositories and repositories != {scratch}:
-        raise WorkflowError("Run scratch credential validation on a card with only the scratch repository target")
-    with codex_environment(environment, home, require_app=use_app,
-                           repository=scratch if scratch in repositories else None) as env:
+    repository = credential_repository(links, home, use_app)
+    with codex_environment(environment, home, require_app=use_app, repository=repository) as env:
         reviewed = candidate_heads(links, env) if role == "reviewer" else {}
         if any(reviewed.get(url) != head for url, head in (expected_review or {}).items()):
             raise WorkflowError("A PR head changed after the Developer handoff. Request a fresh review.")
         if agent == "copilot":
-            save(directory / "copilot-run.json", {"run_id": args.run_id, "host_mode": host_mode})
+            session_id = uuid4()
+            history = directory / COPILOT_HISTORY
+            history.unlink(missing_ok=True)
+            save(directory / COPILOT_RUN, {
+                "run_id": args.run_id, "role": role, "session_id": str(session_id),
+                "workspace": workspace_identity(workspace), "policy": sandbox, "host_mode": host_mode,
+                "model": model, "effort": effort, "github_app_required": use_app, "repository": repository,
+            })
             result, raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
-                                     private_paths=() if unsafe else (*private_paths(args),
-                                                                      *(home / name for name in PRIVATE_PATHS)),
-                                     environment=env, token=model_token, role=role, host_mode=host_mode, effort=effort)
+                                     private_paths=copilot_private_paths(args, home, sandbox),
+                                     environment=env, token=model_token, role=role, host_mode=host_mode, effort=effort,
+                                     session_id=session_id, history=history)
         else:
             result, raw = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
                                      thread, use_app, restarting, effort=effort)
@@ -449,12 +505,7 @@ def run(args):
             links = card_links(show["task"].get("body"))
             if role == "reviewer" and implementation_handoff(show).get("profile") in (None, args.worker):
                 raise WorkflowError("The review requires a separate recorded Developer")
-            workspace = card_scratch_workspace(args, show["task"])
-            if role == "reviewer":
-                workspace = workspace / ".review" / args.worker
-                if workspace.resolve() != workspace:
-                    raise WorkflowError("The review workspace must be inside the card workspace")
-                workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
+            workspace = workspace_for_role(args, show["task"], role, create=True)
             candidate = pending_candidate(card, show) if role == "developer" else None
             if candidate:
                 result, metadata = recover_candidate(args, show, workspace, links, candidate, run_dir)
@@ -564,12 +615,72 @@ def view_session(directory):
         print_messages(history)
 
 
+def record_copilot_takeover(args, run_id):
+    with board_write(references_db(args)) as db:
+        task = db.execute("SELECT status, current_run_id, claim_lock, worker_pid, block_kind FROM tasks WHERE id = ?",
+                          (args.card,)).fetchone()
+        if (task is None or task["status"] not in {"ready", "review", "todo", "triage", "blocked"}
+                or any(task[key] is not None for key in ("current_run_id", "claim_lock", "worker_pid"))):
+            raise WorkflowError("Copilot takeover requires an active card with no live or pending dispatch")
+        hold_card(db, args.card, task, OPERATOR_HOLD, refresh=task["block_kind"] != "needs_input")
+        board_event(db, args.card, "operator_intervened", {"worker": args.worker, "source_run": run_id})
+
+
+def take_copilot(args, directory, saved, lease):
+    if os.environ.get("HERMES_KANBAN_TASK") or os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT"):
+        raise WorkflowError("Take over a Copilot session from the project host")
+    if "session_id" not in saved:
+        raise WorkflowError("This worker has no saved Copilot conversation. Takeover requires a new managed dispatch.")
+    role = saved["role"]
+    if role not in ("developer", "reviewer"):
+        raise WorkflowError("Invalid saved Copilot worker role")
+    session_id = UUID(saved["session_id"])
+    show = read_card_data(args)
+    if show["task"]["status"] == "running":
+        raise WorkflowError("The managed worker is still live")
+    try:
+        workspace = workspace_for_role(args, show["task"], role)
+        if not saved["workspace"]:
+            raise WorkflowError("The scratch filesystem did not provide a stable directory identity")
+        if workspace_identity(workspace) != saved["workspace"]:
+            raise WorkflowError("The original Copilot workspace changed")
+    except (OSError, ValueError, WorkflowError) as error:
+        raise WorkflowError(f"The original Copilot workspace is unavailable: {error}") from error
+
+    home = hermes_home()
+    overrides = read_card_settings(args).get(role, {})
+    agent, _, _, host_mode = resolve_worker(home, args.worker, overrides)
+    policy, host_mode = copilot_mode(overrides, host_mode)
+    if agent != "copilot" or (policy, host_mode) != (saved["policy"], saved["host_mode"]):
+        raise WorkflowError("The Copilot worker policy changed since dispatch")
+    use_app = saved["github_app_required"]
+    links = card_links(show["task"].get("body"))
+    repository = credential_repository(links, home, use_app)
+    if repository != saved["repository"]:
+        raise WorkflowError("The GitHub credential scope changed since the Copilot dispatch")
+    environment = isolated_environment(codex_env(workspace, managed=True, named_worker=True), github=False)
+    environment["TERM"] = os.environ.get("TERM", "dumb")
+    with codex_environment(environment, home, require_app=use_app, repository=repository) as env:
+        return resume_copilot(workspace, saved["model"], directory, lease,
+                              policy=policy, private_paths=copilot_private_paths(args, home, policy),
+                              environment=env, token=copilot_token(home, os.environ), host_mode=host_mode,
+                              effort=saved["effort"], session_id=session_id, history=directory / COPILOT_HISTORY,
+                              on_join=partial(record_copilot_takeover, args, saved["run_id"]))
+
+
 def connect(args):
     card = card_dir(args, create=False)
     directory = worker_directory(card, args.worker)
-    if copilot := load(directory / "copilot-run.json"):
-        if args.take:
-            raise WorkflowError("Interactive session control is available for Codex workers")
+    copilot = load(directory / COPILOT_RUN)
+    if getattr(args, "forget_copilot", False):
+        if not copilot:
+            raise WorkflowError("This card has no saved Copilot dispatch for the requested worker")
+        with lock(card / "run.lock", blocking=False) as lease:
+            if lease is None:
+                raise WorkflowError("The card already has an active worker or operator session")
+            (directory / COPILOT_HISTORY).unlink(missing_ok=True)
+        return
+    if copilot and not args.take:
         run_dir = card / "runs" / str(copilot["run_id"])
         response = run_dir / "worker-response.json"
         if not response.is_file():
@@ -587,6 +698,11 @@ def connect(args):
     deadline = time.monotonic() + 15
     while True:
         with lock(card / "run.lock", blocking=False) as lease:
+            copilot = load(directory / COPILOT_RUN)
+            if copilot:
+                if lease is None:
+                    raise WorkflowError("The card already has an active worker or operator session")
+                return take_copilot(args, directory, copilot, lease)
             if lease is not None:
                 workspace = hermes_home().resolve() / "kanban" / "operator-workspaces" / args.board / args.card / args.worker
                 if workspace.resolve() != workspace:
@@ -613,8 +729,10 @@ def main():
             if name == "supersede":
                 action.add_argument("reason")
         else:
-            action.description = "View a saved worker response or live Codex transcript. Use --take for Codex control."
-            action.add_argument("--take", action="store_true", help="open an exclusive interactive Codex session")
+            action.description = "View a worker response or open an exclusive interactive session."
+            mode = action.add_mutually_exclusive_group()
+            mode.add_argument("--take", action="store_true", help="open an exclusive interactive worker session")
+            mode.add_argument("--forget-copilot", action="store_true", help="delete saved Copilot conversation state")
         action.add_argument("--board", default=os.environ.get("HERMES_KANBAN_BOARD") or "default")
     args = parser.parse_args()
     try:

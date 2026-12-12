@@ -1,5 +1,6 @@
 """Run GitHub Copilot CLI with an isolated home and native shell sandbox."""
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ from uuid import uuid4
 
 from codex_session import WorkflowError, signal_group
 from github_app import PROJECT_KEY, host_credential_location
+from kanban import write_file
 from profile_github import INSTALLATION_TOKENS
 from worker_contract import (WORKER_TIMEOUT, correct_result, reject_non_json_constant, remaining_worker_time,
                              result_schema, unique_fields)
@@ -239,15 +241,43 @@ def require_unsafe_host_mode():
         raise WorkflowError(f"Copilot device policy at {MANAGED_SETTINGS} requires sandboxing")
 
 
-def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
-                role, host_mode=False, effort=None):
-    return _run_copilot(workspace, instruction, model, run_dir, lease, policy=policy, private_paths=private_paths,
-                        environment=environment, token=token, schema=result_schema(role), timeout=WORKER_TIMEOUT,
-                        host_mode=host_mode, role=role, effort=effort)
+def redact(text, environment):
+    secrets = [environment.get(key) for key in
+               (LOGIN_TOKEN, "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")]
+    if alternate := environment.get(INSTALLATION_TOKENS):
+        secrets.extend(json.loads(alternate).values())
+    for secret in sorted(filter(None, secrets), key=len, reverse=True):
+        text = text.replace(json.dumps(secret, ensure_ascii=False)[1:-1], "[redacted]").replace(secret, "[redacted]")
+    return text
 
 
-def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
-                 schema, timeout, host_mode, role=None, effort=None):
+def session_events(config, session_id):
+    return config / "session-state" / str(session_id) / "events.jsonl"
+
+
+def read_history(path, session_id):
+    try:
+        if path.resolve(strict=True) != path or not path.is_file():
+            return None
+        history = path.read_text(encoding="utf-8")
+        events = [json.loads(line) for line in history.rstrip("\n").split("\n")]
+        start = events[0]
+        if (start["type"] == "session.start" and start["data"]["sessionId"] == str(session_id)
+                and any(event["type"] == "user.message" for event in events)):
+            return history
+    except (OSError, ValueError, IndexError, KeyError, TypeError):
+        pass
+    return None
+
+
+def retain_history(config, session_id, destination, env):
+    history = read_history(session_events(config, session_id), session_id)
+    if history is not None:
+        write_file(destination, redact(history, env))
+
+
+@contextmanager
+def copilot_launch(workspace, run_dir, *, policy, private_paths, environment, token, host_mode, interactive=False):
     unsafe = policy is None
     native_sandbox = not unsafe and not host_mode
     if unsafe:
@@ -261,8 +291,10 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
         cwd = private / "launch"
         cwd.mkdir(mode=0o700)
         env = dict(environment) if unsafe else isolated_environment(environment, github=True)
+        if "TERM" in environment:
+            env["TERM"] = environment["TERM"]
         env["COPILOT_HOME"] = str(private / "copilot")
-        if not unsafe:
+        if not unsafe or interactive:
             env.update(HOME=str(private), COPILOT_CACHE_HOME=str(private / "cache"),
                        GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
             # Keep Git discovery in both the neutral launch directory and the card workspace.
@@ -280,28 +312,49 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
             settings["sandbox"] = {"enabled": False}
         # CLI folder trust and session-selection flags cannot be combined. Remember
         # trust only in this dispatch's private home so it applies to resume too.
-        (config / "config.json").write_text(json.dumps({"trustedFolders": [str(cwd)]}), encoding="utf-8")
+        (config / "config.json").write_text(json.dumps({
+            "trustedFolders": [str(cwd)], "remoteExport": False, "memory": False,
+        }), encoding="utf-8")
         (config / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
         env[LOGIN_TOKEN] = token
+        yield cwd, config, env, binary, native_sandbox
+
+
+def copilot_command(binary, model, effort, native_sandbox):
+    command = [binary, "--model", model, "--no-auto-update", "--no-bash-env", "--no-color",
+               "--no-custom-instructions", "--disable-builtin-mcps", "--disable-mcp-server=computer-use",
+               "--sync-session=off", "--log-level=none", "--available-tools=bash",
+               f"--secret-env-vars={LOGIN_TOKEN}"]
+    if native_sandbox:
+        require_managed_sandbox()
+        command.extend(("--sandbox", "--disallow-temp-dir"))
+    if effort is not None:
+        command.extend(("--reasoning-effort", effort))
+    return command
+
+
+def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
+                role, host_mode=False, effort=None, session_id=None, history=None):
+    return _run_copilot(workspace, instruction, model, run_dir, lease, policy=policy, private_paths=private_paths,
+                        environment=environment, token=token, schema=result_schema(role), timeout=WORKER_TIMEOUT,
+                        host_mode=host_mode, role=role, effort=effort, session_id=session_id or uuid4(), history=history)
+
+
+def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
+                 schema, timeout, host_mode, role=None, effort=None, session_id=None, history=None):
+    with copilot_launch(workspace, run_dir, policy=policy, private_paths=private_paths, environment=environment,
+                        token=token, host_mode=host_mode) as (cwd, config, env, binary, native_sandbox):
         prompt = (
             f"Your final response must conform to this JSON schema:\n{json.dumps(schema)}\n\n"
             f"{instruction}\n\nUse the shell tool with {shlex.quote(str(workspace))} as your working directory "
             "for all card work. Read repository instructions there. Return exactly one JSON object with the result, "
             "with no Markdown fences or surrounding prose."
         )
-        command = [binary, "--model", model, "--silent", "--stream=off",
-                   "--no-ask-user", "--no-auto-update", "--no-bash-env", "--no-color", "--no-custom-instructions",
-                   "--disable-builtin-mcps", "--disable-mcp-server=computer-use", "--sync-session=off",
-                   "--available-tools=bash", f"--secret-env-vars={LOGIN_TOKEN}"]
-        if native_sandbox:
-            command.extend(("--sandbox", "--disallow-temp-dir"))
-            require_managed_sandbox()
-        else:
+        command = copilot_command(binary, model, effort, native_sandbox)
+        command.extend(("--silent", "--stream=off", "--no-ask-user"))
+        if not native_sandbox:
             command.append("--output-format=json")
-        if effort is not None:
-            command.extend(("--reasoning-effort", effort))
         log = run_dir / "copilot.log"
-        session_id = uuid4() if role else None
         deadline = time.monotonic() + timeout
 
         def turn(message, *, correction=False):
@@ -333,11 +386,12 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                     # Close processes before allowing another dispatch to acquire the card lease.
                     signal_group(process.pid, signal.SIGKILL)
                     process.wait()
-            raw = raw.replace(token.encode(), b"[redacted]").strip()
-            diagnostics = errors.replace(token.encode(), b"[redacted]").decode("utf-8", errors="replace")
+            raw = redact(raw.decode("utf-8", errors="surrogateescape"), env).strip()
+            raw_bytes = raw.encode("utf-8", errors="surrogateescape")
+            diagnostics = redact(errors.decode("utf-8", errors="replace"), env)
             with log.open("a" if correction else "w", encoding="utf-8") as file:
                 file.write(diagnostics)
-            combined = diagnostics + "\n" + raw.decode("utf-8", errors="replace")
+            combined = diagnostics + "\n" + raw
             if SANDBOX_ERROR.search(diagnostics) or process.returncode and SANDBOX_ERROR.search(combined):
                 raise WorkflowError(f"GitHub Copilot CLI could not establish managed isolation. See {log}")
             if process.returncode:
@@ -348,11 +402,72 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                     raise WorkflowError(f"GitHub Copilot CLI authentication failed. Check {LOGIN_TOKEN}. See {log}")
                 raise WorkflowError(f"GitHub Copilot CLI exited with status {process.returncode}. See {log}")
             if not native_sandbox:
-                return copilot_host_response(raw).replace(token, "[redacted]")
-            return raw
+                return redact(copilot_host_response(raw_bytes), env)
+            return raw_bytes
 
-        raw = turn(prompt)
-        return correct_result(raw, role, lambda message: turn(message, correction=True)) if role else raw
+        try:
+            raw = turn(prompt)
+            return correct_result(raw, role, lambda message: turn(message, correction=True)) if role else raw
+        finally:
+            if history is not None:
+                retain_history(config, session_id, history, env)
+
+
+def resume_copilot(workspace, model, run_dir, lease, *, policy, private_paths, environment, token, host_mode,
+                   effort, session_id, history, on_join):
+    saved = read_history(history, session_id)
+    if saved is None:
+        raise WorkflowError("The saved Copilot conversation is missing or invalid")
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise WorkflowError("Copilot takeover requires an interactive terminal")
+    with copilot_launch(workspace, run_dir, policy=policy, private_paths=private_paths, environment=environment,
+                        token=token, host_mode=host_mode, interactive=True) as (cwd, config, env, binary, native_sandbox):
+        write_file(session_events(config, session_id), saved)
+        command = copilot_command(binary, model, effort, native_sandbox)
+        command.extend((f"--resume={session_id}", "--mode=interactive", "--allow-tool=shell"))
+        if host_mode:
+            command = host_copilot_command(command, env, private_paths)
+
+        def disconnected(number, _frame):
+            raise InterruptedError(number)
+
+        with terminal_signal_handlers(disconnected):
+            on_join()
+            print(f"Copilot workspace {workspace}. Use it as the shell working directory. "
+                  "Record decisions in the linked issue or PR and requeue the card after exit.", flush=True)
+            with subprocess.Popen(command, cwd=cwd, env=env, pass_fds=(lease.fileno(),)) as process:
+                try:
+                    status = process.wait()
+                except InterruptedError as error:
+                    stop_terminal(process)
+                    status = 128 + error.args[0]
+                except KeyboardInterrupt:
+                    stop_terminal(process)
+                    status = 130
+                finally:
+                    retain_history(config, session_id, history, env)
+        if status and status < 128:
+            raise WorkflowError(f"Interactive Copilot exited with status {status}")
+        return status if status >= 0 else 128 - status
+
+
+@contextmanager
+def terminal_signal_handlers(handler):
+    previous = {number: signal.signal(number, handler) for number in (signal.SIGHUP, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for number, original in previous.items():
+            signal.signal(number, original)
+
+
+def stop_terminal(process):
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
 
 
 def preflight_copilot(model, *, policy, private_paths, environment, token, host_mode=False):
