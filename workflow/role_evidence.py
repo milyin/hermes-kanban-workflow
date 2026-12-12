@@ -204,8 +204,10 @@ def delivery_handoff(card, routing):
         raise WorkflowError("Recovering a routing-only handoff requires a settled Done or Archived card")
 
     events = card["events"]
-    claims = {event["run_id"]: event.get("payload") or {} for event in events
-              if event["kind"] == "claimed"}
+    claims = {}
+    for event in events:
+        if event["kind"] == "claimed":
+            claims.setdefault(event["run_id"], []).append(event)
     requests = [event for event in events if event["kind"] == "review_requested"]
     route = requests[-1] if requests else {}
     profiles = route.get("payload") or {}
@@ -227,20 +229,27 @@ def delivery_handoff(card, routing):
         raise WorkflowError("The recorded reviewer completion is no longer the latest run")
     retries = []
     for run in runs[1:]:
+        run_claims = claims.get(run["id"], [])
         if run.get("outcome") not in {"review", "review_requested"}:
-            if run.get("profile") != reviewer or claims.get(run["id"], {}).get("source_status") != "review":
+            if (run.get("profile") != reviewer or len(run_claims) != 1
+                    or (run_claims[0].get("payload") or {}).get("source_status") != "review"):
                 raise WorkflowError("A later run may have superseded the delivery handoff")
             continue
         if run["id"] > routing["id"]:
             raise WorkflowError("A later run may have superseded the delivery handoff")
         request = recorded_request(run)
         if run.get("metadata") not in (None, {}):
-            later = events[events.index(request) + 1:]
+            request_index = events.index(request)
+            # Native implementation claims omit source_status. Review claims explicitly record it.
+            if (len(run_claims) != 1 or run_claims[0] not in events[:request_index]
+                    or (run_claims[0].get("payload") or {}).get("source_status") not in {None, "ready"}):
+                raise WorkflowError("The recovered delivery handoff has no unique implementation claim")
+            later = events[request_index + 1:]
             later_requests = [event for event in later if event["kind"] == "review_requested"]
             if later_requests != retries[::-1] or any(event["kind"] == "changes_requested" for event in later):
                 raise WorkflowError("A later review transition may have superseded the delivery handoff")
             return run
-        if run["id"] in claims or run.get("started_at") != run["ended_at"]:
+        if run_claims or run.get("started_at") != run["ended_at"]:
             raise WorkflowError("The metadata-less request is not a routing-only run")
         retries.append(request)
     raise WorkflowError("No verified delivery handoff precedes the routing-only request")

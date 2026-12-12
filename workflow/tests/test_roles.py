@@ -67,6 +67,7 @@ def retried_review_card():
         {"kind": "blocked", "run_id": 2, "payload": {"source_status": "review"}},
         {**requested, "run_id": 3},
     ]
+    card["events"].insert(0, {"kind": "claimed", "run_id": delivery["id"], "payload": {}})
     card["runs"][1:1] = [
         {"id": 3, "profile": "developer", "outcome": "review_requested",
          "metadata": None, "started_at": 3, "ended_at": 3},
@@ -171,8 +172,9 @@ class RolesTest(unittest.TestCase):
                              "started_at": 2, "ended_at": 3})
         card["runs"][0]["id"] = 5
         card["runs"][1].update(id=4, started_at=4, ended_at=4)
-        request = card["events"][3]
-        card["events"][3:4] = [request, {**request, "run_id": 4}]
+        request = card["events"][4]
+        claim = {"kind": "claimed", "run_id": 3, "payload": {}}
+        card["events"][4:5] = [claim, request, {**request, "run_id": 4}]
         card["events"][-2]["run_id"] = card["events"][-1]["run_id"] = 5
         with patch.object(role_evidence, "pull_request") as pull:
             with self.assertRaisesRegex(WorkflowError, "different PR heads"):
@@ -184,6 +186,13 @@ class RolesTest(unittest.TestCase):
         })):
             self.assertEqual({URL: (URL, OLD_HEAD)}, role_evidence.all_reviewed_prs(card))
 
+        card["events"].remove(claim)
+        card["runs"][0]["metadata"]["approved_prs"][URL] = HEAD
+        with patch.object(role_evidence, "pull_request") as pull:
+            with self.assertRaisesRegex(WorkflowError, "no unique implementation claim"):
+                role_evidence.all_reviewed_prs(card)
+            pull.assert_not_called()
+
     def test_recovered_delivery_requires_exact_live_pr_and_unambiguous_history(self):
         for field, value in (("headRefOid", OLD_HEAD), ("baseRefName", "other"), ("state", "CLOSED")):
             with self.subTest(field=field):
@@ -193,7 +202,8 @@ class RolesTest(unittest.TestCase):
                         self.assertRaisesRegex(WorkflowError, "recovered delivery handoff"):
                     role_evidence.all_reviewed_prs(retried_review_card())
 
-        for scenario in ("missing base", "extra PR", "claimed retry", "changed provenance", "changes requested"):
+        for scenario in ("missing base", "extra PR", "claimed retry", "non-implementation claim",
+                         "duplicate claim", "changed provenance", "changes requested"):
             with self.subTest(scenario=scenario), patch.object(role_evidence, "pull_request") as pull:
                 card = retried_review_card()
                 pulls = card["runs"][-1]["metadata"]["pull_requests"]
@@ -203,8 +213,12 @@ class RolesTest(unittest.TestCase):
                     pulls.append({**pulls[0], "pr_url": URL.replace("/42", "/43")})
                 elif scenario == "claimed retry":
                     card["events"].insert(3, {"kind": "claimed", "run_id": 3, "payload": {"source_status": "ready"}})
+                elif scenario == "non-implementation claim":
+                    card["events"][0]["payload"]["source_status"] = "review"
+                elif scenario == "duplicate claim":
+                    card["events"].insert(0, deepcopy(card["events"][0]))
                 elif scenario == "changed provenance":
-                    card["events"][0]["payload"] = {"implementer": "other", "reviewer": "reviewer"}
+                    card["events"][1]["payload"] = {"implementer": "other", "reviewer": "reviewer"}
                 else:
                     card["events"].insert(3, {"kind": "changes_requested", "run_id": 2})
                 with self.assertRaises(WorkflowError):
