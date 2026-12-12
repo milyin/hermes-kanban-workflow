@@ -11,10 +11,13 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
+from uuid import uuid4
 
 from codex_session import WorkflowError, signal_group
 from profile_github import INSTALLATION_TOKENS
-from worker_contract import unique_fields
+from worker_contract import (WORKER_TIMEOUT, correct_result, reject_non_json_constant, remaining_worker_time,
+                             result_schema, unique_fields)
 from worker_sandbox import validate_policy
 
 
@@ -25,10 +28,6 @@ SANDBOX_ERROR = re.compile(
     r"sandbox[^\n]*(?:unavailable|unsupported|not supported|not enabled|failed to (?:start|initialize))",
     re.IGNORECASE,
 )
-
-
-def reject_non_json_constant(value):
-    raise ValueError(f"Invalid JSON constant {value}")
 
 
 def require_managed_sandbox():
@@ -124,7 +123,7 @@ def isolated_environment(environment, *, github):
             github and key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
 
 
-def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token, schema):
+def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token, role):
     with tempfile.TemporaryDirectory(prefix="copilot-", dir=run_dir) as directory:
         private = Path(directory)
         # Trust only the empty launch directory. Repository config inside the card workspace
@@ -146,33 +145,49 @@ def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, privat
         prompt = (
             f"{instruction}\n\nUse the shell tool with {shlex.quote(str(workspace))} as your working directory "
             "for all card work. Read repository instructions there. End with exactly one JSON object "
-            f"matching this schema, with no Markdown fences or surrounding prose:\n{json.dumps(schema)}"
+            f"matching this schema, with no Markdown fences or surrounding prose:\n{json.dumps(result_schema(role))}"
         )
-        command = [binary, "--prompt", prompt, "--model", model, "--silent", "--stream=off",
+        command = [binary, "--model", model, "--silent", "--stream=off",
                    "--no-ask-user", "--no-auto-update", "--no-bash-env", "--no-color", "--no-custom-instructions",
                    "--disable-builtin-mcps", "--disable-mcp-server=computer-use", "--sync-session=off",
                    "--trust-folder", "--sandbox", "--disallow-temp-dir", "--available-tools=bash",
-                   "--allow-tool=shell", f"--secret-env-vars={LOGIN_TOKEN}"]
+                   f"--secret-env-vars={LOGIN_TOKEN}"]
         require_managed_sandbox()
         log = run_dir / "copilot.log"
-        with log.open("wb") as errors, subprocess.Popen(
-            command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=errors, start_new_session=True, pass_fds=(lease.fileno(),),
-        ) as process:
-            try:
-                raw, _ = process.communicate(timeout=780)
-            except subprocess.TimeoutExpired as error:
-                raise WorkflowError(f"GitHub Copilot CLI timed out. See {log}") from error
-            finally:
-                # Close processes before allowing another dispatch to acquire the card lease.
-                signal_group(process.pid, signal.SIGKILL)
-                process.wait()
-        with log.open(encoding="utf-8", errors="replace") as errors:
-            diagnostics = errors.read(65536)
-        if SANDBOX_ERROR.search(diagnostics):
-            raise WorkflowError(f"GitHub Copilot CLI could not establish managed isolation. See {log}")
-        if process.returncode:
-            if re.search(r"authenticat|not logged in|sign.in|401", diagnostics, re.IGNORECASE):
-                raise WorkflowError(f"GitHub Copilot CLI authentication failed. Check {LOGIN_TOKEN}. See {log}")
-            raise WorkflowError(f"GitHub Copilot CLI exited with status {process.returncode}. See {log}")
-        return raw.decode("utf-8", errors="replace").strip()
+        session_id = uuid4()
+        deadline = time.monotonic() + WORKER_TIMEOUT
+
+        def turn(message, *, correction=False):
+            remaining_worker_time(deadline)
+            options = ([f"--resume={session_id}", "--deny-tool=shell"] if correction
+                       else [f"--session-id={session_id}", "--allow-tool=shell"])
+            turn_env = env if not correction else {
+                **isolated_environment(env, github=False),
+                **{key: env[key] for key in ("HOME", "COPILOT_HOME", "COPILOT_CACHE_HOME", LOGIN_TOKEN)},
+            }
+            with log.open("ab+" if correction else "wb+") as errors:
+                errors.seek(0, os.SEEK_END)
+                offset = errors.tell()
+                with subprocess.Popen(
+                    [*command, *options, "--prompt", message], cwd=cwd, env=turn_env, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=errors, start_new_session=True, pass_fds=(lease.fileno(),),
+                ) as process:
+                    try:
+                        raw, _ = process.communicate(timeout=remaining_worker_time(deadline))
+                    except subprocess.TimeoutExpired as error:
+                        raise WorkflowError(f"GitHub Copilot CLI timed out. See {log}") from error
+                    finally:
+                        # Close processes before allowing another dispatch to acquire the card lease.
+                        signal_group(process.pid, signal.SIGKILL)
+                        process.wait()
+                errors.seek(offset)
+                diagnostics = errors.read(65536).decode("utf-8", errors="replace")
+            if SANDBOX_ERROR.search(diagnostics):
+                raise WorkflowError(f"GitHub Copilot CLI could not establish managed isolation. See {log}")
+            if process.returncode:
+                if re.search(r"authenticat|not logged in|sign.in|401", diagnostics, re.IGNORECASE):
+                    raise WorkflowError(f"GitHub Copilot CLI authentication failed. Check {LOGIN_TOKEN}. See {log}")
+                raise WorkflowError(f"GitHub Copilot CLI exited with status {process.returncode}. See {log}")
+            return raw
+
+        return correct_result(turn(prompt), role, lambda prompt: turn(prompt, correction=True))

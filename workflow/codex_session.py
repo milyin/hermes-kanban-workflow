@@ -210,7 +210,7 @@ class CodexClient:
             raise WorkflowError("The Codex thread already has an active turn")
         return self.thread_id
 
-    def start_turn(self, workspace, model, instruction):
+    def start_turn(self, workspace, model, instruction, *, timeout=45):
         turn = self.request("turn/start", {
             "threadId": self.thread_id,
             "model": model,
@@ -218,15 +218,15 @@ class CodexClient:
             "input": [{"type": "text", "text": instruction}],
             "approvalPolicy": "never",
             "outputSchema": self.output_schema,
-        })["turn"]
+        }, timeout=timeout)["turn"]
         if turn["id"] not in self.completed:
             self.active.add(turn["id"])
         return turn["id"]
 
-    def settled(self):
+    def settled(self, *, timeout=45):
         if self.active:
             return False
-        thread = self.request("thread/read", {"threadId": self.thread_id})["thread"]
+        thread = self.request("thread/read", {"threadId": self.thread_id}, timeout=timeout)["thread"]
         return not self.active and thread.get("status", {}).get("type") in ("idle", "systemError")
 
     def conversation(self, initial_turn):

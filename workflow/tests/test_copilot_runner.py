@@ -10,7 +10,6 @@ from unittest.mock import patch
 import copilot_runner
 import worker
 from codex_session import WorkflowError
-from worker_contract import result_schema
 from worker_sandbox import DEFAULT_POLICY
 from workprompts import WORKPROMPTS_ROOT_FILE
 
@@ -108,9 +107,46 @@ print(json.dumps({{"status": "blocked", "links": None, "reason": "Synthetic resp
 
     def run_copilot(self):
         with (self.run_dir / "lease").open("w") as lease:
-            copilot_runner.run_copilot(self.workspace, "", "model", self.run_dir, lease, policy=DEFAULT_POLICY,
-                                       private_paths=(), environment=self.env,
-                                       token=self.env.get("COPILOT_GITHUB_TOKEN", ""), schema=result_schema("developer"))
+            return copilot_runner.run_copilot(
+                self.workspace, "Original task", "model", self.run_dir, lease, policy=DEFAULT_POLICY,
+                private_paths=(), environment=self.env, token=self.env.get("COPILOT_GITHUB_TOKEN", ""), role="developer",
+            )
+
+    def test_format_correction_continues_the_isolated_session_without_shell_permission(self):
+        publication = self.workspace / "published"
+        self.env["GH_TOKEN"] = "synthetic-publication-token"
+        self.executable("copilot", f"""#!{sys.executable}
+import json
+import os
+from pathlib import Path
+import sys
+
+if "--version" in sys.argv:
+    print("GitHub Copilot CLI 1.0.124.")
+    raise SystemExit(0)
+session = Path(os.environ["COPILOT_HOME"]) / "synthetic-session"
+prompt = sys.argv[sys.argv.index("--prompt") + 1]
+result = {{"status": "blocked", "links": None, "reason": "Synthetic blocker" + chr(10) + "Second line"}}
+resume = next((arg.removeprefix("--resume=") for arg in sys.argv if arg.startswith("--resume=")), None)
+if resume:
+    assert session.read_text() == resume
+    assert "--deny-tool=shell" in sys.argv and "--allow-tool=shell" not in sys.argv
+    assert "--available-tools=bash" in sys.argv
+    assert "GH_TOKEN" not in os.environ
+    assert "Invalid control character" in prompt and "Expected schema:" in prompt
+    assert "Original task" not in prompt and "Synthetic blocker" not in prompt
+    print(json.dumps(result))
+else:
+    assert "Original task" in prompt and "--allow-tool=shell" in sys.argv
+    assert not session.exists()
+    session.write_text(next(arg.removeprefix("--session-id=") for arg in sys.argv if arg.startswith("--session-id=")))
+    with Path({str(publication)!r}).open("x") as marker:
+        marker.write("one synthetic publication")
+    print(json.dumps(result).replace(r"\\n", chr(10)))
+""")
+        result, _ = self.run_copilot()
+        self.assertEqual({"status": "blocked", "links": None, "reason": "Synthetic blocker\nSecond line"}, result)
+        self.assertEqual("one synthetic publication", publication.read_text())
 
     def test_missing_cli_and_missing_token_fail_before_running_a_prompt(self):
         token = self.env.pop("COPILOT_GITHUB_TOKEN")
