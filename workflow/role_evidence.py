@@ -196,6 +196,9 @@ def handoff_pr_url(item):
 
 def delivery_handoff(card, routing):
     """Resolve legacy routing-only review requests without changing board history."""
+    route = last_event(card, "review_requested")
+    if route and route.get("run_id") is None:
+        raise WorkflowError("The latest review request has no run ID to establish delivery provenance")
     if not routing or routing.get("metadata") not in (None, {}):
         return routing
     task = card["task"]
@@ -209,7 +212,6 @@ def delivery_handoff(card, routing):
         if event["kind"] == "claimed":
             claims.setdefault(event["run_id"], []).append(event)
     requests = [event for event in events if event["kind"] == "review_requested"]
-    route = requests[-1] if requests else {}
     profiles = route.get("payload") or {}
     implementer, reviewer = profiles.get("implementer"), profiles.get("reviewer")
     if not implementer or not reviewer or implementer == reviewer or route.get("run_id") != routing["id"]:
