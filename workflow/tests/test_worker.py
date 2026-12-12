@@ -43,13 +43,43 @@ class WorkerContractTest(unittest.TestCase):
         with self.assertRaisesRegex(WorkflowError, "changed while"):
             replace_card_links(body, links, links)
 
-    def test_rejects_task_text_masquerading_as_links_or_result(self):
-        for raw in ('{"status":"ready","links":null,"reason":null,"scope":"extra"}',
-                    '{"status":"approved","links":null,"reason":null}',
-                    '{"status":"ready","links":{"issues":["https://example.com/issues/1"]},"reason":null}'):
-            with self.subTest(raw=raw), self.assertRaises(WorkflowError):
-                parse_result(raw, "developer")
-        self.assertEqual("approved", parse_result('{"status":"approved","links":null,"reason":null}', "reviewer")["status"])
+    def test_result_links_require_complete_replacements_for_both_roles(self):
+        complete = {"repositories": [], "issues": [ISSUE], "pull_requests": [PR], "wiki_pages": []}
+        for role, status in (("developer", "ready"), ("reviewer", "approved")):
+            with self.subTest(role=role):
+                result = {"status": status, "links": None, "reason": None}
+                self.assertEqual(result, parse_result(json.dumps(result), role))
+                result["links"] = complete
+                self.assertEqual(result, parse_result(json.dumps(result), role))
+
+                for missing in complete:
+                    links = {name: urls for name, urls in complete.items() if name != missing}
+                    with self.subTest(missing=missing), self.assertRaisesRegex(WorkflowError, "exactly these arrays"):
+                        parse_result(json.dumps({**result, "links": links}), role)
+
+                for links in ([], {**complete, "scope": []}, {**complete, "issues": ISSUE},
+                              {**complete, "pull_requests": [2]}, {**complete, "issues": ["https://example.com"]},
+                              dict.fromkeys(complete, [])):
+                    with self.subTest(links=links), self.assertRaises(WorkflowError):
+                        parse_result(json.dumps({**result, "links": links}), role)
+
+    def test_result_fields_and_blocked_rules(self):
+        result = {"status": "blocked", "links": None, "reason": "Synthetic blocker"}
+        for role, status in (("developer", "ready"), ("reviewer", "approved")):
+            with self.subTest(role=role):
+                self.assertEqual(result, parse_result(json.dumps(result), role))
+                for missing in result:
+                    malformed = {name: value for name, value in result.items() if name != missing}
+                    with self.subTest(missing=missing), self.assertRaises(WorkflowError):
+                        parse_result(json.dumps(malformed), role)
+                for malformed in ({**result, "scope": "extra"}, {**result, "status": []},
+                                  {**result, "status": status, "reason": "Unexpected reason"},
+                                  {**result, "reason": 1}, {**result, "reason": " "},
+                                  {**result, "links": card_links(BODY)}):
+                    with self.subTest(malformed=malformed), self.assertRaises(WorkflowError):
+                        parse_result(json.dumps(malformed), role)
+        with self.assertRaises(WorkflowError):
+            parse_result('{"status":"approved","links":null,"reason":null}', "developer")
 
 
 class WorkerRunTest(unittest.TestCase):
