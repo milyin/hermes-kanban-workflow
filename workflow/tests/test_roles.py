@@ -54,6 +54,27 @@ def reviewed_card(implementer="developer", reviewer="reviewer"):
     }
 
 
+def retried_review_card():
+    card = reviewed_card()
+    completed, delivery = card["runs"]
+    delivery.update(ended_at=1)
+    delivery["metadata"]["pull_requests"][0].update(head_sha=HEAD, base_branch="develop")
+    completed["id"] = 4
+    requested, claimed, completion = card["events"]
+    claimed["run_id"] = completion["run_id"] = 4
+    card["events"][1:1] = [
+        {"kind": "claimed", "run_id": 2, "payload": {"source_status": "review"}},
+        {"kind": "blocked", "run_id": 2, "payload": {"source_status": "review"}},
+        {**requested, "run_id": 3},
+    ]
+    card["runs"][1:1] = [
+        {"id": 3, "profile": "developer", "outcome": "review_requested",
+         "metadata": None, "started_at": 3, "ended_at": 3},
+        {"id": 2, "profile": "reviewer", "outcome": "blocked"},
+    ]
+    return card
+
+
 def project_app_settings(path, repository="example/shared", *, slug="workflow-app"):
     settings = {"app_id": "123", "slug": slug, "repositories": [repository]}
     roles.save(path, settings)
@@ -129,9 +150,70 @@ class RolesTest(unittest.TestCase):
         with self.assertRaisesRegex(WorkflowError, "independent reviewer"):
             role_evidence.latest_review(card)
 
+    def test_notify_merges_validates_a_settled_routing_retry_without_rewriting_history(self):
+        card = retried_review_card()
+        original = deepcopy(card)
+        args = role_evidence.parser().parse_args(["notify-merges", "t_a"])
+        live = {"headRefOid": HEAD, "baseRefName": "develop", "state": "OPEN"}
+        with patch.object(role_evidence, "policy", return_value=MANIFEST), \
+                patch.object(role_evidence, "show", return_value=card), \
+                patch.object(role_evidence, "lock", return_value=nullcontext()), \
+                patch.object(role_evidence, "pull_request", return_value=("example/project", "42", live)):
+            self.assertEqual({"status": "checked", "notified": []}, args.handler(args))
+        self.assertEqual(original, card)
+
+    def test_newer_delivery_is_authoritative_even_when_followed_by_a_routing_retry(self):
+        card = retried_review_card()
+        card["runs"].append({"id": 3, "profile": "developer", "outcome": "review_requested",
+                             "metadata": {"pull_requests": [{
+                                 "pr_url": URL, "head_sha": OLD_HEAD, "base_branch": "develop",
+                             }]},
+                             "started_at": 2, "ended_at": 3})
+        card["runs"][0]["id"] = 5
+        card["runs"][1].update(id=4, started_at=4, ended_at=4)
+        request = card["events"][3]
+        card["events"][3:4] = [request, {**request, "run_id": 4}]
+        card["events"][-2]["run_id"] = card["events"][-1]["run_id"] = 5
+        with patch.object(role_evidence, "pull_request") as pull:
+            with self.assertRaisesRegex(WorkflowError, "different PR heads"):
+                role_evidence.all_reviewed_prs(card)
+        pull.assert_not_called()
+        card["runs"][0]["metadata"]["approved_prs"][URL] = OLD_HEAD
+        with patch.object(role_evidence, "pull_request", return_value=("example/project", "42", {
+            "headRefOid": OLD_HEAD, "baseRefName": "develop", "state": "OPEN",
+        })):
+            self.assertEqual({URL: (URL, OLD_HEAD)}, role_evidence.all_reviewed_prs(card))
+
+    def test_recovered_delivery_requires_exact_live_pr_and_unambiguous_history(self):
+        for field, value in (("headRefOid", OLD_HEAD), ("baseRefName", "other"), ("state", "CLOSED")):
+            with self.subTest(field=field):
+                live = {"headRefOid": HEAD, "baseRefName": "develop", "state": "OPEN"}
+                live[field] = value
+                with patch.object(role_evidence, "pull_request", return_value=("example/project", "42", live)), \
+                        self.assertRaisesRegex(WorkflowError, "recovered delivery handoff"):
+                    role_evidence.all_reviewed_prs(retried_review_card())
+
+        for scenario in ("missing base", "extra PR", "claimed retry", "changed provenance", "changes requested"):
+            with self.subTest(scenario=scenario), patch.object(role_evidence, "pull_request") as pull:
+                card = retried_review_card()
+                pulls = card["runs"][-1]["metadata"]["pull_requests"]
+                if scenario == "missing base":
+                    del pulls[0]["base_branch"]
+                elif scenario == "extra PR":
+                    pulls.append({**pulls[0], "pr_url": URL.replace("/42", "/43")})
+                elif scenario == "claimed retry":
+                    card["events"].insert(3, {"kind": "claimed", "run_id": 3, "payload": {"source_status": "ready"}})
+                elif scenario == "changed provenance":
+                    card["events"][0]["payload"] = {"implementer": "other", "reviewer": "reviewer"}
+                else:
+                    card["events"].insert(3, {"kind": "changes_requested", "run_id": 2})
+                with self.assertRaises(WorkflowError):
+                    role_evidence.all_reviewed_prs(card)
+                pull.assert_not_called()
+
     def test_conflict_handoff_requires_reviewed_head_and_approved_live_base(self):
         card = reviewed_card()
-        card["runs"][1]["metadata"]["pull_requests"][0].update(head_sha=OLD_HEAD, base_branch="main")
+        card["runs"][1]["metadata"]["pull_requests"][0].update(head_sha=HEAD, base_branch="develop")
         args = SimpleNamespace(card="t_a", url=URL)
         candidate = {"headRefOid": HEAD, "baseRefName": "develop", "state": "OPEN", "mergeable": "CONFLICTING"}
         with patch.object(role_evidence, "policy", return_value=MANIFEST), patch.object(role_evidence, "show", return_value=card), \

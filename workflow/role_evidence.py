@@ -194,12 +194,104 @@ def handoff_pr_url(item):
     return item.get("pr_url") or item.get("url")
 
 
+def delivery_handoff(card, routing):
+    """Resolve legacy routing-only review requests without changing board history."""
+    if not routing or routing.get("metadata") not in (None, {}):
+        return routing
+    task = card["task"]
+    if (task["status"] not in {"done", "archived"} or task.get("claim_lock")
+            or task.get("current_run_id") is not None or task.get("worker_pid") is not None):
+        raise WorkflowError("Recovering a routing-only handoff requires a settled Done or Archived card")
+
+    events = card["events"]
+    claims = {event["run_id"]: event.get("payload") or {} for event in events
+              if event["kind"] == "claimed"}
+    requests = [event for event in events if event["kind"] == "review_requested"]
+    route = requests[-1] if requests else {}
+    profiles = route.get("payload") or {}
+    implementer, reviewer = profiles.get("implementer"), profiles.get("reviewer")
+    if not implementer or not reviewer or implementer == reviewer or route.get("run_id") != routing["id"]:
+        raise WorkflowError("The routing-only request has no independent review provenance")
+
+    def recorded_request(run):
+        matches = [event for event in requests if event.get("run_id") == run["id"]]
+        if len(matches) != 1 or run.get("profile") != implementer or run.get("ended_at") is None:
+            raise WorkflowError("The review handoff has ambiguous or incomplete run provenance")
+        payload = matches[0].get("payload") or {}
+        if (payload.get("implementer"), payload.get("reviewer")) != (implementer, reviewer):
+            raise WorkflowError("The review handoff changed its recorded implementer or reviewer")
+        return matches[0]
+
+    runs = sorted(card["runs"], key=lambda run: run["id"], reverse=True)
+    if runs[0]["id"] != completion_event(card)["run_id"] or runs[0].get("profile") != reviewer:
+        raise WorkflowError("The recorded reviewer completion is no longer the latest run")
+    retries = []
+    for run in runs[1:]:
+        if run.get("outcome") not in {"review", "review_requested"}:
+            if run.get("profile") != reviewer or claims.get(run["id"], {}).get("source_status") != "review":
+                raise WorkflowError("A later run may have superseded the delivery handoff")
+            continue
+        if run["id"] > routing["id"]:
+            raise WorkflowError("A later run may have superseded the delivery handoff")
+        request = recorded_request(run)
+        if run.get("metadata") not in (None, {}):
+            later = events[events.index(request) + 1:]
+            later_requests = [event for event in later if event["kind"] == "review_requested"]
+            if later_requests != retries[::-1] or any(event["kind"] == "changes_requested" for event in later):
+                raise WorkflowError("A later review transition may have superseded the delivery handoff")
+            return run
+        if run["id"] in claims or run.get("started_at") != run["ended_at"]:
+            raise WorkflowError("The metadata-less request is not a routing-only run")
+        retries.append(request)
+    raise WorkflowError("No verified delivery handoff precedes the routing-only request")
+
+
+def recovered_prs(metadata):
+    pulls = metadata.get("pull_requests", [])
+    if not isinstance(pulls, list):
+        raise WorkflowError("The recovered handoff has invalid PR metadata")
+    candidates = {}
+    for item in pulls or [metadata]:
+        if not isinstance(item, dict):
+            raise WorkflowError("The recovered handoff has invalid PR metadata")
+        url = handoff_pr_url(item)
+        head, base = item.get("head_sha"), item.get("base_branch")
+        if (not isinstance(url, str) or not PR_PATTERN.fullmatch(url)
+                or not isinstance(head, str) or not SHA.fullmatch(head)
+                or not isinstance(base, str) or not base.strip()):
+            raise WorkflowError("The recovered handoff lacks a complete PR identity, head or base")
+        key = url.rstrip("/").lower()
+        if key in candidates:
+            raise WorkflowError("The recovered handoff has duplicate PR identities")
+        candidates[key] = (head, base)
+    url = metadata.get("pr_url")
+    if url and (not isinstance(url, str) or candidates.get(url.rstrip("/").lower()) != (
+        metadata.get("head_sha"), metadata.get("base_branch")
+    )):
+        raise WorkflowError("The recovered handoff has conflicting PR metadata")
+    return candidates
+
+
+def verify_recovered_prs(candidates, inputs):
+    if {key: head for key, (head, _) in candidates.items()} != {key: head for key, (_, head) in inputs.items()}:
+        raise WorkflowError("The recovered delivery handoff differs from the exact reviewer-approved PR set or head")
+    for key, (url, head) in inputs.items():
+        _, _, pr = pull_request(url)
+        if (pr["state"] not in {"OPEN", "MERGED"} or pr["headRefOid"] != head
+                or pr["baseRefName"] != candidates[key][1]):
+            raise WorkflowError(f"{url} differs from the recovered delivery handoff's head or base")
+
+
 def all_reviewed_prs(card, *, allow_stacked=False, require_done=True):
     inputs = latest_review(card, require_done=require_done)
-    handoff = implementation_handoff(card)
+    routing = implementation_handoff(card)
+    handoff = delivery_handoff(card, routing)
     if not handoff:
         raise WorkflowError("The developer handoff for this review is unavailable")
     metadata = handoff.get("metadata") or {}
+    if not isinstance(metadata, dict):
+        raise WorkflowError("The developer handoff has invalid metadata")
+    recovered = recovered_prs(metadata) if handoff is not routing else None
     stack_evidence = [metadata, *metadata.get("components", []), *metadata.get("pull_requests", [])]
     if not allow_stacked and any(
         item.get("stack_parent") and not item.get("stack_retargeted") for item in stack_evidence
@@ -210,6 +302,13 @@ def all_reviewed_prs(card, *, allow_stacked=False, require_done=True):
         expected.add(metadata["pr_url"].rstrip("/").lower())
     if expected != set(inputs):
         raise WorkflowError("The reviewer did not record every pull request in the developer handoff")
+    for item in [metadata, *metadata.get("pull_requests", [])]:
+        url = handoff_pr_url(item)
+        reviewed = inputs.get(url.rstrip("/").lower()) if url else None
+        if reviewed and item.get("head_sha") and reviewed[1] != item["head_sha"]:
+            raise WorkflowError("The developer handoff and independent reviewer recorded different PR heads")
+    if recovered is not None:
+        verify_recovered_prs(recovered, inputs)
     return inputs
 
 
@@ -383,7 +482,7 @@ def archive(args):
         if all_reviewed_prs(latest) != targets or completion_event(latest) != completion_event(card):
             raise WorkflowError("The latest review changed while checking the archive")
         notify_planning_profile(merges)
-        metadata = implementation_handoff(latest).get("metadata") or {}
+        metadata = delivery_handoff(latest, implementation_handoff(latest)).get("metadata") or {}
         receipts = metadata.get("artifact_receipts", [])
         developer_artifacts = [*metadata.get("artifacts", []), *metadata.get("artifact_attachment_ids", [])]
         if developer_artifacts:
