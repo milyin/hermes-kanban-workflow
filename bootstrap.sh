@@ -107,7 +107,8 @@ except (OSError, RuntimeError) as error:
 }
 
 main() {
-    local parent= ref=$default_ref template legacy input status non_interactive=
+    local parent= ref=$default_ref template legacy input status
+    local non_interactive=false
     local installer_args=()
     while (( $# )); do
         case $1 in
@@ -119,11 +120,11 @@ main() {
                 [[ $# -ge 2 && -n $2 ]] || fail "$1 requires a value"
                 installer_args+=("$1" "$2")
                 shift 2 ;;
-            --non-interactive)
-                non_interactive=1
+            --enable-field-service-upstream|--enable-field-service-downstream)
                 installer_args+=("$1")
                 shift ;;
-            --enable-field-service-upstream|--enable-field-service-downstream)
+            --non-interactive)
+                non_interactive=true
                 installer_args+=("$1")
                 shift ;;
             --parent|--ref)
@@ -131,11 +132,16 @@ main() {
                 if [[ $1 == --parent ]]; then parent=$2; else ref=$2; fi
                 shift 2 ;;
             -h|--help)
-                printf 'Usage: bootstrap.sh [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH] [--enable-field-service-upstream] [--enable-field-service-downstream] [--copilot-worker PROFILE] [--non-interactive]\n'
+                printf '%s\n' \
+                    "Usage: bootstrap.sh [--non-interactive] [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH] [--enable-field-service-upstream] [--enable-field-service-downstream] [--copilot-worker PROFILE]" \
+                    "Use --parent with --non-interactive. For a fresh project, pass --workflow-repo '' for local Git."
                 return ;;
             *) fail "Unknown option: $1" ;;
         esac
     done
+    if "$non_interactive" && [[ -z $parent ]]; then
+        fail "Use --parent DIRECTORY to choose a project destination with --non-interactive."
+    fi
     command -v git >/dev/null || fail "Install Git first."
     command -v python3 >/dev/null || fail "Install Python 3 first."
     [[ $ref != -* ]] && git check-ref-format "refs/heads/$ref" ||
@@ -143,22 +149,24 @@ main() {
     if [[ -n $parent ]]; then
         parent=$(resolve_parent "$parent") || exit "$?"
     fi
-    if [[ -n $non_interactive ]]; then
-        [[ -n $parent ]] || fail "--non-interactive requires --parent."
+    if "$non_interactive"; then
+        export GIT_TERMINAL_PROMPT=0
         exec 3</dev/null
-    elif ! { exec 3</dev/tty; } 2>/dev/null; then
-        fail "Run setup from an interactive terminal or use --non-interactive with --parent."
+    else
+        if ! { exec 3</dev/tty; } 2>/dev/null; then
+            fail "Run setup from an interactive terminal or use --non-interactive with --parent DIRECTORY."
+        fi
+        printf '%s\n' \
+            'Hermes Kanban Workflow setup' \
+            'The directory you choose will be the root of this local Hermes instance.' \
+            '  The .hermes-local/ directory stores the runtime and state.' \
+            '  The shared workflow is installed inside .hermes-local/.' \
+            '  Hermes creates a scratch directory for each card to clone the repositories it needs.' \
+            '  The project workflow supplies repository settings, role prompts, and memory in .hermes-kanban-project-workflow/' \
+            '    Setup commits missing workflow files and pushes them if you choose a GitHub workflow repository.' \
+            '  At the repository prompt, press Enter to start with local Git.' \
+            '  The workflow starting branch defaults to main. Setup creates a branch for this installation.' >&2
     fi
-    printf '%s\n' \
-        'Hermes Kanban Workflow setup' \
-        'The directory you choose will be the root of this local Hermes instance.' \
-        '  The .hermes-local/ directory stores the runtime and state.' \
-        '  The shared workflow is installed inside .hermes-local/.' \
-        '  Hermes creates a scratch directory for each card to clone the repositories it needs.' \
-        '  The project workflow supplies repository settings, role prompts, and memory in .hermes-kanban-project-workflow/' \
-        '    Setup commits missing workflow files and pushes them if you choose a GitHub workflow repository.' \
-        '  At the repository prompt, press Enter to start with local Git.' \
-        '  The workflow starting branch defaults to main. Setup creates a branch for this installation.' >&2
     while [[ -z $parent ]]; do
         printf 'Choose a dedicated installation directory, for example ~/HERMES_DEV/HERMES_KANBAN_PREBINDGEN.\n' >&2
         printf 'Enter an absolute path or a path relative to %s.\n' "$(pwd -P)" >&2

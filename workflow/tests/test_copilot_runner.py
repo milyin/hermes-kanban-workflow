@@ -11,7 +11,6 @@ from unittest.mock import patch
 import copilot_runner
 import worker
 from codex_session import WorkflowError
-from worker_contract import result_schema
 from worker_sandbox import DEFAULT_POLICY
 from workprompts import WORKPROMPTS_ROOT_FILE
 
@@ -113,11 +112,64 @@ print(json.dumps({{"status": "blocked", "links": None, "reason": "Synthetic resp
         self.assertEqual({}, metadata)
         self.assertEqual(result, json.loads((self.run_dir / "worker-response.json").read_text()))
 
-    def run_copilot(self):
+    def run_copilot(self, *, host_mode=False):
         with (self.run_dir / "lease").open("w") as lease:
-            copilot_runner.run_copilot(self.workspace, "", "model", self.run_dir, lease, policy=DEFAULT_POLICY,
-                                       private_paths=(), environment=self.env,
-                                       token=self.env.get("COPILOT_GITHUB_TOKEN", ""), schema=result_schema("developer"))
+            return copilot_runner.run_copilot(
+                self.workspace, "Original task", "model", self.run_dir, lease, policy=DEFAULT_POLICY,
+                private_paths=(), environment=self.env, token=self.env.get("COPILOT_GITHUB_TOKEN", ""), role="developer",
+                host_mode=host_mode,
+            )
+
+    def test_format_correction_continues_the_isolated_session_without_shell_permission(self):
+        publication = self.workspace / "published"
+        self.env["GH_TOKEN"] = "synthetic-publication-token"
+        self.executable("copilot", f"""#!{sys.executable}
+import json
+import os
+from pathlib import Path
+import sys
+
+if "--version" in sys.argv:
+    print("GitHub Copilot CLI 1.0.124.")
+    raise SystemExit(0)
+session = Path(os.environ["COPILOT_HOME"]) / "synthetic-session"
+prompt = sys.argv[sys.argv.index("--prompt") + 1]
+result = {{"status": "blocked", "links": None, "reason": "Synthetic blocker" + chr(10) + "Second line"}}
+
+def emit(response):
+    if "--output-format=json" in sys.argv:
+        response = json.dumps({{"type": "assistant.message", "data": {{"content": response}}}})
+    print(response)
+
+resume = next((arg.removeprefix("--resume=") for arg in sys.argv if arg.startswith("--resume=")), None)
+if resume:
+    assert session.read_text() == resume
+    assert "--deny-tool=shell" in sys.argv and "--allow-tool=shell" not in sys.argv
+    assert "--available-tools=bash" in sys.argv
+    assert "GH_TOKEN" not in os.environ
+    assert "Invalid control character" in prompt and "Expected schema:" in prompt
+    assert "Original task" not in prompt and "Synthetic blocker" not in prompt
+    emit(json.dumps(result))
+else:
+    assert "Original task" in prompt and "--allow-tool=shell" in sys.argv
+    assert not session.exists()
+    session.write_text(next(arg.removeprefix("--session-id=") for arg in sys.argv if arg.startswith("--session-id=")))
+    with Path({str(publication)!r}).open("x") as marker:
+        marker.write("one synthetic publication")
+    emit(json.dumps(result).replace(r"\\n", chr(10)))
+""")
+        for host_mode in (False, True):
+            with self.subTest(host_mode=host_mode), patch.object(
+                    copilot_runner, "host_copilot_command", side_effect=lambda command, *_: command) as launch:
+                result, _ = self.run_copilot(host_mode=host_mode)
+                self.assertEqual({"status": "blocked", "links": None, "reason": "Synthetic blocker\nSecond line"}, result)
+                self.assertEqual("one synthetic publication", publication.read_text())
+                publication.unlink()
+                if host_mode:
+                    self.assertEqual(2, launch.call_count)
+                    self.assertNotIn("GH_TOKEN", launch.call_args.args[1])
+                else:
+                    launch.assert_not_called()
 
     def test_missing_cli_and_missing_token_fail_before_running_a_prompt(self):
         token = self.env.pop("COPILOT_GITHUB_TOKEN")
@@ -139,13 +191,14 @@ print(json.dumps({{"status": "blocked", "links": None, "reason": "Synthetic resp
         runtime = self.home / "kanban-workflow/code"
         links = {"repositories": [], "issues": [], "pull_requests": [], "wiki_pages": []}
         args = SimpleNamespace(worker="review-local", run_id=1)
+        raw = '{"status":"blocked","links":null,"reason":"fixture"}'
         with patch("kanban.SOURCE", runtime), \
                 patch.dict(os.environ, {"HERMES_HOME": str(self.home / "profiles/review-local"),
                                         "PATH": os.defpath}, clear=True), \
                 patch.object(worker, "configured", return_value=False), \
                 patch.object(worker, "private_paths", return_value=()), \
                 patch.object(worker, "worker_sandbox_policy", return_value=DEFAULT_POLICY), \
-                patch.object(worker, "run_copilot", return_value='{"status":"blocked","links":null,"reason":"fixture"}') as launch:
+                patch.object(worker, "run_copilot", return_value=(json.loads(raw), raw)) as launch:
             with (self.run_dir / "lease").open("w") as lease:
                 worker.execute(args, "reviewer", self.run_dir, self.run_dir, self.workspace, links, lease)
         self.assertEqual("auto", launch.call_args.args[2])
@@ -164,7 +217,7 @@ if [ "$2" = "--version" ]; then
 fi
 echo '{"type":"assistant.message","data":{"content":"working","toolRequests":[{}]}}'
 echo '{"type":"tool.execution_complete","data":{"result":"ignored"}}'
-echo '{"type":"assistant.message","data":{"content":"{}","toolRequests":[]}}'
+echo '{"type":"assistant.message","data":{"content":"{\\"status\\":\\"ready\\",\\"links\\":null,\\"reason\\":null}","toolRequests":[]}}'
 """)
 
         def host_command(command, env, private_paths):
@@ -178,10 +231,11 @@ echo '{"type":"assistant.message","data":{"content":"{}","toolRequests":[]}}'
         with patch.object(copilot_runner.tempfile, "tempdir", str(runtime)), \
                 patch.object(copilot_runner, "host_copilot_command", side_effect=host_command):
             with (run_dir / "lease").open("w") as lease:
-                self.assertEqual("{}", copilot_runner.run_copilot(
+                result, _ = copilot_runner.run_copilot(
                     self.workspace, "", "auto", run_dir, lease, policy=DEFAULT_POLICY, private_paths=(runtime,),
-                    environment=self.env, token="synthetic-token", schema={}, host_mode=True,
-                ))
+                    environment=self.env, token="synthetic-token", role="developer", host_mode=True,
+                )
+                self.assertEqual({"status": "ready", "links": None, "reason": None}, result)
 
     @patch.object(copilot_runner.os, "getuid", return_value=1000)
     def test_host_command_uses_private_mount_and_unprivileged_exec(self, _uid):
@@ -270,15 +324,16 @@ if [ "$2" = "--version" ]; then
     echo 'GitHub Copilot CLI 1.0.124.'
     exit 0
 fi
-echo "$COPILOT_GITHUB_TOKEN"
+printf '{"status":"blocked","links":null,"reason":"%s"}\\n' "$COPILOT_GITHUB_TOKEN"
 echo "$COPILOT_GITHUB_TOKEN" >&2
 """)
         with (self.run_dir / "lease").open("w") as lease:
-            result = copilot_runner.run_copilot(
+            result, raw = copilot_runner.run_copilot(
                 self.workspace, "", "auto", self.run_dir, lease, policy=DEFAULT_POLICY,
-                private_paths=(), environment=self.env, token=self.env["COPILOT_GITHUB_TOKEN"], schema={},
+                private_paths=(), environment=self.env, token=self.env["COPILOT_GITHUB_TOKEN"], role="developer",
             )
-        self.assertEqual("[redacted]", result)
+        self.assertEqual("[redacted]", result["reason"])
+        self.assertNotIn(b"synthetic-token", raw)
         self.assertEqual("[redacted]\n", (self.run_dir / "copilot.log").read_text())
 
     def test_network_enabled_requires_sandbox_dependencies(self):
