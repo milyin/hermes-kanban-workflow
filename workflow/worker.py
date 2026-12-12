@@ -164,10 +164,24 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         if agent == "copilot":
             host_profiles = home / "kanban-workflow" / "copilot-host-profiles"
             host_mode = host_profiles.is_file() and args.worker in host_profiles.read_text().splitlines()
+            fixture_token = False
+            if host_mode and role == "reviewer":
+                try:
+                    (directory / "allow-fixture-token-once").unlink()
+                except FileNotFoundError:
+                    pass
+                else:
+                    fixture_token = True
+                    instruction += ("\n\nOperator authorization for this retry only: COPILOT_GITHUB_TOKEN "
+                                    "is available to your shell for the independent disposable gateway fixture. "
+                                    "Pass it by environment only; never print it, inspect the deployment dotenv, "
+                                    "persist it in the checkout, or change live configuration. Use the shared "
+                                    "heavy fixture wrapper. Return only the required worker JSON, without a type field.")
             save(directory / "copilot-run.json", {"run_id": args.run_id, "host_mode": host_mode})
             raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
                               private_paths=(*private_paths(args), *(home / name for name in PRIVATE_PATHS)),
-                              environment=env, token=copilot_token, schema=result_schema(role), **({"host_mode": True} if host_mode else {}))
+                              environment=env, token=copilot_token, schema=result_schema(role),
+                              **({"host_mode": True, "fixture_token": fixture_token} if host_mode else {}))
         else:
             raw, intervened = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
                              thread, use_app, restarting)

@@ -156,7 +156,9 @@ def host_copilot_command(command, env):
             "sh", str(HOST_SETTINGS), str(MANAGED_SETTINGS), *command]
 
 
-def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token, schema, host_mode=False):
+def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token, schema, fixture_token=False, host_mode=False):
+    if fixture_token and not host_mode:
+        raise WorkflowError("Fixture credential access requires explicit Copilot host mode")
     with tempfile.TemporaryDirectory(prefix="copilot-", dir=run_dir) as directory:
         private = Path(directory)
         # Trust only the empty launch directory. Repository config inside the card workspace
@@ -186,7 +188,9 @@ def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, privat
                    "--no-ask-user", "--no-auto-update", "--no-bash-env", "--no-color", "--no-custom-instructions",
                    "--disable-builtin-mcps", "--disable-mcp-server=computer-use", "--sync-session=off",
                    "--trust-folder", "--available-tools=bash",
-                   "--allow-tool=shell", f"--secret-env-vars={LOGIN_TOKEN}"]
+                   "--allow-tool=shell"]
+        if not fixture_token:
+            command.append(f"--secret-env-vars={LOGIN_TOKEN}")
         if host_mode:
             command = host_copilot_command(command + ["--allow-all-paths", "--allow-all-urls"], env)
         else:
