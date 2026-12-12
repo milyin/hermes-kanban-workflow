@@ -1,11 +1,11 @@
-"""Serve workflow metadata through the isolated Hermes dashboard."""
+"""Serve workflow settings and cards through the isolated Hermes dashboard."""
 
 import json
 import os
 from pathlib import Path
 import subprocess
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 
@@ -14,18 +14,48 @@ router = APIRouter()
 HOME = Path(__file__).resolve().parents[3]
 
 
-@router.get("/settings")
-def settings():
+def run_helper(script, *args, data=None):
     if (HOME / "kanban-workflow/uninstalled").exists():
         raise HTTPException(404, "The workflow is uninstalled.")
     try:
-        # Use the workflow runtime's dependencies and exclude inherited credentials.
         process = subprocess.run(
             [str(HOME / "workflow-venv/bin/python"), "-E", "-s", "-B",
-             str(HOME / "kanban-workflow/code/dashboard_settings.py")],
+             str(HOME / "kanban-workflow/code" / script), *args],
             cwd=HOME, env={"PATH": os.environ.get("PATH", os.defpath)},
-            stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=10,
+            input=json.dumps(data).encode(), capture_output=True, check=True, timeout=15,
         )
-        return JSONResponse(json.loads(process.stdout), headers={"Cache-Control": "no-store"})
+        result = json.loads(process.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
-        raise HTTPException(503, "Workflow settings are unavailable.") from None
+        raise HTTPException(503, "Workflow data is unavailable.") from None
+    if "error" in result:
+        raise HTTPException(result["status_code"], result["error"])
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+def require_operator(request):
+    from hermes_cli.web_server import _require_token
+
+    _require_token(request)
+
+
+@router.get("/settings")
+def settings():
+    return run_helper("dashboard_settings.py")
+
+
+@router.get("/cards")
+def cards(request: Request):
+    require_operator(request)
+    return run_helper("dashboard_cards.py")
+
+
+@router.put("/cards/{card}")
+def save_card(card: str, data: dict, request: Request):
+    require_operator(request)
+    return run_helper("dashboard_cards.py", "save", card, data=data)
+
+
+@router.post("/cards/{card}/relaunch")
+def relaunch_card(card: str, data: dict, request: Request):
+    require_operator(request)
+    return run_helper("dashboard_cards.py", "relaunch", card, data=data)

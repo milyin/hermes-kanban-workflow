@@ -32,6 +32,16 @@ class HandoffHistoryTest(unittest.TestCase):
         })
         self.assertEqual("sandbox", self.client.permission_profile)
 
+    def test_host_mode_and_reasoning_effort_are_explicit_rpc_options(self):
+        reply = {"thread": {"id": "thread"}, "sandbox": {"type": "dangerFullAccess"}}
+        with patch.object(self.client, "request", side_effect=[reply, {"turn": {"id": "turn"}}]) as request:
+            self.client.open_thread(Path("/work"), "worker-model", sandbox="danger-full-access")
+            self.client.start_turn(Path("/work"), "worker-model", "Synthetic", effort="high")
+        self.assertEqual(self.client.sandbox, "dangerFullAccess")
+        self.assertEqual(request.call_args_list[0].args[1]["sandbox"], "danger-full-access")
+        self.assertNotIn("permissions", request.call_args_list[0].args[1])
+        self.assertEqual(request.call_args_list[1].args[1]["effort"], "high")
+
     def test_dynamic_tool_calls_are_routed_to_the_current_codex_thread(self):
         tool = {"type": "function", "name": "github_app_publish", "description": "Publish drafts", "inputSchema": {}}
         callback = Mock(return_value={"pull_requests": ["https://github.com/example/client/pull/7"]})
