@@ -6,7 +6,7 @@ When an App is configured, every installed profile uses it for ordinary `gh` and
 
 Profiles and named workers sign the GitHub issues, pull requests, comments, and reviews they write. The body includes a line such as `— Hermes · Host: release-host · Profile: review-local · Model: example-model`. To use an installation name, set `HERMES_INSTALLATION_NAME` in the workflow host environment. It defaults to the system hostname. The name is visible wherever the profile publishes.
 
-Hermes supplies the active turn's model ID. Managed workers use their selected model, with `auto` for Copilot when it selects a model without reporting its ID. Field Service uses the model reported by the turn that composed the pull request and falls back to the model resolved by Hermes configuration. The attribution uses `unknown` when no model ID is available.
+Hermes supplies the active turn's model ID. Managed workers use their selected model, with `auto` for Copilot when it selects a model without reporting its ID. Field Service reads the model from the completed turn's one-shot usage report and falls back to the model resolved by Hermes configuration. The attribution uses `unknown` when no model ID is available.
 
 ## Set up the installation
 

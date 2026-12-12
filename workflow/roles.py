@@ -347,7 +347,11 @@ def private_role_directory(home):
 
 
 def fresh_role_chat(role, context, instructions, env, *, toolsets, timeout=900, include_model=False):
-    argv = ["hermes", "-p", role, "chat", "--in", str(context)]
+    argv = ["hermes", "-p", role]
+    usage_file = context / "usage.json"
+    if include_model:
+        argv.extend(["--usage-file", str(usage_file)])
+    argv.extend(["chat", "--in", str(context)])
     if toolsets is not None:
         argv.extend(["--toolsets", toolsets])
     argv.extend(["--oneshot", "--format", "stream-json", "-q", instructions])
@@ -363,19 +367,21 @@ def fresh_role_chat(role, context, instructions, env, *, toolsets, timeout=900, 
             ) from error
         raise
     final = None
-    initial_model = None
     for line in output.splitlines():
         if line.startswith("{"):
             event = json.loads(line)
             if event.get("type") == "result":
                 final = event
-            elif event.get("type") == "system" and event.get("subtype") == "init":
-                initial_model = model_id(event.get("model"))
     if not final or final.get("exit_code") != 0 or not str(final.get("text") or "").strip():
         raise WorkflowError(f"The {role} session returned no completed result")
     text = final["text"].strip() + "\n"
     if include_model:
-        return text, model_id(final.get("model")) or initial_model
+        # Hermes' result event omits the model. The one-shot usage report has the settled turn's model.
+        try:
+            usage = load(usage_file)
+        except (OSError, ValueError):
+            usage = None
+        return text, model_id(usage.get("model")) if isinstance(usage, dict) else None
     return text
 
 

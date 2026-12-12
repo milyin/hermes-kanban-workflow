@@ -1,6 +1,8 @@
 # Copyright (c) 2026
 
+from contextlib import redirect_stderr, redirect_stdout
 from importlib.util import find_spec
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -88,14 +90,29 @@ class FieldServiceDescriptionTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Close the YAML front matter"):
                 field_service.merge_rules(project)
 
-    def test_description_prefers_the_turn_model_over_initial_and_configured_models(self):
-        events = [
-            {"type": "system", "subtype": "init", "model": "initial-model"},
-            {"type": "result", "exit_code": 0, "text": "Title\nReport", "model": "turn-model"},
-        ]
+    @unittest.skipUnless(find_spec("hermes_cli"), "requires Hermes one-shot output format")
+    def test_description_uses_the_completed_model_from_hermes_usage_output(self):
+        from hermes_cli._parser import build_top_level_parser
+        from hermes_cli.gateway_chat_view import GatewayChatView
+        from hermes_cli.stream_json import StreamJsonEmitter
+
+        def native_output(argv, *, cwd, env, timeout):
+            self.assertEqual(["hermes", "-p", field_service.PROFILE], argv[:3])
+            parser, _, _ = build_top_level_parser()
+            args = parser.parse_args(argv[3:])
+            self.assertTrue(args.oneshot_exit)
+            self.assertEqual(cwd, Path(args.usage_file).parent)
+            result = {"final_response": "Title\nReport", "model": "turn-model", "completed": True}
+            view = SimpleNamespace(usage_file=args.usage_file, session_id="fixture-session")
+            GatewayChatView._write_usage_file(view, result, "completed")
+            stdout = StringIO()
+            with redirect_stdout(stdout), redirect_stderr(StringIO()):
+                StreamJsonEmitter(model="", session_id=view.session_id).emit_result(result)
+            return stdout.getvalue()
+
         with TemporaryDirectory() as folder, \
                 patch.object(roles, "private_role_directory", side_effect=lambda _: TemporaryDirectory(dir=folder)), \
-                patch.object(roles, "command", return_value="\n".join(map(json.dumps, events))), \
+                patch.object(roles, "command", side_effect=native_output), \
                 patch.object(field_service, "git", return_value=SimpleNamespace(stdout="")), \
                 patch.object(field_service, "configured_model", return_value="configured-model") as configured:
             root = Path(folder)
