@@ -21,7 +21,6 @@ from worker_sandbox import validate_policy
 MIN_VERSION = (1, 0, 124)
 LOGIN_TOKEN = "COPILOT_GITHUB_TOKEN"
 MANAGED_SETTINGS = Path("/etc/github-copilot/managed-settings.json")
-HOST_SETTINGS = MANAGED_SETTINGS.with_name("hermes-host-settings.json")
 SANDBOX_ERROR = re.compile(
     r"sandbox[^\n]*(?:unavailable|unsupported|not supported|not enabled|failed to (?:start|initialize))",
     re.IGNORECASE,
@@ -55,7 +54,7 @@ def require_managed_sandbox():
         raise WorkflowError(diagnostic)
 
 
-def check_cli(env, token, *, host_mode=False):
+def check_cli(env, token):
     path = env.get("PATH", os.defpath)
     binary = shutil.which("copilot", path=path)
     if not binary:
@@ -63,14 +62,13 @@ def check_cli(env, token, *, host_mode=False):
     if not token.strip():
         raise WorkflowError(f"Configure {LOGIN_TOKEN} for the Hermes gateway with a Copilot-authorized token")
     bubblewrap = shutil.which("bwrap", path=path)
-    if sys.platform != "linux" or (not host_mode and not bubblewrap):
+    if sys.platform != "linux" or not bubblewrap:
         raise WorkflowError("Managed Copilot isolation requires Linux with bubblewrap (bwrap) on PATH")
     try:
-        if not host_mode:
-            probe = subprocess.run([bubblewrap, "--unshare-all", "--ro-bind", "/", "/", "--", "/bin/true"],
-                                   env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
-            if probe.returncode:
-                raise WorkflowError(f"Managed Copilot isolation is unavailable: {probe.stderr.strip() or 'bwrap failed'}")
+        probe = subprocess.run([bubblewrap, "--unshare-all", "--ro-bind", "/", "/", "--", "/bin/true"],
+                               env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+        if probe.returncode:
+            raise WorkflowError(f"Managed Copilot isolation is unavailable: {probe.stderr.strip() or 'bwrap failed'}")
         version = subprocess.run([binary, "--no-auto-update", "--version"], env=env, stdin=subprocess.DEVNULL,
                                  capture_output=True, text=True, timeout=15)
     except subprocess.TimeoutExpired as error:
@@ -126,39 +124,7 @@ def isolated_environment(environment, *, github):
             github and key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
 
 
-def host_copilot_token():
-    from kanban import hermes_home
-
-    path = hermes_home() / ".env"
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), encoding="utf-8") as file:
-        info = os.fstat(file.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise WorkflowError("Copilot host mode needs a private deployment .env owned by the gateway user")
-        entries = [line.partition("=")[2].strip().strip("\"'") for line in file if line.startswith(LOGIN_TOKEN + "=")]
-    if len(entries) != 1 or not entries[0] or any(char.isspace() for char in entries[0]):
-        raise WorkflowError("Set exactly one Copilot credential in the deployment .env")
-    return entries[0]
-
-
-def host_copilot_command(command, env):
-    for path in (HOST_SETTINGS, *HOST_SETTINGS.parents):
-        info = path.lstat()
-        check_kind = stat.S_ISREG if path == HOST_SETTINGS else stat.S_ISDIR
-        if info.st_uid != 0 or info.st_mode & 0o022 or not check_kind(info.st_mode):
-            raise WorkflowError("Copilot host policy must be root-owned and protected against modification")
-    if json.loads(HOST_SETTINGS.read_text()) != {"sandbox": {"enabled": False}}:
-        raise WorkflowError("Unexpected Copilot host policy")
-    if os.getuid() == 0:
-        raise WorkflowError("Do not run Copilot as root")
-    return ["/usr/bin/sudo", "-n", "--preserve-env=" + ",".join(sorted(env)),
-            "/usr/bin/unshare", "--mount", "--propagation", "private", "/bin/sh", "-eu", "-c",
-            '/usr/bin/mount --bind "$1" "$2"; shift 2; exec /usr/bin/setpriv --reuid "$SUDO_UID" --regid "$SUDO_GID" --init-groups -- "$@"',
-            "sh", str(HOST_SETTINGS), str(MANAGED_SETTINGS), *command]
-
-
-def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token, schema, fixture_token=False, host_mode=False):
-    if fixture_token and not host_mode:
-        raise WorkflowError("Fixture credential access requires explicit Copilot host mode")
+def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token, schema):
     with tempfile.TemporaryDirectory(prefix="copilot-", dir=run_dir) as directory:
         private = Path(directory)
         # Trust only the empty launch directory. Repository config inside the card workspace
@@ -171,13 +137,11 @@ def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, privat
         # Keep Git discovery in both the neutral launch directory and the card workspace.
         env["GIT_CEILING_DIRECTORIES"] = os.pathsep.join(map(str, (private, workspace.parent)))
         probe_env = {key: env[key] for key in ("PATH", "HOME", "COPILOT_HOME", "COPILOT_CACHE_HOME") if key in env}
+        binary = check_cli(probe_env, token)
         config = Path(env["COPILOT_HOME"])
         config.mkdir(mode=0o700)
-        if host_mode:
-            token = token or host_copilot_token()
-        binary = check_cli(probe_env, token, host_mode=True) if host_mode else check_cli(probe_env, token)
-        settings = {"disableAllHooks": True} if host_mode else sandbox_settings(policy, workspace, cwd, private_paths, env)
-        (config / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        (config / "settings.json").write_text(json.dumps(sandbox_settings(policy, workspace, cwd, private_paths, env)),
+                                             encoding="utf-8")
         env[LOGIN_TOKEN] = token
         prompt = (
             f"{instruction}\n\nUse the shell tool with {shlex.quote(str(workspace))} as your working directory "
@@ -187,15 +151,9 @@ def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, privat
         command = [binary, "--prompt", prompt, "--model", model, "--silent", "--stream=off",
                    "--no-ask-user", "--no-auto-update", "--no-bash-env", "--no-color", "--no-custom-instructions",
                    "--disable-builtin-mcps", "--disable-mcp-server=computer-use", "--sync-session=off",
-                   "--trust-folder", "--available-tools=bash",
-                   "--allow-tool=shell"]
-        if not fixture_token:
-            command.append(f"--secret-env-vars={LOGIN_TOKEN}")
-        if host_mode:
-            command = host_copilot_command(command + ["--allow-all-paths", "--allow-all-urls"], env)
-        else:
-            command.extend(["--sandbox", "--disallow-temp-dir"])
-            require_managed_sandbox()
+                   "--trust-folder", "--sandbox", "--disallow-temp-dir", "--available-tools=bash",
+                   "--allow-tool=shell", f"--secret-env-vars={LOGIN_TOKEN}"]
+        require_managed_sandbox()
         log = run_dir / "copilot.log"
         with log.open("wb") as errors, subprocess.Popen(
             command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

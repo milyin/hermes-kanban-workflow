@@ -79,16 +79,7 @@ def worker_prompt_paths(role):
 
 
 def worker_preset(args, role):
-    home = hermes_home()
-    agent, model, extra_prompt = resolve_worker(home, args.worker)
-    if role == "reviewer":
-        override = worker_directory(card_dir(args, create=False), args.worker) / "codex-model-override"
-        if override.is_file():
-            from worker_settings import validate_worker
-
-            model = override.read_text(encoding="utf-8").strip()
-            validate_worker({"agent": "codex", "model": model}, override)
-            agent = "codex"
+    agent, model, extra_prompt = resolve_worker(hermes_home(), args.worker)
     prompt = "\n".join(path.read_text() for path in worker_prompt_paths(role))
     if extra_prompt:
         prompt += "\n\n" + extra_prompt
@@ -171,26 +162,10 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         if any(reviewed.get(url) != head for url, head in (expected_review or {}).items()):
             raise WorkflowError("A PR head changed after the Developer handoff. Request a fresh review.")
         if agent == "copilot":
-            host_profiles = home / "kanban-workflow" / "copilot-host-profiles"
-            host_mode = host_profiles.is_file() and args.worker in host_profiles.read_text().splitlines()
-            fixture_token = False
-            if host_mode and role == "reviewer":
-                try:
-                    (directory / "allow-fixture-token-once").unlink()
-                except FileNotFoundError:
-                    pass
-                else:
-                    fixture_token = True
-                    instruction += ("\n\nOperator authorization for this retry only: COPILOT_GITHUB_TOKEN "
-                                    "is available to your shell for the independent disposable gateway fixture. "
-                                    "Pass it by environment only; never print it, inspect the deployment dotenv, "
-                                    "persist it in the checkout, or change live configuration. Use the shared "
-                                    "heavy fixture wrapper. Return only the required worker JSON, without a type field.")
-            save(directory / "copilot-run.json", {"run_id": args.run_id, "host_mode": host_mode})
+            save(directory / "copilot-run.json", {"run_id": args.run_id})
             raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
                               private_paths=(*private_paths(args), *(home / name for name in PRIVATE_PATHS)),
-                              environment=env, token=copilot_token, schema=result_schema(role),
-                              **({"host_mode": True, "fixture_token": fixture_token} if host_mode else {}))
+                              environment=env, token=copilot_token, schema=result_schema(role))
         else:
             raw, intervened = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
                              thread, use_app, restarting)
