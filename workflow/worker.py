@@ -79,7 +79,16 @@ def worker_prompt_paths(role):
 
 
 def worker_preset(args, role):
-    agent, model, extra_prompt = resolve_worker(hermes_home(), args.worker)
+    home = hermes_home()
+    agent, model, extra_prompt = resolve_worker(home, args.worker)
+    if role == "reviewer":
+        override = worker_directory(card_dir(args, create=False), args.worker) / "codex-model-override"
+        if override.is_file():
+            from worker_settings import validate_worker
+
+            model = override.read_text(encoding="utf-8").strip()
+            validate_worker({"agent": "codex", "model": model}, override)
+            agent = "codex"
     prompt = "\n".join(path.read_text() for path in worker_prompt_paths(role))
     if extra_prompt:
         prompt += "\n\n" + extra_prompt
