@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import worker
+import worker_contract
 from codex_session import WorkflowError
 from worker_contract import card_links, parse_result, replace_card_links
 
@@ -156,32 +157,50 @@ class WorkerRunTest(unittest.TestCase):
                     self.assertNotIn(blocker, prompt)
 
     def test_live_operator_attachment_discards_the_earlier_worker_result(self):
-        with TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            args = SimpleNamespace(card="t_1", board="project", worker="reviewer", run_id=3)
-            client = Mock(permission_profile="profile", completed={"initial": {"status": "completed"}})
-            client.start_turn.return_value = "initial"
-            client.open_thread.return_value = "thread"
-            client.messages = {"initial": json.dumps({"status": "approved", "links": None, "reason": None})}
-            with patch.dict(os.environ, {"COPILOT_GITHUB_TOKEN": "synthetic-copilot-token"}), \
-                    patch.object(worker, "worker_preset", return_value=("codex", "model", "Review policy")), \
-                    patch.object(worker, "configured", return_value=False), \
-                    patch.object(worker, "private_paths", return_value=()), \
-                    patch.object(worker, "worker_sandbox_policy", return_value=None), \
-                    patch.object(worker, "launch_configuration", return_value=("profile", ())), \
-                    patch.object(worker, "codex_environment",
-                                 side_effect=lambda environment, *_args, **_kwargs: nullcontext(environment)), \
-                    patch.object(worker, "app_server", return_value=nullcontext((client, root / "socket"))) as server, \
-                    patch.object(worker, "wait_for_handoff", return_value=True):
-                result, metadata = worker.execute(args, "reviewer", root, root, root, card_links(BODY), Mock())
-            self.assertNotIn("COPILOT_GITHUB_TOKEN", server.call_args.args[1])
-            self.assertEqual("operator_intervened", result["status"])
-            self.assertEqual({}, metadata)
-            prompt = client.start_turn.call_args.args[2]
-            self.assertIn(ISSUE, prompt)
-            self.assertNotIn("Administrative note", prompt)
-            self.assertNotIn("Another note", prompt)
-            self.assertFalse((root / "worker-response.json").exists())
+        approved = json.dumps({"status": "approved", "links": None, "reason": None})
+        for responses in ([approved], ["invalid JSON", approved]):
+            with self.subTest(turns=len(responses)), TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                marker = root / "live.json"
+                args = SimpleNamespace(card="t_1", board="project", worker="reviewer", run_id=3)
+                client = Mock(permission_profile="profile", active=set())
+                turns = list(range(len(responses)))
+                client.start_turn.side_effect = turns
+                client.open_thread.return_value = "thread"
+                client.settled.return_value = True
+                client.completed = {turn: {"status": "completed"} for turn in turns}
+                client.messages = dict(zip(turns, responses))
+
+                def receive(_timeout):
+                    if client.start_turn.call_count == len(turns):
+                        with worker.lock(root / "join.lock"):
+                            live = worker.load(marker)
+                            self.assertTrue(live["accepting"])
+                            worker.save(marker, {**live, "operator_attached": True})
+
+                client.receive.side_effect = receive
+                with patch.dict(os.environ, {"COPILOT_GITHUB_TOKEN": "synthetic-copilot-token"}), \
+                        patch.object(worker, "worker_preset", return_value=("codex", "model", "Review policy")), \
+                        patch.object(worker, "configured", return_value=False), \
+                        patch.object(worker, "private_paths", return_value=()), \
+                        patch.object(worker, "worker_sandbox_policy", return_value=None), \
+                        patch.object(worker, "launch_configuration", return_value=("profile", ())), \
+                        patch.object(worker, "codex_environment",
+                                     side_effect=lambda environment, *_args, **_kwargs: nullcontext(environment)), \
+                        patch.object(worker, "app_server", return_value=nullcontext((client, root / "socket"))) as server, \
+                        patch.object(worker_contract, "parse_result", wraps=parse_result) as validate:
+                    result, metadata = worker.execute(args, "reviewer", root, root, root, card_links(BODY), Mock())
+                self.assertNotIn("COPILOT_GITHUB_TOKEN", server.call_args.args[1])
+                self.assertEqual({"status": "operator_intervened", "reason": worker.OPERATOR_HOLD}, result)
+                self.assertEqual({}, metadata)
+                self.assertEqual(len(turns), client.start_turn.call_count)
+                self.assertEqual(len(turns) - 1, validate.call_count)
+                self.assertFalse(worker.load(marker)["accepting"])
+                prompt = client.start_turn.call_args_list[0].args[2]
+                self.assertIn(ISSUE, prompt)
+                self.assertNotIn("Administrative note", prompt)
+                self.assertNotIn("Another note", prompt)
+                self.assertFalse((root / "worker-response.json").exists())
 
     def test_done_restores_the_developer_only_for_this_review_run(self):
         with TemporaryDirectory() as temporary:

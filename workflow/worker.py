@@ -40,6 +40,10 @@ from worker_settings import resolve_worker
 OPERATOR_HOLD = "Operator joined the worker session. Return the card to Ready after updating the linked scope."
 
 
+class OperatorIntervened(Exception):
+    """The operator took control before the named worker could hand off."""
+
+
 def worker_directory(card, worker):
     return card / "workers" / profile_name(worker)
 
@@ -138,22 +142,26 @@ def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruct
                                           "run_id": args.run_id})
         if restarting:
             (card_dir(args) / SESSION_RESTART).unlink(missing_ok=True)
+
         def response(turn_id):
+            if wait_for_handoff(client, turn_id, directory, live, deadline=deadline):
+                raise OperatorIntervened
             completed = client.completed[turn_id]
             if completed["status"] != "completed":
                 raise WorkflowError((completed.get("error") or {}).get("message") or "The Codex worker did not complete")
             return client.messages.get(turn_id)
 
-        if wait_for_handoff(client, turn, directory, live, deadline=deadline):
-            return {"status": "operator_intervened", "reason": OPERATOR_HOLD}, None
-
         def retry(prompt):
             correction = start(prompt)
-            # Handoff settled the original turn and closed operator attachment.
-            wait_for_handoff(client, correction, directory, live, deadline=deadline)
+            # The previous handoff closed attachment while its response was validated.
+            with lock(directory / "join.lock"):
+                save(directory / "live.json", live)
             return response(correction)
 
-        return correct_result(response(turn), role, retry)
+        try:
+            return correct_result(response(turn), role, retry)
+        except OperatorIntervened:
+            return {"status": "operator_intervened", "reason": OPERATOR_HOLD}, None
 
 
 def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False, expected_review=None):
