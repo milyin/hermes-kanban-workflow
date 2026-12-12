@@ -144,13 +144,42 @@ jobs:
         self.assertEqual("coordinator", cards["profile"])
         self.assertEqual("kanban", cards["toolsets"])
         base_prompt = (self.system / "cron-prompts/cards.md").read_text(encoding="utf-8").strip()
-        self.assertEqual(f"{base_prompt}\n\nProject-specific instruction.", cards["prompt"])
+        source = (self.system / "cron-prompts/issue-sources/github.md").read_text(encoding="utf-8").strip()
+        self.assertEqual(f"{base_prompt}\n\n{source}\n\nProject-specific instruction.", cards["prompt"])
         flow = jobs["operational"]["elements"]["keep-flowing"]
         self.assertEqual("Project-specific instruction.", flow["prompt"])
         self.assertEqual("terminal", flow["toolsets"])
         self.assertFalse(flow["check_quota"])
         self.assertEqual("*/20 * * * *", jobs["operational"]["schedule"])
         self.assertEqual("hermes_kanban_memory,session_search", jobs["housekeeping"]["elements"]["review"]["toolsets"])
+
+    def test_issue_source_override_keeps_the_core_intake_context(self):
+        def cards():
+            return proxy_cron.effective_jobs(self.system, self.project)["tactical"]["elements"]["cards"]
+
+        core = self.system / "cron-prompts/cards.md"
+        github = self.system / "cron-prompts/issue-sources/github.md"
+        core_text = core.read_text(encoding="utf-8").strip()
+        self.assertEqual([core, github], cards()["prompts"])
+        self.assertTrue(cards()["prompt"].startswith(core_text + "\n\n"))
+        self.assertIn("Use `gh` directly", cards()["prompt"])
+        self.assertIn("Git over HTTPS", cards()["prompt"])
+        self.assertIn("GitHub App identity", cards()["prompt"])
+        self.assertIn("read it back with `gh`", cards()["prompt"])
+
+        config = self.project / "cron.yaml"
+        source = self.project / "fixture-source.md"
+        source_text = "Read the synthetic issue records from issues.json."
+        source.write_text(source_text + "\n", encoding="utf-8")
+        element = "jobs:\n  tactical:\n    elements:\n      cards:\n"
+        config.write_text(element + "        integration_prompts: [fixture-source.md]\n", encoding="utf-8")
+        self.assertEqual([core, source], cards()["prompts"])
+        self.assertEqual(f"{core_text}\n\n{source_text}", cards()["prompt"])
+        self.assertNotRegex(cards()["prompt"], r"(?i)\b(?:github|gh)\b")
+
+        config.write_text(element + "        prompts: [fixture-source.md]\n", encoding="utf-8")
+        self.assertEqual([source], cards()["prompts"])
+        self.assertEqual(source_text, cards()["prompt"])
 
     def test_reassigned_planner_receives_merge_acknowledgement_instructions(self):
         (self.project / "cron.yaml").write_text("""jobs:

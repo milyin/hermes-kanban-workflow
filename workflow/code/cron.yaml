@@ -39,6 +39,7 @@ jobs:
         profile: coordinator
         mode: cards
         prompts: [cron-prompts/cards.md]
+        integration_prompts: [cron-prompts/issue-sources/github.md]
   operational:
     schedule: "*/10 * * * *"
     elements:
