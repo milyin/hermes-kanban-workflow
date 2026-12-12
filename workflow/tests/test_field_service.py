@@ -1,5 +1,6 @@
 # Copyright (c) 2026
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -20,6 +21,13 @@ class FieldServiceDescriptionTest(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             home = root / ".hermes-local"
+            settings = home / "profiles" / field_service.PROFILE / "config.yaml"
+            settings.parent.mkdir(parents=True)
+            settings.write_text("model:\n  default: field-model\n")
+            scratch = home / "cache/scratch"
+            scratch.mkdir(parents=True)
+            directory = patch.object(roles, "private_role_directory", side_effect=lambda _: TemporaryDirectory(dir=scratch))
+            self.enterContext(directory)
             project = workprompts.initialize(root / "project")
             checkout = root / "workflow"
             checkout.mkdir()
@@ -56,7 +64,12 @@ class FieldServiceDescriptionTest(unittest.TestCase):
                         guidance.write_bytes(content)
                         commit(project, "Update guidance")
                         guidance.write_text("Uncommitted private notes\n")
-                    self.assertEqual(("Title", "Report\n"), field_service.describe_changes(home, checkout, base, head))
+                    with patch("github_signature.socket.gethostname", return_value="fixture-host"), \
+                            patch.dict(os.environ, {"HERMES_INSTALLATION_NAME": ""}):
+                        title, body = field_service.describe_changes(home, checkout, base, head)
+                    self.assertEqual("Title", title)
+                    self.assertEqual("— Hermes · Host: fixture-host · Profile: field_service · Model: field-model\n\n"
+                                     "Report\n", body)
                     profile, context, prompt, env = chat.call_args.args
                     self.assertEqual(field_service.PROFILE, profile)
                     self.assertTrue(context.is_relative_to(home / "cache/scratch"))

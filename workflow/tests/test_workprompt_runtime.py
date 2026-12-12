@@ -533,11 +533,14 @@ class WorkpromptRuntimeTest(unittest.TestCase):
         self.assertIn(updated.strip(), hook()["context"])
         self.assertNotIn(self.initial["coordinator"].strip(), hook()["context"])
 
-    def test_unconfigured_runtime_injects_only_the_shipped_review_target(self):
+    def test_unconfigured_runtime_injects_review_target_and_publication_signature(self):
         (self.runtime / workprompts.WORKPROMPTS_ROOT_FILE).unlink()
         plugin = self.plugin("developer")
-        self.assertEqual({"context": "Default review target for new work: reviewer."},
-                         plugin.hooks["pre_llm_call"]())
+        with patch.dict(os.environ, {"HERMES_INSTALLATION_NAME": "fixture-installation"}):
+            context = plugin.hooks["pre_llm_call"](model="runtime-model")["context"]
+        self.assertIn("Default review target for new work: reviewer.", context)
+        self.assertIn("— Hermes · Host: fixture-installation · Profile: developer · Model: runtime-model", context)
+        self.assertIn("Sign every GitHub issue, pull request, comment", context)
         tool = plugin.tools[role_plugin.MEMORY]["handler"]
         self.assertEqual("unconfigured", json.loads(tool({"action": "read"}))["status"])
 

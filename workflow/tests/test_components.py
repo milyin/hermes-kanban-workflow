@@ -247,8 +247,12 @@ class ProjectHandoffTest(unittest.TestCase):
         if client.start_turn.called:
             if previous and not restarting:
                 client.open_thread.assert_not_called()
-                client.resume_thread.assert_called_once_with(previous["thread_id"], self.workspace, "test-model",
-                                                             permissions=None)
+                client.resume_thread.assert_called_once()
+                self.assertEqual((previous["thread_id"], self.workspace, "test-model"),
+                                 client.resume_thread.call_args.args)
+                options = client.resume_thread.call_args.kwargs
+                self.assertIsNone(options["permissions"])
+                self.assertIn("Model: test-model", options["developer_instructions"])
             else:
                 client.open_thread.assert_called_once()
                 client.resume_thread.assert_not_called()

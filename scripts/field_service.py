@@ -12,7 +12,9 @@ import sys
 from deployment import (UNINSTALLED, configured_board, deployment_home, environment, hermes,
                         installation_lock, source_checkout)
 from field_service_settings import PROFILE, directions
-from profile_names import installed_profile_names
+from github_signature import signature_line
+from profile_names import installed_profile_names, profile_directory
+from project_policy import read_yaml
 from project import github_repo
 from project_branches import commit_workflow_edits, sync_project_branch
 from template_update import git, publication_token, push_publication, update
@@ -58,7 +60,11 @@ def describe_changes(home, checkout, base, head):
     title = title.strip().removeprefix("Title: ").strip("# *`").strip()
     if not title or not body.strip():
         raise ValueError("Field Service returned no pull request title or description.")
-    return title[:120], body.strip() + "\n"
+    settings = read_yaml(profile_directory(home, PROFILE) / "config.yaml") or {}
+    model = settings.get("model")
+    if isinstance(model, dict):
+        model = model.get("default")
+    return title[:120], f"{signature_line(PROFILE, model)}\n\n{body.strip()}\n"
 
 
 def merge_rules(project):

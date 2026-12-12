@@ -145,6 +145,8 @@ class WorkerRunTest(unittest.TestCase):
                     worker.update_links.assert_not_called()
                     self.assertEqual([receipt, receipt], [call.args[0] for call in worker.emit.call_args_list])
                 client.open_thread.assert_called_once()
+                instructions = client.open_thread.call_args.kwargs["developer_instructions"]
+                self.assertIn("Profile: reviewer · Model: model", instructions)
                 self.assertEqual(len(responses), client.start_turn.call_count)
                 self.assertEqual(1, len({call.kwargs["deadline"] for call in wait.call_args_list}))
                 prompts = [call.args[2] for call in client.start_turn.call_args_list]
@@ -230,6 +232,7 @@ class WorkerRunTest(unittest.TestCase):
                 worker.execute(args, "developer", card, card, card, card_links(BODY), Mock())
                 worker.execute(args, "reviewer", card, card, card, card_links(BODY), Mock())
             self.assertEqual(copilot.call_args.args[2], "fixture-dev")
+            self.assertIn("Profile: developer · Model: fixture-dev", copilot.call_args.args[1])
             self.assertEqual(copilot.call_args.kwargs["effort"], "max")
             self.assertIsNone(copilot.call_args.kwargs["policy"])
             self.assertEqual(copilot.call_args.kwargs["environment"]["HERMES_FIXTURE"], "synthetic-host-environment")

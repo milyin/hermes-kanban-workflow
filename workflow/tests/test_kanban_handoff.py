@@ -86,7 +86,10 @@ class CompletedHandoffTest(unittest.TestCase):
                 log_path.parent, 1, {"cwd": str(log_path.parent)},
                 "instruction", "model", log_path, lease,
             )
-            client.open_thread.assert_called_once_with(log_path.parent, "model", permissions=None)
+            client.open_thread.assert_called_once()
+            self.assertEqual((log_path.parent, "model"), client.open_thread.call_args.args)
+            self.assertIsNone(client.open_thread.call_args.kwargs["permissions"])
+            self.assertIn("Model: model", client.open_thread.call_args.kwargs["developer_instructions"])
             return result
 
     def test_recovered_network_denial_does_not_override_verified_handoff(self):
