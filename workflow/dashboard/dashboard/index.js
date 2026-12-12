@@ -147,7 +147,7 @@
         await request(url, "PUT", { board, configuration, expected: edit.expected, approve_unsafe: approved });
         await refresh();
         setEdit(null);
-        setMessage({ text: "Worker settings saved." });
+        setMessage({ text: "Settings saved for the next worker launch or saved Codex continuation. Live sessions keep their current permissions." });
       } catch (error) {
         setMessage({ text: error.message, error: true });
       } finally {

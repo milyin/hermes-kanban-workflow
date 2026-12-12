@@ -193,9 +193,11 @@ class CodexClient:
             params["dynamicTools"] = [spec for spec, _ in self.tools.values()]
         return self._bind_thread(self.request("thread/start", params))
 
-    def resume_thread(self, thread_id, workspace, model, *, permissions=None, sandbox=None):
+    def resume_thread(self, thread_id, workspace, model, *, permissions=None, sandbox=None, interactive=False):
         params = {"threadId": thread_id, "cwd": str(workspace), "model": model,
-                  "approvalPolicy": "never", "developerInstructions": UNATTENDED_INSTRUCTIONS, "excludeTurns": True}
+                  "approvalPolicy": "never", "excludeTurns": True}
+        if not interactive:
+            params["developerInstructions"] = UNATTENDED_INSTRUCTIONS
         if permissions:
             params["permissions"] = permissions
         if sandbox:

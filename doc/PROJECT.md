@@ -77,7 +77,7 @@ For tasks that need direct networking, such as multicast tests, set `network.ena
 Open **Workflow → Cards** in the workspace dashboard. Filter the active board by status,
 assignee, or **Needs you**, or search by title or card ID. Each card shows its named links
 and current block reason. Save Developer and Reviewer overrides independently. Blank model and
-effort fields keep the selected worker's defaults. Changes apply when the next worker starts.
+effort fields keep the selected worker's defaults. Changes apply when the next worker starts. Reopening a stopped Codex thread also reads the current Unsafe setting for that role.
 
 Use **Relaunch** after resolving a card's blocker. A blocked or scheduled card follows Hermes'
 native Ready-drop behavior. It can return to Review or wait in Todo for its parents. A Todo or
@@ -113,7 +113,7 @@ The board uses the slug set by `board` in the workflow checkout's `board.yaml`, 
 - Issue: [Approved increment](https://github.com/owner/repo/issues/123)'
 ```
 
-Run `./session.sh WORKER CARD_ID` from the installation directory to view a named worker’s transcript. Use `--take` to attach interactively or resume the worker’s saved thread. If the original scratch directory has been cleaned up, `--take` uses a separate operator workspace. Record scope decisions in the linked issue or PR and return the card to Ready after the discussion.
+Run `./session.sh WORKER CARD_ID` from the installation directory to view a named worker’s transcript. Use `--take` to attach interactively or resume the worker’s saved thread. If the original scratch directory has been cleaned up, `--take` opens the saved thread read-only. Record scope decisions in the linked issue or PR and return the card to Ready after the discussion.
 
 ### Configure named workers
 
