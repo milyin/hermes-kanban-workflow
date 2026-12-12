@@ -4,18 +4,20 @@ Hermes dispatches work, tracks assignments and dependencies, and moves one card 
 
 ## Roles
 
-| Profile | Work performed |
+| Default profile | Work performed |
 | --- | --- |
-| `architect` | Plans project work, records its scope in external sources, and files actionable cards with the named links in the native Developer queue. |
+| `architect` | Runs strategic planning, setting priorities and recording scope and acceptance criteria in issues. |
 | `developer` | Calls the named worker to implement, verify, and publish the task. |
 | `reviewer` | Calls its own named worker to independently review the current deliverable. |
-| `coordinator` | Diagnoses and recovers exceptions, escalates blockers, and handles release and archival. |
+| `coordinator` | Runs tactical issue-to-card reconciliation and operational exception recovery, escalation, release, and archival. |
+
+The configured tactical `cards` element reconciles prioritized issues and dependencies with the board. It updates existing cards and uses the workflow intake command to queue actionable issues that lack a card, with named links to the source records. Projects can assign the element to a different profile.
 
 The Developer and Reviewer each run the worker named after their assigned profile. The launcher gets the agent, model, and prompt from that profile’s project settings and applies system defaults for omitted values. [Worker settings](PROJECT.md#configure-named-workers)
 
 ## Card links and worker results
 
-The Hermes gateway claims eligible Developer cards and Reviewer handoffs. Queue actionable cards with the workflow intake command. Hermes waits for prerequisites, and Triage stays parked until an operator explicitly moves a card.
+The Hermes gateway claims and dispatches eligible Developer cards and Reviewer handoffs. Hermes waits for prerequisites, and Triage stays parked until an operator explicitly moves a card.
 
 Summarize the intended outcome in a short `## Purpose` section. In `## Worker links`, supply at least one typed Markdown link bullet. Repeat a type as needed and omit unused types (`Repository`, `Issue`, `Pull request`, `Wiki page`). Those links are both clickable in the card and the source of the worker’s structured input. Other card text and comments stay in Hermes.
 
@@ -50,11 +52,15 @@ For existing cards with a native repository or PR contract, the deployment opera
 
 ## Operator sessions
 
-Run `./session.sh WORKER CARD_ID` from the installation directory. The launcher selects the named worker on the bound board or the board passed with `--board BOARD`. It displays persisted user and Codex messages and follows new messages during a live run. Multiple viewers can connect at once without taking a lease or affecting handoff. Press Ctrl-C to leave a live view. A finished transcript exits after display. If history is missing, verify the board, card, and worker and check the deployment’s Codex history.
+Run `./session.sh WORKER CARD_ID` from the installation directory. The launcher selects the named worker on the bound board or the board passed with `--board BOARD`.
 
-Add `--take` to give one operator exclusive interactive control until they exit. The launcher attaches to the live worker or resumes its saved thread. If the original scratch directory was cleaned up, the saved thread opens in a separate operator workspace. Connections submit no automatic message. Start the dialogue by entering your own message.
+For Codex, the launcher displays persisted user and assistant messages and follows new messages during a live run. Multiple viewers can connect at once without taking a lease or affecting handoff. Press Ctrl-C to leave a live view. A finished transcript exits after display. If history is missing, verify the board, card, and worker and check the deployment’s Codex history.
+
+For Codex, add `--take` to give one operator exclusive interactive control until they exit. The launcher attaches to the live worker or resumes its saved thread. If the original scratch directory was cleaned up, the saved thread opens in a separate operator workspace. Connections submit no automatic message. Start the dialogue by entering your own message.
 
 Both worker prompts require the worker to record agreed changes to scope and acceptance criteria in the linked issue or PR during the dialogue. After an operator attaches to an active run, the launcher waits until the operator disconnects and the thread is idle. It parks the card for operator routing and discards the automated verdict. The operator moves the card to Ready after the discussion. The next Developer run reads the updated external context. A standalone conversation leaves routing with the operator.
+
+For Copilot, the launcher displays the saved final response from the most recent dispatch once it completes. Interactive control with `--take` is available only for Codex.
 
 ## Publication and closeout
 

@@ -186,9 +186,11 @@ Project setup registers **Kanban Schedule Proxy** in the default Hermes profile.
 
 | Job | Default schedule | Purpose |
 | --- | --- | --- |
-| `strategic` | 03:05 daily | The Architect sets priorities and records durable decisions in project memory. The default memory steps then review each shipped profile’s memory in sequence. |
-| `tactical` | 00:05, 06:05, 12:05, 18:05 | The Architect turns project priorities into concrete Kanban cards. |
-| `operational` | Every ten minutes | The Coordinator advances existing cards, resolves blockers, and escalates issues requiring the operator. |
+| `strategic` | 03:05 daily | The `plan` element runs as `architect`. It sets priorities and records scope and acceptance criteria in issues. The memory elements then run for `architect`, `coordinator`, `developer`, and `reviewer` in sequence. |
+| `tactical` | 00:05, 06:05, 12:05, 18:05 | The `cards` element runs as `coordinator`. It reconciles prioritized issues and dependencies with the board, reuses existing cards, and creates cards for actionable issues that lack one. |
+| `operational` | Every ten minutes | The `keep-flowing` element runs as `coordinator`. It handles stalled cards, escalates exceptions that need the operator, and handles release and archival. |
+
+These are the shipped assignments. A project can change the profile for any element. The Hermes gateway claims and dispatches eligible implementation and review work independently of these scheduled passes.
 
 If a board pass for a profile is already active, the schedule proxy logs the overlapping pass as skipped and continues with any remaining elements. The active pass keeps its private working directory through the role command and removes it during teardown before releasing the profile lock. A role error still causes the proxy to report failure.
 
