@@ -89,7 +89,7 @@ print(json.dumps({{"status": "blocked", "links": None, "reason": "Synthetic resp
         path.chmod(0o700)
 
     def test_project_preset_model_reaches_copilot_process(self):
-        args = SimpleNamespace(worker="developer", run_id=1)
+        args = SimpleNamespace(worker="developer", run_id=1, card="t_1", board="default")
         links = {"repositories": [], "issues": ["https://github.com/example/project/issues/1"],
                  "pull_requests": [], "wiki_pages": []}
         credential = self.home / copilot_runner.TOKEN_PATH
@@ -100,7 +100,7 @@ print(json.dumps({{"status": "blocked", "links": None, "reason": "Synthetic resp
                 patch.object(worker, "configured", return_value=False), \
                 patch.object(worker, "private_paths", return_value=()), \
                 patch.object(worker, "worker_sandbox_policy", return_value=DEFAULT_POLICY), \
-                patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}{os.defpath}",
+                patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}{os.defpath}", "HERMES_KANBAN_HOME": str(self.home),
                                         "COPILOT_ALLOW_ALL": "true", "GITHUB_TOKEN": "ambient"}, clear=True):
             self.assertEqual(("codex", "fixture-default"), worker.worker_preset(args, "developer")[:2])
             (self.checkout / "developer/worker.yaml").write_text(
@@ -111,6 +111,51 @@ print(json.dumps({{"status": "blocked", "links": None, "reason": "Synthetic resp
         self.assertEqual("Synthetic response", result["reason"])
         self.assertEqual({}, metadata)
         self.assertEqual(result, json.loads((self.run_dir / "worker-response.json").read_text()))
+
+    def test_card_unsafe_mode_passes_environment_and_uses_structured_response(self):
+        self.policy.unlink()
+        self.executable("copilot", f"""#!{sys.executable}
+import json
+import os
+from pathlib import Path
+import sys
+
+if "--version" in sys.argv:
+    print("GitHub Copilot CLI 1.0.124.")
+    raise SystemExit(0)
+assert "--sandbox" not in sys.argv
+assert sys.argv[sys.argv.index("--reasoning-effort") + 1] == "max"
+assert "--output-format=json" in sys.argv
+config = Path(os.environ["COPILOT_HOME"])
+assert json.loads((config / "config.json").read_text()) == {{"trustedFolders": [str(Path.cwd())]}}
+assert "--trust-folder" not in sys.argv
+settings = json.loads((config / "settings.json").read_text())
+assert settings["sandbox"]["enabled"] is False
+if any(arg.startswith("--resume=") for arg in sys.argv):
+    assert "HERMES_FIXTURE" not in os.environ
+    assert "--deny-tool=shell" in sys.argv and "--allow-all-paths" not in sys.argv
+    prompt = sys.argv[sys.argv.index("--prompt") + 1]
+    assert "Re-emit only the corrected JSON object" in prompt
+    result = {{"status": "blocked", "links": None, "reason": "  Line one\\nLine two.  "}}
+    content = json.dumps(result)
+else:
+    assert "--allow-all-paths" in sys.argv
+    assert os.environ["HERMES_FIXTURE"] == "synthetic-value"
+    content = "Extra text before the result"
+print(json.dumps({{"type": "assistant.message", "data": {{"content": "ignored", "toolRequests": [{{}}]}}}}))
+print(json.dumps({{"type": "assistant.message", "data": {{"content": content}}}}))
+""")
+        (self.bin / "bwrap").unlink()
+        with (self.run_dir / "lease").open("w") as lease:
+            arguments = dict(policy=None, private_paths=(), token="synthetic-token", role="developer",
+                             environment={**self.env, "HERMES_FIXTURE": "synthetic-value"}, effort="max")
+            result, raw = copilot_runner.run_copilot(
+                self.workspace, "", "model", self.run_dir, lease, **arguments)
+            self.assertEqual("  Line one\nLine two.  ", result["reason"])
+            self.assertEqual(result, json.loads(raw))
+            self.policy.write_text('{"sandbox":{"enabled":true,"allowBypass":false}}')
+            with self.assertRaisesRegex(WorkflowError, "requires sandboxing"):
+                copilot_runner.run_copilot(self.workspace, "", "model", self.run_dir, lease, **arguments)
 
     def run_copilot(self, *, host_mode=False):
         with (self.run_dir / "lease").open("w") as lease:
@@ -195,7 +240,7 @@ else:
         (profile / "worker.yaml").write_text("agent: copilot\nhost_mode: true\n")
         runtime = self.home / "kanban-workflow/code"
         links = {"repositories": [], "issues": [], "pull_requests": [], "wiki_pages": []}
-        args = SimpleNamespace(worker="review-local", run_id=1)
+        args = SimpleNamespace(worker="review-local", run_id=1, card="t_1", board="default")
         raw = '{"status":"blocked","links":null,"reason":"fixture"}'
         with patch("kanban.SOURCE", runtime), \
                 patch.dict(os.environ, {"HERMES_HOME": str(self.home / "profiles/review-local"),
@@ -203,11 +248,13 @@ else:
                 patch.object(worker, "configured", return_value=False), \
                 patch.object(worker, "private_paths", return_value=()), \
                 patch.object(worker, "worker_sandbox_policy", return_value=DEFAULT_POLICY), \
+                patch.object(worker, "read_card_settings", return_value={"reviewer": {"effort": "high"}}), \
                 patch.object(worker, "run_copilot", return_value=(json.loads(raw), raw)) as launch:
             with (self.run_dir / "lease").open("w") as lease:
                 worker.execute(args, "reviewer", self.run_dir, self.run_dir, self.workspace, links, lease)
         self.assertEqual("auto", launch.call_args.args[2])
         self.assertTrue(launch.call_args.kwargs["host_mode"])
+        self.assertEqual("high", launch.call_args.kwargs["effort"])
         self.assertEqual("synthetic-token", launch.call_args.kwargs["token"])
         self.assertNotIn("COPILOT_GITHUB_TOKEN", launch.call_args.kwargs["environment"])
 

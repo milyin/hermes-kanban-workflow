@@ -182,20 +182,24 @@ class CodexClient:
                     raise RpcError(method, message["error"])
                 return message["result"]
 
-    def open_thread(self, workspace, model, *, permissions=None):
+    def open_thread(self, workspace, model, *, permissions=None, sandbox=None):
         params = {"cwd": str(workspace), "model": model, "approvalPolicy": "never",
                   "developerInstructions": UNATTENDED_INSTRUCTIONS}
         if permissions:
             params["permissions"] = permissions
+        if sandbox:
+            params["sandbox"] = sandbox
         if self.tools:
             params["dynamicTools"] = [spec for spec, _ in self.tools.values()]
         return self._bind_thread(self.request("thread/start", params))
 
-    def resume_thread(self, thread_id, workspace, model, *, permissions=None):
+    def resume_thread(self, thread_id, workspace, model, *, permissions=None, sandbox=None):
         params = {"threadId": thread_id, "cwd": str(workspace), "model": model,
                   "approvalPolicy": "never", "developerInstructions": UNATTENDED_INSTRUCTIONS, "excludeTurns": True}
         if permissions:
             params["permissions"] = permissions
+        if sandbox:
+            params["sandbox"] = sandbox
         # Codex restores the saved tool definitions. This client supplies their current handlers.
         response = self.request("thread/resume", params)
         if response["thread"]["id"] != thread_id:
@@ -205,20 +209,24 @@ class CodexClient:
     def _bind_thread(self, response):
         thread = response["thread"]
         self.thread_id = thread["id"]
+        self.sandbox = (response.get("sandbox") or {}).get("type")
         self.permission_profile = (response.get("activePermissionProfile") or {}).get("id")
         if thread.get("status", {}).get("type") == "active":
             raise WorkflowError("The Codex thread already has an active turn")
         return self.thread_id
 
-    def start_turn(self, workspace, model, instruction, *, timeout=45):
-        turn = self.request("turn/start", {
+    def start_turn(self, workspace, model, instruction, *, effort=None, timeout=45):
+        params = {
             "threadId": self.thread_id,
             "model": model,
             "cwd": str(workspace),
             "input": [{"type": "text", "text": instruction}],
             "approvalPolicy": "never",
             "outputSchema": self.output_schema,
-        }, timeout=timeout)["turn"]
+        }
+        if effort is not None:
+            params["effort"] = effort
+        turn = self.request("turn/start", params, timeout=timeout)["turn"]
         if turn["id"] not in self.completed:
             self.active.add(turn["id"])
         return turn["id"]

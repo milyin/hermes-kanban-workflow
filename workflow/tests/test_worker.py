@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import worker
+import kanban
 import worker_contract
 from codex_session import WorkflowError
 from worker_contract import card_links, parse_result, replace_card_links
@@ -122,6 +123,7 @@ class WorkerRunTest(unittest.TestCase):
                                     implementation_handoff=Mock(return_value={"profile": "developer"}),
                                     card_scratch_workspace=Mock(return_value=root), signal=Mock(),
                                     worker_preset=Mock(return_value=("codex", "model", "Original task", False)),
+                                    read_card_settings=Mock(return_value={}),
                                     configured=Mock(return_value=False), private_paths=Mock(return_value=()),
                                     launch_configuration=Mock(return_value=("profile", ())),
                                     worker_sandbox_policy=Mock(return_value=None),
@@ -181,6 +183,7 @@ class WorkerRunTest(unittest.TestCase):
                 client.receive.side_effect = receive
                 with patch.dict(os.environ, {"COPILOT_GITHUB_TOKEN": "synthetic-copilot-token"}), \
                         patch.object(worker, "worker_preset", return_value=("codex", "model", "Review policy", False)), \
+                        patch.object(worker, "read_card_settings", return_value={}), \
                         patch.object(worker, "configured", return_value=False), \
                         patch.object(worker, "private_paths", return_value=()), \
                         patch.object(worker, "worker_sandbox_policy", return_value=None), \
@@ -201,6 +204,40 @@ class WorkerRunTest(unittest.TestCase):
                 self.assertNotIn("Administrative note", prompt)
                 self.assertNotIn("Another note", prompt)
                 self.assertFalse((root / "worker-response.json").exists())
+
+    def test_card_settings_choose_worker_model_effort_and_unsafe_per_role(self):
+        with TemporaryDirectory() as temporary:
+            home = Path(temporary).resolve()
+            args = SimpleNamespace(card="t_1", board="project", worker="developer", run_id=3)
+            settings = {
+                "developer": {"agent": "copilot", "model": "fixture-dev", "effort": "max", "unsafe": True},
+                "reviewer": {"agent": "codex", "model": "fixture-review", "effort": "high"},
+            }
+            response = json.dumps({"status": "blocked", "links": None, "reason": "Synthetic"})
+            with patch.object(kanban, "hermes_home", return_value=home), \
+                    patch.object(worker, "hermes_home", return_value=home), \
+                    patch.object(worker, "configured", return_value=False), \
+                    patch.object(worker, "private_paths", return_value=()), \
+                    patch.object(worker, "worker_sandbox_policy", return_value=None), \
+                    patch.object(worker, "codex_environment",
+                                 side_effect=lambda env, *_args, **_kwargs: nullcontext(env)), \
+                    patch.dict(os.environ, {"HERMES_FIXTURE": "synthetic-host-environment",
+                                            "COPILOT_GITHUB_TOKEN": "synthetic-model-token"}), \
+                    patch.object(worker, "run_copilot", return_value=(parse_result(response, "developer"), response)) as copilot, \
+                    patch.object(worker, "codex_turn", return_value=(parse_result(response, "reviewer"), response)) as codex:
+                card = kanban.card_dir(args)
+                kanban.save(card / "worker-settings.json", settings)
+                worker.execute(args, "developer", card, card, card, card_links(BODY), Mock())
+                worker.execute(args, "reviewer", card, card, card, card_links(BODY), Mock())
+            self.assertEqual(copilot.call_args.args[2], "fixture-dev")
+            self.assertEqual(copilot.call_args.kwargs["effort"], "max")
+            self.assertIsNone(copilot.call_args.kwargs["policy"])
+            self.assertEqual(copilot.call_args.kwargs["environment"]["HERMES_FIXTURE"], "synthetic-host-environment")
+            self.assertNotIn("COPILOT_GITHUB_TOKEN", copilot.call_args.kwargs["environment"])
+            self.assertEqual(copilot.call_args.kwargs["token"], "synthetic-model-token")
+            self.assertEqual(codex.call_args.args[6], "fixture-review")
+            self.assertEqual(codex.call_args.kwargs["effort"], "high")
+            self.assertEqual(codex.call_args.args[9], worker.DEFAULT_POLICY)
 
     def test_done_restores_the_developer_only_for_this_review_run(self):
         with TemporaryDirectory() as temporary:

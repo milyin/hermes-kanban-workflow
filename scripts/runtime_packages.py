@@ -16,7 +16,7 @@ WORKFLOW_FILES = (
     "codex_runner.py", "codex_session.py", "repository.py", "kanban.py", "github_app.py", "roles.py", "role_evidence.py",
     "references.py", "components.py", "worker_sandbox.py", "evidence_only.py",
     "board_settings.py", "profile_github.py", "command_approvals.py", "worker.py", "worker_contract.py",
-    "review_contracts.py", "copilot_runner.py", "upgrade_configuration.py",
+    "review_contracts.py", "copilot_runner.py", "card_settings.py", "upgrade_configuration.py",
 )
 PROJECT_FILES = (
     "deployment.py", "field_service.py", "field_service_settings.py", "hermes_dashboard.py", "profile_names.py",

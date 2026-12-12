@@ -18,10 +18,11 @@ from uuid import UUID
 
 from websockets.exceptions import WebSocketException
 
+from card_settings import EFFORTS, read_card_settings
 from codex_runner import (attach_live, card_scratch_workspace, codex_env, files_for_run,
                           prepare_reported_workspace, resume_saved, wait_for_handoff, worker_sandbox_policy)
 from codex_session import Cancelled, WorkflowError, app_server
-from copilot_runner import copilot_token, isolated_environment, run_copilot
+from copilot_runner import LOGIN_TOKEN, copilot_token, isolated_environment, run_copilot
 from github_app import configured
 from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, card_dir, emit,
                     hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
@@ -83,8 +84,8 @@ def worker_prompt_paths(role):
     return prompts / "common.md", prompts / f"{role}.md"
 
 
-def worker_preset(args, role):
-    agent, model, extra_prompt, host_mode = resolve_worker(hermes_home(), args.worker)
+def worker_preset(args, role, overrides=None):
+    agent, model, extra_prompt, host_mode = resolve_worker(hermes_home(), args.worker, overrides)
     prompt = "\n".join(path.read_text() for path in worker_prompt_paths(role))
     if extra_prompt:
         prompt += "\n\n" + extra_prompt
@@ -116,29 +117,37 @@ def review_receipt(show):
 
 
 def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox, thread,
-               use_app, restarting):
-    profile, overrides = launch_configuration(sandbox, hermes_home(), workspace, private_paths=private_paths(args))
+               use_app, restarting, *, effort=None):
+    if sandbox is None:
+        permissions = {"sandbox": "danger-full-access"}
+        overrides = ("features.network_proxy=false",)
+    else:
+        profile, overrides = launch_configuration(sandbox, hermes_home(), workspace, private_paths=private_paths(args))
+        permissions = {"permissions": profile}
     with app_server(workspace, env, run_dir / "app-server.log", lease_fd=lease.fileno(),
                     config_overrides=overrides) as (client, endpoint):
         if thread:
-            thread_id = client.resume_thread(thread["thread_id"], workspace, model, permissions=profile)
+            thread_id = client.resume_thread(thread["thread_id"], workspace, model, **permissions)
         else:
-            thread_id = client.open_thread(workspace, model, permissions=profile)
-        if client.permission_profile != profile:
+            thread_id = client.open_thread(workspace, model, **permissions)
+        actual = client.sandbox if sandbox is None else client.permission_profile
+        expected = "dangerFullAccess" if sandbox is None else profile
+        if actual != expected:
             raise WorkflowError("Codex did not report the configured worker permissions")
         (directory / "copilot-run.json").unlink(missing_ok=True)
         client.output_schema = result_schema(role)
         deadline = time.monotonic() + WORKER_TIMEOUT
 
         def start(message):
-            return client.start_turn(workspace, model, message, timeout=min(45, remaining_worker_time(deadline)))
+            return client.start_turn(workspace, model, message, effort=effort,
+                                     timeout=min(45, remaining_worker_time(deadline)))
 
         turn = start(instruction)
         live = {"thread_id": thread_id, "socket": str(endpoint), "accepting": True}
         # Publish the live marker before a viewer can find this thread as saved history.
         save(directory / "live.json", live)
         save(directory / "thread.json", {"thread_id": thread_id, "cwd": str(workspace),
-                                          "sandbox_profile": profile, "github_app_required": use_app,
+                                          "sandbox_profile": permissions.get("permissions"), "github_app_required": use_app,
                                           "run_id": args.run_id})
         if restarting:
             (card_dir(args) / SESSION_RESTART).unlink(missing_ok=True)
@@ -165,16 +174,26 @@ def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruct
 
 
 def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False, expected_review=None):
-    agent, model, prompt, host_mode = worker_preset(args, role)
+    overrides = read_card_settings(args).get(role, {})
+    agent, model, prompt, host_mode = worker_preset(args, role, overrides)
+    effort = overrides.get("effort")
+    if effort is not None and effort not in EFFORTS[agent]:
+        raise WorkflowError(f"Reasoning effort {effort!r} is unavailable for {agent}")
     instruction = f"{prompt}\n\nCurrent named links:\n{json.dumps(links, indent=2)}"
     thread = saved_thread(directory) if agent == "codex" and not restarting else None
-    sandbox = worker_sandbox_policy() or DEFAULT_POLICY
+    unsafe = overrides.get("unsafe", False)
+    host_mode = host_mode and not unsafe
+    sandbox = None if unsafe else worker_sandbox_policy() or DEFAULT_POLICY
     home = hermes_home()
     use_app = configured(home) or bool(thread and thread.get("github_app_required"))
-    environment = codex_env(workspace, managed=True, named_worker=True)
+    environment = dict(os.environ) if unsafe else codex_env(workspace, managed=True, named_worker=True)
+    environment.pop(LOGIN_TOKEN, None)
+    if unsafe and agent == "codex":
+        environment.setdefault("CODEX_HOME", str(home / "codex"))
     if agent == "copilot":
         model_token = copilot_token(home, os.environ)
-        environment = isolated_environment(environment, github=False)
+        if not unsafe:
+            environment = isolated_environment(environment, github=False)
     scratch = scratch_repository(home) if use_app else None
     repositories = {repository_for_url(url) for url in links["repositories"]}
     if scratch and scratch in repositories and repositories != {scratch}:
@@ -187,11 +206,12 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         if agent == "copilot":
             save(directory / "copilot-run.json", {"run_id": args.run_id, "host_mode": host_mode})
             result, raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
-                                     private_paths=(*private_paths(args), *(home / name for name in PRIVATE_PATHS)),
-                                     environment=env, token=model_token, role=role, host_mode=host_mode)
+                                     private_paths=() if unsafe else (*private_paths(args),
+                                                                      *(home / name for name in PRIVATE_PATHS)),
+                                     environment=env, token=model_token, role=role, host_mode=host_mode, effort=effort)
         else:
             result, raw = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
-                                     thread, use_app, restarting)
+                                     thread, use_app, restarting, effort=effort)
             if result["status"] == "operator_intervened":
                 return result, {}
         (run_dir / "worker-response.json").write_bytes(raw if isinstance(raw, bytes) else raw.encode("utf-8"))

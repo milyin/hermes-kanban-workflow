@@ -124,7 +124,7 @@ def host_copilot_command(command, env, private_paths=()):
             HOST_LAUNCH, "sh", str(HOST_SETTINGS), str(MANAGED_SETTINGS), *map(str, hidden), "--", *command]
 
 
-def check_cli(env, token, *, network_enabled, host_mode=False):
+def check_cli(env, token, *, native_sandbox, network_enabled):
     if not token.strip():
         raise WorkflowError(
             f"Configure {LOGIN_TOKEN} for the Hermes gateway or provision {TOKEN_PATH} in the Hermes runtime. "
@@ -141,7 +141,7 @@ def check_cli(env, token, *, network_enabled, host_mode=False):
         if version.returncode or not match or tuple(map(int, match.groups())) < MIN_VERSION:
             detail = f" (found {match[0]})" if match else f" (copilot --version exited {version.returncode})"
             raise WorkflowError(f"Managed Copilot isolation requires GitHub Copilot CLI 1.0.124 or later{detail}")
-        if host_mode:
+        if not native_sandbox:
             return binary
         bubblewrap = shutil.which("bwrap", path=path)
         if sys.platform != "linux" or not bubblewrap:
@@ -209,7 +209,7 @@ def isolated_environment(environment, *, github):
 
 
 def copilot_host_response(raw):
-    """Read the assistant's final message without the CLI's terminal formatting."""
+    """Read the assistant's final message from the CLI's JSON events."""
     content = None
     try:
         for line in raw.decode("utf-8").splitlines():
@@ -227,15 +227,31 @@ def copilot_host_response(raw):
     return content.strip()
 
 
+def require_unsafe_host_mode():
+    try:
+        settings = json.loads(MANAGED_SETTINGS.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as error:
+        raise WorkflowError(f"Cannot read the Copilot device policy at {MANAGED_SETTINGS}: {error}") from error
+    sandbox = settings.get("sandbox") if isinstance(settings, dict) else None
+    if isinstance(sandbox, dict) and sandbox.get("enabled") is True:
+        raise WorkflowError(f"Copilot device policy at {MANAGED_SETTINGS} requires sandboxing")
+
+
 def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
-                role, host_mode=False):
+                role, host_mode=False, effort=None):
     return _run_copilot(workspace, instruction, model, run_dir, lease, policy=policy, private_paths=private_paths,
                         environment=environment, token=token, schema=result_schema(role), timeout=WORKER_TIMEOUT,
-                        host_mode=host_mode, role=role)
+                        host_mode=host_mode, role=role, effort=effort)
 
 
 def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
-                 schema, timeout, host_mode, role=None):
+                 schema, timeout, host_mode, role=None, effort=None):
+    unsafe = policy is None
+    native_sandbox = not unsafe and not host_mode
+    if unsafe:
+        require_unsafe_host_mode()
     # Hermes can put both the run directory and TMPDIR under masked deployment paths.
     # Use Linux's system temporary directory for the host-mode CLI home.
     with tempfile.TemporaryDirectory(prefix="copilot-", dir="/tmp" if host_mode else run_dir) as directory:
@@ -244,18 +260,24 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
         # must not supply hooks, MCP servers, or tool permissions to the CLI.
         cwd = private / "launch"
         cwd.mkdir(mode=0o700)
-        env = isolated_environment(environment, github=True)
-        env.update(HOME=str(private), COPILOT_HOME=str(private / "copilot"), COPILOT_CACHE_HOME=str(private / "cache"),
-                   GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
-        # Keep Git discovery in both the neutral launch directory and the card workspace.
-        env["GIT_CEILING_DIRECTORIES"] = os.pathsep.join(map(str, (private, workspace.parent)))
+        env = dict(environment) if unsafe else isolated_environment(environment, github=True)
+        env["COPILOT_HOME"] = str(private / "copilot")
+        if not unsafe:
+            env.update(HOME=str(private), COPILOT_CACHE_HOME=str(private / "cache"),
+                       GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
+            # Keep Git discovery in both the neutral launch directory and the card workspace.
+            env["GIT_CEILING_DIRECTORIES"] = os.pathsep.join(map(str, (private, workspace.parent)))
         # Even the version probe can initialize COPILOT_HOME.
         config = Path(env["COPILOT_HOME"])
         config.mkdir(mode=0o700)
         probe_env = {key: env[key] for key in ("PATH", "HOME", "COPILOT_HOME", "COPILOT_CACHE_HOME") if key in env}
-        settings = {"disableAllHooks": True} if host_mode else sandbox_settings(policy, workspace, cwd, private_paths, env)
-        binary = check_cli(probe_env, token, network_enabled=not host_mode and policy["network"]["enabled"],
-                           host_mode=host_mode)
+        binary = check_cli(probe_env, token, native_sandbox=native_sandbox,
+                           network_enabled=native_sandbox and policy["network"]["enabled"])
+        settings = {"disableAllHooks": True}
+        if native_sandbox:
+            settings = sandbox_settings(policy, workspace, cwd, private_paths, env)
+        elif unsafe:
+            settings["sandbox"] = {"enabled": False}
         # CLI folder trust and session-selection flags cannot be combined. Remember
         # trust only in this dispatch's private home so it applies to resume too.
         (config / "config.json").write_text(json.dumps({"trustedFolders": [str(cwd)]}), encoding="utf-8")
@@ -271,11 +293,13 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                    "--no-ask-user", "--no-auto-update", "--no-bash-env", "--no-color", "--no-custom-instructions",
                    "--disable-builtin-mcps", "--disable-mcp-server=computer-use", "--sync-session=off",
                    "--available-tools=bash", f"--secret-env-vars={LOGIN_TOKEN}"]
-        if host_mode:
-            command.extend(("--output-format=json", "--allow-all-paths", "--allow-all-urls"))
-        else:
+        if native_sandbox:
             command.extend(("--sandbox", "--disallow-temp-dir"))
             require_managed_sandbox()
+        else:
+            command.append("--output-format=json")
+        if effort is not None:
+            command.extend(("--reasoning-effort", effort))
         log = run_dir / "copilot.log"
         session_id = uuid4() if role else None
         deadline = time.monotonic() + timeout
@@ -287,10 +311,12 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                 options = [f"--resume={session_id}", "--deny-tool=shell"]
                 turn_env = {
                     **isolated_environment(env, github=False),
-                    **{key: env[key] for key in ("HOME", "COPILOT_HOME", "COPILOT_CACHE_HOME", LOGIN_TOKEN)},
+                    **{key: env[key] for key in ("HOME", "COPILOT_HOME", "COPILOT_CACHE_HOME", LOGIN_TOKEN) if key in env},
                 }
             elif session_id:
                 options.append(f"--session-id={session_id}")
+            if not native_sandbox and not correction:
+                options.extend(("--allow-all-paths", "--allow-all-urls"))
             launch = [*command, *options, "--prompt", message]
             remaining_worker_time(deadline)
             if host_mode:
@@ -321,7 +347,7 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                 if re.search(r"authenticat|not logged in|sign.in|401", combined, re.IGNORECASE):
                     raise WorkflowError(f"GitHub Copilot CLI authentication failed. Check {LOGIN_TOKEN}. See {log}")
                 raise WorkflowError(f"GitHub Copilot CLI exited with status {process.returncode}. See {log}")
-            if host_mode:
+            if not native_sandbox:
                 return copilot_host_response(raw).replace(token, "[redacted]")
             return raw
 
