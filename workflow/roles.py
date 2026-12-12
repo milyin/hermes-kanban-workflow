@@ -15,7 +15,7 @@ from websockets.exceptions import WebSocketException
 
 from board_settings import board_settings
 from codex_session import WorkflowError
-from github_signature import signing_instructions
+from github_signature import model_id, signing_instructions
 from kanban import (CARD_PATTERN, SESSION_RESTART, board_comment, board_event, board_write, card_dir,
                     emit, hermes_home, load, lock,
                     pending_session_restart, references_db, save, saved_thread, workprompt_context,
@@ -346,7 +346,7 @@ def private_role_directory(home):
     return tempfile.TemporaryDirectory(prefix="hermes-role-context-", dir=temporary_root)
 
 
-def fresh_role_chat(role, context, instructions, env, *, toolsets, timeout=900):
+def fresh_role_chat(role, context, instructions, env, *, toolsets, timeout=900, include_model=False):
     argv = ["hermes", "-p", role, "chat", "--in", str(context)]
     if toolsets is not None:
         argv.extend(["--toolsets", toolsets])
@@ -363,14 +363,20 @@ def fresh_role_chat(role, context, instructions, env, *, toolsets, timeout=900):
             ) from error
         raise
     final = None
+    initial_model = None
     for line in output.splitlines():
         if line.startswith("{"):
             event = json.loads(line)
             if event.get("type") == "result":
                 final = event
+            elif event.get("type") == "system" and event.get("subtype") == "init":
+                initial_model = model_id(event.get("model"))
     if not final or final.get("exit_code") != 0 or not str(final.get("text") or "").strip():
         raise WorkflowError(f"The {role} session returned no completed result")
-    return final["text"].strip() + "\n"
+    text = final["text"].strip() + "\n"
+    if include_model:
+        return text, model_id(final.get("model")) or initial_model
+    return text
 
 
 def workflow_code():

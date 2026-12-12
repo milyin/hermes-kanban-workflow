@@ -4,9 +4,15 @@ import os
 import socket
 
 
+def model_id(value):
+    if isinstance(value, str) and len((value := value.strip()).splitlines()) == 1:
+        return value
+    return None
+
+
 def signature_line(profile, model):
     installation = os.environ.get("HERMES_INSTALLATION_NAME", "").strip() or socket.gethostname()
-    return f"— Hermes · Host: {installation} · Profile: {profile} · Model: {model or 'unknown'}"
+    return f"— Hermes · Host: {installation} · Profile: {profile} · Model: {model_id(model) or 'unknown'}"
 
 
 def signing_instructions(profile, model):
