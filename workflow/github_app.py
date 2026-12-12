@@ -91,7 +91,12 @@ def validate_project_config(config):
 
 
 def project_key_location(home, *, create_directory=False):
-    path = Path(home).resolve() / PROJECT_KEY
+    return host_credential_location(home, PROJECT_KEY.name, "GitHub App private key",
+                                    create_directory=create_directory)
+
+
+def host_credential_location(home, filename, label, *, create_directory=False):
+    path = Path(home).resolve() / PROJECT_KEY.parent / filename
     directory = path.parent
     if directory.parent.resolve() != directory.parent:
         raise ValueError("Use the host runtime's own kanban-workflow directory for credentials")
@@ -108,18 +113,18 @@ def project_key_location(home, *, create_directory=False):
                 or info.st_uid != os.getuid() or info.st_mode & 0o077):
             raise ValueError("Use an owner-only host credentials directory with mode 0700")
     except FileNotFoundError:
-        raise ValueError(f"Store the GitHub App private key in the host-only file {path} (mode 0600)") from None
+        raise ValueError(f"Store the {label} in the host-only file {path} (mode 0600)") from None
     try:
         repository = subprocess.run(
             ["git", "-C", str(directory), "rev-parse", "--git-dir"], env={**git_env(), "LC_ALL": "C"},
             stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
         )
     except (OSError, subprocess.SubprocessError):
-        raise ValueError("Could not verify that the host key is outside Git") from None
+        raise ValueError(f"Could not verify that the {label} is outside Git") from None
     if repository.returncode == 0:
-        raise ValueError("Store the GitHub App private key outside Git repositories")
+        raise ValueError(f"Store the {label} outside Git repositories")
     if repository.returncode != 128 or b"not a git repository" not in repository.stderr:
-        raise ValueError("Could not verify that the host key is outside Git")
+        raise ValueError(f"Could not verify that the {label} is outside Git")
     return path
 
 

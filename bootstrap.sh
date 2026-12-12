@@ -107,7 +107,7 @@ except (OSError, RuntimeError) as error:
 }
 
 main() {
-    local parent= ref=$default_ref template legacy input status
+    local parent= ref=$default_ref template legacy input status non_interactive=
     local installer_args=()
     while (( $# )); do
         case $1 in
@@ -115,10 +115,14 @@ main() {
                 [[ $# -ge 2 ]] || fail "$1 requires a value"
                 installer_args+=("$1" "$2")
                 shift 2 ;;
-            --workflow-branch)
+            --workflow-branch|--copilot-worker)
                 [[ $# -ge 2 && -n $2 ]] || fail "$1 requires a value"
                 installer_args+=("$1" "$2")
                 shift 2 ;;
+            --non-interactive)
+                non_interactive=1
+                installer_args+=("$1")
+                shift ;;
             --enable-field-service-upstream|--enable-field-service-downstream)
                 installer_args+=("$1")
                 shift ;;
@@ -127,7 +131,7 @@ main() {
                 if [[ $1 == --parent ]]; then parent=$2; else ref=$2; fi
                 shift 2 ;;
             -h|--help)
-                printf 'Usage: bootstrap.sh [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH] [--enable-field-service-upstream] [--enable-field-service-downstream]\n'
+                printf 'Usage: bootstrap.sh [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH] [--enable-field-service-upstream] [--enable-field-service-downstream] [--copilot-worker PROFILE] [--non-interactive]\n'
                 return ;;
             *) fail "Unknown option: $1" ;;
         esac
@@ -139,8 +143,11 @@ main() {
     if [[ -n $parent ]]; then
         parent=$(resolve_parent "$parent") || exit "$?"
     fi
-    if ! { exec 3</dev/tty; } 2>/dev/null; then
-        fail "Run setup from an interactive terminal."
+    if [[ -n $non_interactive ]]; then
+        [[ -n $parent ]] || fail "--non-interactive requires --parent."
+        exec 3</dev/null
+    elif ! { exec 3</dev/tty; } 2>/dev/null; then
+        fail "Run setup from an interactive terminal or use --non-interactive with --parent."
     fi
     printf '%s\n' \
         'Hermes Kanban Workflow setup' \

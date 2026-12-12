@@ -134,6 +134,20 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(self.receipt.read_text().splitlines(), [str(parent), str(parent), "1"])
         self.assertFalse(list(parent.glob(".hermes-template.*")))
 
+    def test_non_interactive_bootstrap_forwards_copilot_profile_with_closed_stdin(self):
+        parent = self.area / "unattended"
+        installer = self.remote / "install.sh"
+        installer.write_text(installer.read_text().replace("[[ -t 0 ]]", "! read -r input"))
+        self.commit("Record unattended arguments")
+        result = subprocess.run(
+            ["bash", str(BOOTSTRAP), "--parent", str(parent), "--non-interactive",
+             "--workflow-repo", "", "--copilot-worker", "reviewer"],
+            stdin=subprocess.DEVNULL, capture_output=True, env=self.env, start_new_session=True,
+        )
+        self.assertEqual(0, result.returncode, result.stderr.decode())
+        self.assertEqual([str(parent), str(parent), "1", "--non-interactive", "--workflow-repo", "",
+                          "--copilot-worker", "reviewer"], self.receipt.read_text().splitlines())
+
     def test_explicit_parent_rejects_the_real_home_and_its_aliases_before_terminal_access(self):
         home = Path.home()
         alias = self.area / "home alias"

@@ -20,6 +20,7 @@ import command_approvals
 import field_service
 import install
 import kanban
+import project_setup
 from deployment import environment, source_checkout
 from profile_names import profile_directory
 from project_policy import read_yaml
@@ -139,7 +140,10 @@ class CommandApprovalsTest(unittest.TestCase):
     def test_guided_init_applies_project_declarations_to_the_selected_profiles(self):
         self.set_allowlist("custom", [])
         self.project_approvals({"architect": [RULE, RULE], "custom": [SYNC], "reviewer": []})
-        output = self.run_init([], guided_answers=["", "", "", "", "local", "yes", "copilot", "fixture-copilot", "", ""])
+        with patch.object(project_setup, "check_copilot") as check:
+            output = self.run_init([], guided_answers=["", "", "", "", "local", "yes",
+                                                       "copilot", "fixture-copilot", "", ""])
+        check.assert_called_once_with(self.home, self.root / install.WORKPROMPTS_NAME, "fixture-copilot")
         deployed = self.home / "kanban-workflow" / "setup.sh"
         result = subprocess.run(
             [str(deployed), "--deployment-root", str(self.root), "worker", "developer"],
@@ -153,6 +157,16 @@ class CommandApprovalsTest(unittest.TestCase):
         for profile in PROFILES:
             self.assertEqual({"architect": [RULE], "custom": [SYNC]}.get(profile, []), self.allowlist(profile))
         self.assertNotIn(RULE, self.project_context())
+
+    def test_unattended_init_checks_only_the_selected_copilot_profile(self):
+        project = self.root / install.WORKPROMPTS_NAME
+        self.set_allowlist("custom", [])
+        with patch.object(project_setup, "check_copilot") as check:
+            self.run_init(["--non-interactive", "--workflow-repo", "", "--copilot-worker", "custom"])
+        check.assert_called_once_with(self.home, project, "auto")
+        self.assertEqual({"agent": "copilot"}, read_yaml(project / "custom/worker.yaml"))
+        self.assertIsNone(read_yaml(project / "developer/worker.yaml"))
+        self.assertIsNone(read_yaml(project / "reviewer/worker.yaml"))
 
     def test_unattended_init_keeps_approval_and_operator_entries_on_repeat(self):
         self.project_approvals({"architect": [RULE]})

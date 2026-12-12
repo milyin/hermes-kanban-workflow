@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -76,6 +77,7 @@ settings = json.loads((Path(os.environ["COPILOT_HOME"]) / "settings.json").read_
 sandbox = settings["sandbox"]
 assert sandbox["allowBypass"] is False
 assert sandbox["userPolicy"]["filesystem"]["readwritePaths"] == [{str(self.workspace)!r}]
+assert {str(self.home / 'kanban-workflow')!r} in sandbox["userPolicy"]["filesystem"]["deniedPaths"]
 assert sandbox["userPolicy"]["network"]["allowOutbound"] is False
 prompt = sys.argv[sys.argv.index("--prompt") + 1]
 assert "Synthetic preset" in prompt and "https://github.com/example/project/issues/1" in prompt
@@ -91,11 +93,16 @@ print(json.dumps({{"status": "blocked", "links": None, "reason": "Synthetic resp
         args = SimpleNamespace(worker="developer", run_id=1)
         links = {"repositories": [], "issues": ["https://github.com/example/project/issues/1"],
                  "pull_requests": [], "wiki_pages": []}
+        credential = self.home / copilot_runner.TOKEN_PATH
+        credential.parent.mkdir(mode=0o700)
+        credential.write_text("synthetic-token\n")
+        credential.chmod(0o600)
         with patch.object(worker, "hermes_home", return_value=self.home), \
                 patch.object(worker, "configured", return_value=False), \
                 patch.object(worker, "private_paths", return_value=()), \
                 patch.object(worker, "worker_sandbox_policy", return_value=DEFAULT_POLICY), \
-                patch.dict(os.environ, {**self.env, "COPILOT_ALLOW_ALL": "true", "GITHUB_TOKEN": "ambient"}, clear=True):
+                patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}{os.defpath}",
+                                        "COPILOT_ALLOW_ALL": "true", "GITHUB_TOKEN": "ambient"}, clear=True):
             self.assertEqual(("codex", "fixture-default"), worker.worker_preset(args, "developer")[:2])
             (self.checkout / "developer/worker.yaml").write_text(
                 "agent: copilot\nmodel: fixture-copilot\nprompt: Synthetic preset\n")
@@ -120,6 +127,81 @@ print(json.dumps({{"status": "blocked", "links": None, "reason": "Synthetic resp
         (self.bin / "copilot").unlink()
         with self.assertRaisesRegex(WorkflowError, "Install GitHub Copilot CLI"):
             self.run_copilot()
+
+    def test_bad_credential_file_does_not_fall_back_to_the_environment(self):
+        credential = self.home / copilot_runner.TOKEN_PATH
+        credential.parent.mkdir(mode=0o700)
+        credential.write_text("synthetic-insecure-token\n")
+        credential.chmod(0o644)
+        with self.assertRaisesRegex(WorkflowError, "gateway user with mode 0600") as failure:
+            copilot_runner.copilot_token(self.home, self.env)
+        self.assertNotIn("synthetic-insecure-token", str(failure.exception))
+
+    def test_refuses_a_credential_file_in_a_git_checkout(self):
+        credential = self.home / copilot_runner.TOKEN_PATH
+        credential.parent.mkdir(mode=0o700)
+        credential.write_text("synthetic-token\n")
+        credential.chmod(0o600)
+        subprocess.run(["git", "init", "-q", str(self.home)], check=True)
+        with self.assertRaisesRegex(ValueError, "Store the Copilot credential outside Git repositories"):
+            copilot_runner.copilot_token(self.home, self.env)
+
+    def test_refuses_unsupported_cli_without_a_tty(self):
+        self.executable("copilot", "#!/bin/sh\nread var && exit 99\necho 'GitHub Copilot CLI 1.0.123.'\n")
+        with self.assertRaisesRegex(WorkflowError, "requires GitHub Copilot CLI 1.0.124 or later"):
+            self.run_copilot()
+        self.assertFalse((self.run_dir / "copilot.log").exists())
+
+    def test_preflight_uses_the_managed_runner_and_sandbox_shell(self):
+        self.executable("copilot", f"""#!{sys.executable}
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+assert sys.stdin.read() == ""
+if "--version" in sys.argv:
+    print("GitHub Copilot CLI 1.0.124.")
+    raise SystemExit(0)
+assert sys.argv[sys.argv.index("--model") + 1] == "auto"
+assert "--sandbox" in sys.argv
+assert "GH_TOKEN" not in os.environ
+assert os.environ["COPILOT_GITHUB_TOKEN"] == "synthetic-token"
+settings = json.loads((Path(os.environ["COPILOT_HOME"]) / "settings.json").read_text())
+workspace, = settings["sandbox"]["userPolicy"]["filesystem"]["readwritePaths"]
+tool_env = dict(os.environ)
+del tool_env[sys.argv[-1].split("=")[1]]
+raw = subprocess.check_output(
+    ["/bin/sh", "-c", 'test -z "${{COPILOT_GITHUB_TOKEN+x}}" && /bin/cat challenge'],
+    env=tool_env, cwd=workspace, text=True,
+)
+print(json.dumps({{"challenge": raw}}))
+""")
+        copilot_runner.preflight_copilot("auto", policy=DEFAULT_POLICY, private_paths=(),
+                                        environment={**self.env, "GH_TOKEN": "synthetic-app-token"}, token="synthetic-token")
+
+    def test_copilot_output_and_diagnostics_are_redacted(self):
+        self.executable("copilot", """#!/bin/sh
+if [ "$2" = "--version" ]; then
+    echo 'GitHub Copilot CLI 1.0.124.'
+    exit 0
+fi
+echo "$COPILOT_GITHUB_TOKEN"
+echo "$COPILOT_GITHUB_TOKEN" >&2
+""")
+        with (self.run_dir / "lease").open("w") as lease:
+            result = copilot_runner.run_copilot(
+                self.workspace, "", "auto", self.run_dir, lease, policy=DEFAULT_POLICY,
+                private_paths=(), environment=self.env, token=self.env["COPILOT_GITHUB_TOKEN"], schema={},
+            )
+        self.assertEqual("[redacted]", result)
+        self.assertEqual("[redacted]\n", (self.run_dir / "copilot.log").read_text())
+
+    def test_network_enabled_requires_sandbox_dependencies(self):
+        policy = {**DEFAULT_POLICY, "network": {"enabled": True, "direct": True, "domains": {}}}
+        with self.assertRaisesRegex(WorkflowError, "outbound networking requires slirp4netns"):
+            copilot_runner.preflight_copilot("auto", policy=policy, private_paths=(), environment=self.env, token="synthetic-token")
 
     def test_failed_sandbox_probe_does_not_run_the_prompt(self):
         self.executable("bwrap", "#!/bin/sh\nread var && exit 99\necho 'fixture kernel refused namespaces' >&2\nexit 1\n")

@@ -21,7 +21,7 @@ from websockets.exceptions import WebSocketException
 from codex_runner import (attach_live, card_scratch_workspace, codex_env, files_for_run,
                           prepare_reported_workspace, resume_saved, wait_for_handoff, worker_sandbox_policy)
 from codex_session import Cancelled, WorkflowError, app_server
-from copilot_runner import LOGIN_TOKEN, isolated_environment, run_copilot
+from copilot_runner import copilot_token, isolated_environment, run_copilot
 from github_app import configured
 from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, card_dir, emit,
                     hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
@@ -150,7 +150,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
     use_app = configured(home) or bool(thread and thread.get("github_app_required"))
     environment = codex_env(workspace, managed=True, named_worker=True)
     if agent == "copilot":
-        copilot_token = os.environ.get(LOGIN_TOKEN, "")
+        model_token = copilot_token(home, os.environ)
         environment = isolated_environment(environment, github=False)
     scratch = scratch_repository(home) if use_app else None
     repositories = {repository_for_url(url) for url in links["repositories"]}
@@ -165,7 +165,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             save(directory / "copilot-run.json", {"run_id": args.run_id})
             raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
                               private_paths=(*private_paths(args), *(home / name for name in PRIVATE_PATHS)),
-                              environment=env, token=copilot_token, schema=result_schema(role))
+                              environment=env, token=model_token, schema=result_schema(role))
         else:
             raw, intervened = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
                              thread, use_app, restarting)
