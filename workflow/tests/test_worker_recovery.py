@@ -121,6 +121,9 @@ class LatePublicationTest(unittest.TestCase):
     def test_wrong_checkout_origin_leaves_card_links_unchanged(self):
         self.exercise("wrong-origin")
 
+    def test_partial_result_leaves_card_links_and_candidate_receipt_unchanged(self):
+        self.exercise("partial-result")
+
     def exercise(self, scenario):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
             home = Path(temporary)
@@ -188,6 +191,8 @@ class LatePublicationTest(unittest.TestCase):
                   "isDraft": True, "body": "## Verification\nSynthetic tests passed.\n"}
             result = {"status": "ready", "reason": None,
                       "links": {**card_links(BODY), "pull_requests": [PR]}}
+            if scenario == "partial-result":
+                result["links"] = {"pull_requests": [PR]}
             client = Mock(permission_profile="profile", completed={"turn": {"status": "completed"}})
             client.start_turn.return_value = "turn"
             client.open_thread.return_value = "thread"
@@ -265,9 +270,11 @@ class LatePublicationTest(unittest.TestCase):
                 self.assertEqual(edited, board.get_task(db, card).body)
                 self.assertEqual(1, board.get_task(db, card).body.count(PR))
                 return
-            if scenario.startswith("wrong-"):
+            if scenario.startswith("wrong-") or scenario == "partial-result":
                 self.assertEqual("blocked", outcome["status"])
-                self.assertIn("requires a clean checkout", outcome["reason"])
+                expected_reason = ("exactly these arrays" if scenario == "partial-result"
+                                   else "requires a clean checkout")
+                self.assertIn(expected_reason, outcome["reason"])
                 self.assertEqual("blocked", board.get_task(db, card).status)
                 self.assertEqual(BODY, board.get_task(db, card).body)
                 self.assertEqual(prior_work, shared_work.read_bytes())

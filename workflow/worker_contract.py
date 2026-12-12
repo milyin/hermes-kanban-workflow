@@ -41,11 +41,11 @@ def unique_fields(pairs):
 
 
 def normalize_links(value):
-    if not isinstance(value, dict) or set(value) - LINK_PATTERNS.keys():
-        raise WorkflowError("Worker links must use repositories, issues, pull_requests, and wiki_pages")
+    if not isinstance(value, dict) or value.keys() != LINK_PATTERNS.keys():
+        raise WorkflowError(f"Worker links must contain exactly these arrays: {', '.join(LINK_NAMES)}")
     links = {}
     for name, pattern in LINK_PATTERNS.items():
-        entries = value.get(name, [])
+        entries = value[name]
         if not isinstance(entries, list):
             raise WorkflowError(f"Worker links {name} must be a list of URLs")
         urls = []
