@@ -132,7 +132,11 @@ import sys
 if "--version" in sys.argv:
     print("GitHub Copilot CLI 1.0.124.")
     raise SystemExit(0)
-session = Path(os.environ["COPILOT_HOME"]) / "synthetic-session"
+config = Path(os.environ["COPILOT_HOME"])
+assert json.loads((config / "config.json").read_text()) == {{"trustedFolders": [str(Path.cwd())]}}
+assert Path.cwd() == config.parent / "launch"
+assert "--trust-folder" not in sys.argv
+session = config / "synthetic-session"
 prompt = sys.argv[sys.argv.index("--prompt") + 1]
 result = {{"status": "blocked", "links": None, "reason": "Synthetic blocker" + chr(10) + "Second line"}}
 
@@ -144,6 +148,7 @@ def emit(response):
 resume = next((arg.removeprefix("--resume=") for arg in sys.argv if arg.startswith("--resume=")), None)
 if resume:
     assert session.read_text() == resume
+    assert not any(arg.startswith("--session-id=") for arg in sys.argv)
     assert "--deny-tool=shell" in sys.argv and "--allow-tool=shell" not in sys.argv
     assert "--available-tools=bash" in sys.argv
     assert "GH_TOKEN" not in os.environ

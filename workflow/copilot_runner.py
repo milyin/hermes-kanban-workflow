@@ -239,7 +239,7 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
     # Hermes can put both the run directory and TMPDIR under masked deployment paths.
     # Use Linux's system temporary directory for the host-mode CLI home.
     with tempfile.TemporaryDirectory(prefix="copilot-", dir="/tmp" if host_mode else run_dir) as directory:
-        private = Path(directory)
+        private = Path(directory).resolve()
         # Trust only the empty launch directory. Repository config inside the card workspace
         # must not supply hooks, MCP servers, or tool permissions to the CLI.
         cwd = private / "launch"
@@ -256,6 +256,9 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
         settings = {"disableAllHooks": True} if host_mode else sandbox_settings(policy, workspace, cwd, private_paths, env)
         binary = check_cli(probe_env, token, network_enabled=not host_mode and policy["network"]["enabled"],
                            host_mode=host_mode)
+        # CLI folder trust and session-selection flags cannot be combined. Remember
+        # trust only in this dispatch's private home so it applies to resume too.
+        (config / "config.json").write_text(json.dumps({"trustedFolders": [str(cwd)]}), encoding="utf-8")
         (config / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
         env[LOGIN_TOKEN] = token
         prompt = (
@@ -267,7 +270,7 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
         command = [binary, "--model", model, "--silent", "--stream=off",
                    "--no-ask-user", "--no-auto-update", "--no-bash-env", "--no-color", "--no-custom-instructions",
                    "--disable-builtin-mcps", "--disable-mcp-server=computer-use", "--sync-session=off",
-                   "--trust-folder", "--available-tools=bash", f"--secret-env-vars={LOGIN_TOKEN}"]
+                   "--available-tools=bash", f"--secret-env-vars={LOGIN_TOKEN}"]
         if host_mode:
             command.extend(("--output-format=json", "--allow-all-paths", "--allow-all-urls"))
         else:
