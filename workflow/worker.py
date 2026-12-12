@@ -162,10 +162,12 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         if any(reviewed.get(url) != head for url, head in (expected_review or {}).items()):
             raise WorkflowError("A PR head changed after the Developer handoff. Request a fresh review.")
         if agent == "copilot":
-            save(directory / "copilot-run.json", {"run_id": args.run_id})
+            host_profiles = home / "kanban-workflow" / "copilot-host-profiles"
+            host_mode = host_profiles.is_file() and args.worker in host_profiles.read_text().splitlines()
+            save(directory / "copilot-run.json", {"run_id": args.run_id, "host_mode": host_mode})
             raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
                               private_paths=(*private_paths(args), *(home / name for name in PRIVATE_PATHS)),
-                              environment=env, token=copilot_token, schema=result_schema(role))
+                              environment=env, token=copilot_token, schema=result_schema(role), **({"host_mode": True} if host_mode else {}))
         else:
             raw, intervened = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
                              thread, use_app, restarting)
