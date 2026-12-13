@@ -9,18 +9,21 @@ from pathlib import Path
 import re
 import shlex
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
 
 from websockets.exceptions import WebSocketException
 
-from codex_session import LINK_REPORT_SCHEMA, Cancelled, RpcError, WorkflowError, app_server, read_report
+from codex_session import (LINK_REPORT_SCHEMA, PUBLICATION_INSTRUCTIONS, Cancelled, RpcError, WorkflowError,
+                           app_server, read_report)
 from components import (check_component_stack, check_components, intake_components,
                         prepare_components, save_verified_components)
 from evidence_only import applies, approved_base, check_draft, load_request
-from kanban import (CODEX_MODEL_FILE, SESSION_RESTART, SOURCE, card_dir,
-                    cli as kanban_cli, collect_verified_prs, component_specs, emit, hermes_home, load, lock,
+from host_admission import HostResourcePressure, admit_startup
+from kanban import (CODEX_MODEL_FILE, SESSION_RESTART, SOURCE, card_dir, cli as kanban_cli,
+                    collect_verified_prs, component_specs, defer_worker_start, emit, hermes_home, load, lock,
                     pending_session_restart, project_manifest, read_card,
                     read_card_data, read_intake, read_running_card, reported_pr_links, save, saved_thread,
                     validate_intake, verified_reference_urls, verified_stack_base, workprompt_repository,
@@ -450,13 +453,16 @@ def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, n
     require_app = (saved_app_work(thread, work) or bool(component_card and pr_work)
                    or bool((report_args is not None or work.get("target") or pr_work) and configured(home)))
     environment = codex_env(cwd, managed=bool(sandbox) or require_app)
-    with codex_environment(environment, home, require_app=require_app) as env, app_server(
+    worker = os.environ.get("HERMES_PROFILE") or os.environ.get("HERMES_PROFILE_NAME") or "default"
+    with codex_environment(environment, home, require_app=require_app) as env, admit_startup() as launched, app_server(
         cwd, env, log_path, lease_fd=lease.fileno(), **options,
     ) as (client, endpoint):
         if thread:
-            thread_id = client.resume_thread(thread["thread_id"], cwd, model, permissions=profile)
+            thread_id = client.resume_thread(thread["thread_id"], cwd, model, permissions=profile,
+                                             developer_instructions=PUBLICATION_INSTRUCTIONS)
         else:
-            thread_id = client.open_thread(cwd, model, permissions=profile)
+            thread_id = client.open_thread(cwd, model, permissions=profile,
+                                           developer_instructions=PUBLICATION_INSTRUCTIONS)
         if profile and client.permission_profile != profile:
             raise WorkflowError("Codex did not report the configured sandbox profile for this thread")
         if evidence_paths:
@@ -472,7 +478,7 @@ def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, n
             save(directory / "thread.json", {**current, "started": False})
         if report_args is not None:
             client.output_schema = LINK_REPORT_SCHEMA
-        initial = client.start_turn(cwd, model, instruction)
+        initial = client.start_turn(cwd, model, instruction, signing_profile=worker)
         save(directory / "thread.json", {**current, "started": True, "run_id": run_id,
                                          "workspace_context": codex_workspace_context(work)})
         if restarting:
@@ -480,6 +486,7 @@ def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, n
         live = {"run_id": run_id, "thread_id": thread_id, "socket": str(endpoint),
                 "accepting": True, "managed_network_proxy": network_proxy}
         save(directory / "live.json", live)
+        launched()
         operator_attached = wait_for_handoff(client, initial, directory, live)
         initial_turn = client.completed[initial]
         failed = next((turn for turn in client.completed.values() if turn["status"] == "failed"), None)
@@ -678,6 +685,12 @@ def cmd_run(args):
                 result = run_codex(directory, args.run_id, work, instruction, default_model, log_path, lease,
                                    network_proxy=network_proxy, sandbox=sandbox, component_card=component_card,
                                    thread=thread, restarting=bool(restart), report_args=report_args)
+        except HostResourcePressure as error:
+            if network_proxy != "inherit":
+                save(directory / NEXT_NETWORK_PROXY, network_proxy)
+            result = error.result
+            if not os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT"):
+                defer_worker_start(args, card["assignee"], "ready", result)
         except (WorkflowError, OSError, ValueError, KeyError, WebSocketException) as exc:
             reason = str(exc)
             denial = (allowlist_block(log_path, reason, sandbox=sandbox)
@@ -729,7 +742,7 @@ def cmd_session(args):
         time.sleep(0.25)
 
 
-def attach_live(directory):
+def attach_live(directory, *, named_worker=False):
     with (directory / "operator.lock").open("a") as lease:
         with lock(directory / "join.lock"):
             live = load(directory / "live.json", {})
@@ -742,23 +755,22 @@ def attach_live(directory):
             save(directory / "live.json", {**live, "operator_attached": True})
         # Replace this process so the operator lease follows the terminal client.
         os.set_inheritable(lease.fileno(), True)
+        if named_worker:
+            permissions = live.get("codex_permissions", "set by the running worker (see the Codex session)")
+            print(f"Live Codex permissions: {permissions}. Saved settings apply on the next launch.",
+                  file=sys.stderr, flush=True)
         env = codex_env()
         os.execvpe("codex", ["codex", "--remote", f"unix://{live['socket']}", "resume", live["thread_id"]], env)
 
 
-def resume_saved(directory, lease, *, operator_workspace=None, private_paths=()):
+def resume_saved(directory, lease):
     thread = load(directory / "thread.json")
     if not thread or not thread.get("started", True):
         raise WorkflowError("This card has no saved Codex thread")
     home = hermes_home()
     workspace = Path(thread["cwd"])
-    if not workspace.is_dir() and operator_workspace is not None:
-        workspace = operator_workspace
-        workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
     options = ["--no-daemon"]
     sandbox = worker_sandbox_policy()
-    if operator_workspace is not None and sandbox is None:
-        sandbox = DEFAULT_POLICY
     inspect_only = not workspace.is_dir()
     if inspect_only:
         print(f"Original workspace cleaned up: {workspace}. Opening the saved conversation read-only.", file=sys.stderr)
@@ -768,17 +780,19 @@ def resume_saved(directory, lease, *, operator_workspace=None, private_paths=())
             options.extend(["--sandbox", "read-only", "--ask-for-approval", "never"])
     if sandbox:
         _, overrides = launch_configuration(sandbox, home, workspace, inspect_only=inspect_only,
-                                            previous_profile=thread.get("sandbox_profile"), private_paths=private_paths)
+                                            previous_profile=thread.get("sandbox_profile"))
         for override in overrides:
             options.extend(("-c", override))
     work = load(directory / "work.json", {})
     require_app = saved_app_work(thread, work)
-    environment = codex_env(workspace, managed=bool(sandbox) or require_app, named_worker=operator_workspace is not None)
+    environment = codex_env(workspace, managed=bool(sandbox) or require_app)
     with codex_environment(environment, home, require_app=require_app) as env:
         # Keep the credentials and card lock valid until the interactive client exits.
         command = ["codex", "resume", *options, "-C", str(workspace), thread["thread_id"]]
-        result = subprocess.run(command, env=env, pass_fds=(lease.fileno(),))
-    return result.returncode if result.returncode >= 0 else 128 - result.returncode
+        with admit_startup() as launched, subprocess.Popen(command, env=env, pass_fds=(lease.fileno(),)) as process:
+            launched()
+            code = process.wait()
+    return code if code >= 0 else 128 - code
 
 
 def cmd_connect(args):
@@ -814,7 +828,10 @@ def main():
     args = parser.parse_args()
     try:
         return args.handler(args) or 0
-    except (WorkflowError, ValueError, OSError, KeyError, WebSocketException) as exc:
+    except HostResourcePressure as error:
+        emit(error.result)
+        return os.EX_TEMPFAIL
+    except (WorkflowError, ValueError, OSError, KeyError, sqlite3.Error, WebSocketException) as exc:
         emit({"status": "blocked", "reason": str(exc)})
         return 1
 

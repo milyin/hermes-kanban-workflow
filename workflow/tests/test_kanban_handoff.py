@@ -66,6 +66,7 @@ class CodexModelSelectionTest(unittest.TestCase):
                                  "card-model")
 
 
+@patch("codex_runner.admit_startup", lambda: nullcontext(lambda: None))
 class CompletedHandoffTest(unittest.TestCase):
     def run_completed(self, log_path, finish):
         client = MagicMock()
@@ -86,7 +87,11 @@ class CompletedHandoffTest(unittest.TestCase):
                 log_path.parent, 1, {"cwd": str(log_path.parent)},
                 "instruction", "model", log_path, lease,
             )
-            client.open_thread.assert_called_once_with(log_path.parent, "model", permissions=None)
+            client.open_thread.assert_called_once()
+            self.assertEqual((log_path.parent, "model"), client.open_thread.call_args.args)
+            self.assertIsNone(client.open_thread.call_args.kwargs["permissions"])
+            self.assertIn("Sign every GitHub issue", client.open_thread.call_args.kwargs["developer_instructions"])
+            self.assertTrue(client.start_turn.call_args.kwargs["signing_profile"])
             return result
 
     def test_recovered_network_denial_does_not_override_verified_handoff(self):
@@ -108,6 +113,7 @@ class CompletedHandoffTest(unittest.TestCase):
                 self.run_completed(log, MagicMock(side_effect=WorkflowError("Uncommitted files remain")))
 
 
+@patch("codex_runner.admit_startup", lambda: nullcontext(lambda: None))
 class SavedCodexAuthenticationTest(unittest.TestCase):
     def test_fresh_run_and_standalone_resume_use_the_app_for_read_only_gh(self):
         with tempfile.TemporaryDirectory() as area:

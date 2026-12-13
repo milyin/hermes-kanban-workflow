@@ -7,6 +7,7 @@ import subprocess
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 
 router = APIRouter()
@@ -39,8 +40,24 @@ def require_operator(request):
 
 
 @router.get("/settings")
-def settings():
+def settings(request: Request):
+    require_operator(request)
     return run_helper("dashboard_settings.py")
+
+
+@router.put("/settings")
+async def save_settings(request: Request):
+    require_operator(request)
+    incoming = bytearray()
+    async for chunk in request.stream():
+        if len(incoming) + len(chunk) > 400_000:
+            raise HTTPException(413, "Settings edit exceeds the size limit.")
+        incoming.extend(chunk)
+    try:
+        data = json.loads(incoming)
+    except ValueError:
+        raise HTTPException(400, "Provide a JSON settings edit.") from None
+    return await run_in_threadpool(run_helper, "dashboard_settings.py", "save", data=data)
 
 
 @router.get("/cards")
@@ -59,3 +76,27 @@ def save_card(card: str, data: dict, request: Request):
 def relaunch_card(card: str, data: dict, request: Request):
     require_operator(request)
     return run_helper("dashboard_cards.py", "relaunch", card, data=data)
+
+
+@router.get("/profiles")
+def profiles(request: Request):
+    require_operator(request)
+    return run_helper("dashboard_history.py", "profiles")
+
+
+@router.get("/profiles/{history_profile}/turns")
+def profile_turns(history_profile: str, request: Request, before: str = ""):
+    require_operator(request)
+    return run_helper("dashboard_history.py", "turns", history_profile, before)
+
+
+@router.get("/turns/{turn}/report")
+def turn_report(turn: str, request: Request):
+    require_operator(request)
+    return run_helper("dashboard_history.py", "report", turn)
+
+
+@router.get("/turns/{turn}/log")
+def turn_log(turn: str, request: Request):
+    require_operator(request)
+    return run_helper("dashboard_history.py", "log", turn)

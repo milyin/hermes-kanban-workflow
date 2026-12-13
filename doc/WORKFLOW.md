@@ -50,13 +50,32 @@ Card acceptance belongs to the independent Reviewer. Workflow cards use the nati
 
 For existing cards with a native repository or PR contract, the deployment operator can run `roles.py migrate-review-contracts CARD_ID [CARD_ID ...]`. Select only cards owned by this workflow. The command refuses active runs and audits the old contract without changing the card's lane, links, or review evidence.
 
+## Managed worker admission
+
+Codex and Copilot share a startup lock across boards and workflow installations run by the same Linux user. The launcher checks memory before launching a provider, including retries, saved-thread resumes, and Unsafe runs. It holds the lock through startup and leaves a five-second settling window before another startup can sample the host. Existing turns and the heavy-fixture lease operate independently.
+
+Set these variables in the Hermes dispatcher environment to override the Linux defaults.
+
+| Variable | Default | Admission check |
+| --- | --- | --- |
+| `HERMES_KANBAN_MIN_AVAILABLE_MIB` | `1024` | Defer below this amount of `MemAvailable` in `/proc/meminfo`. |
+| `HERMES_KANBAN_MAX_MEMORY_PSI_AVG10` | `20` | Defer above this percentage in the `some avg10` field of `/proc/pressure/memory`. It measures time with at least one task stalled on memory. |
+
+When one metric is unavailable or malformed, the launcher uses the other. When both are missing, the shared startup lock and settling window still apply. Swap occupancy does not affect admission.
+
+A refusal returns `host_resource_pressure` with the measurements and the failed threshold. The launcher releases the card back to its claim lane and preserves the assignment, saved work, and failure budget. Hermes retries through its native infrastructure cooldown, which defaults to 300 seconds and uses `HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS`. Keep that cooldown positive for automatic retries under sustained pressure.
+
+Result corrections and Copilot preflight wait up to 15 seconds for admission, within their existing timeout. If a correction is deferred, the launcher records the pending format correction and keeps the original provider session available for the automatic retry. On redispatch it resumes that session with the correction prompt. For Copilot, the resumed prompt has shell access denied and uses the model credential without publication credentials.
+
+The launcher saves valid corrected output before handoff verification. If verification or routing fails, a requeued worker uses that output and checks the current handoff evidence again. The saved output is retired after the native board accepts the handoff. A newly verified Developer handoff also retires any correction checkpoint from an earlier delivery, so the reviewer starts a fresh review. If admission defers that fresh review, the old Codex transcript stays viewable until the replacement thread starts.
+
 ## Operator sessions
 
 Run `./session.sh WORKER CARD_ID` from the installation directory. The launcher selects the named worker on the bound board or the board passed with `--board BOARD`.
 
 For Codex, the launcher displays persisted user and assistant messages and follows new messages during a live run. Multiple viewers can connect at once without taking a lease or affecting handoff. Press Ctrl-C to leave a live view. A finished transcript exits after display. If history is missing, verify the board, card, and worker and check the deployment’s Codex history.
 
-For Codex, add `--take` to give one operator exclusive interactive control until they exit. The launcher attaches to the live worker or resumes its saved thread. If the original scratch directory was cleaned up, the saved thread opens in a separate operator workspace. Connections submit no automatic message. Start the dialogue by entering your own message.
+For Codex, add `--take` to give one operator exclusive interactive control until they exit. Live attachment keeps the running worker's permissions. Reopening a stopped worker's thread uses the current Unsafe setting for its recorded role and reports the verified Codex permissions before opening the terminal. If the original scratch directory was cleaned up, the saved thread opens read-only. Archived threads with a cleaned-up workspace display the transcript and retain their archive. Connections submit no automatic message. Start the dialogue by entering your own message.
 
 Both worker prompts require the worker to record agreed changes to scope and acceptance criteria in the linked issue or PR during the dialogue. After an operator attaches to an active run, the launcher waits until the operator disconnects and the thread is idle. It parks the card for operator routing and discards the automated verdict. The operator moves the card to Ready after the discussion. The next Developer run reads the updated external context. A standalone conversation leaves routing with the operator.
 

@@ -2,6 +2,12 @@
 
 When an App is configured, every installed profile uses it for ordinary `gh` and GitHub HTTPS `git` commands in the local Hermes terminal, including scheduled runs. Use HTTPS remotes such as `https://github.com/example/service.git`. The host obtains short-lived credentials for these commands and supplies an installation token when launching managed Codex. The PEM stays on the Hermes host. If authentication fails, the command reports the error and stops. GitHub attributes authenticated actions to the App bot. Git commits retain their recorded author and committer.
 
+## Profile attribution
+
+Profiles and named workers sign the GitHub issues, pull requests, comments, and reviews they write. When the model and reasoning effort are available, the body includes a line such as `— Hermes · Host: release-host · Profile: review-local · Model: gpt-6.2-sol, xHigh`. To use an installation name, set `HERMES_INSTALLATION_NAME` in the workflow host environment. It defaults to the system hostname. The name is visible wherever the profile publishes.
+
+Codex uses the model ID and reasoning effort reported when the thread opens or resumes. A per-card effort takes precedence for the dispatched turn. Copilot uses the selected model and includes any explicitly selected effort. It keeps `auto` when the resolved model ID is unavailable. Hermes supplies the active turn's model ID. Field Service reads the model from the completed turn's one-shot usage report and falls back to the model resolved by Hermes configuration. The attribution shows the model alone when effort is unavailable and uses `unknown` when no model ID is available.
+
 ## Set up the installation
 
 During interactive installation, choose to create an App, configure an existing App, or skip. If the workflow checkout already has App settings, choose `import` to supply a PEM without reentering them. Rerun `./install.sh init` in the installed template checkout to add or change an App later. Skipping keeps an existing configuration. Basic Kanban cards work without an App. The wizard guides you through GitHub in your browser. Updates and non-interactive installs skip the wizard.

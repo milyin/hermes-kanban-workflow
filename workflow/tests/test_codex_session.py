@@ -23,12 +23,14 @@ class HandoffHistoryTest(unittest.TestCase):
 
     def test_resume_applies_the_unattended_instructions_to_the_saved_thread(self):
         response = {"thread": {"id": "thread"}, "activePermissionProfile": {"id": "sandbox"}}
+        instructions = UNATTENDED_INSTRUCTIONS + "\n\nSign GitHub publications."
         with patch.object(self.client, "request", return_value=response) as request:
             self.assertEqual("thread", self.client.resume_thread("thread", Path("/work"), "worker-model",
-                                                                 permissions="sandbox"))
+                                                                 permissions="sandbox",
+                                                                 developer_instructions=instructions))
         request.assert_called_once_with("thread/resume", {
             "threadId": "thread", "cwd": "/work", "model": "worker-model", "approvalPolicy": "never",
-            "permissions": "sandbox", "developerInstructions": UNATTENDED_INSTRUCTIONS, "excludeTurns": True,
+            "permissions": "sandbox", "developerInstructions": instructions, "excludeTurns": True,
         })
         self.assertEqual("sandbox", self.client.permission_profile)
 
@@ -41,6 +43,27 @@ class HandoffHistoryTest(unittest.TestCase):
         self.assertEqual(request.call_args_list[0].args[1]["sandbox"], "danger-full-access")
         self.assertNotIn("permissions", request.call_args_list[0].args[1])
         self.assertEqual(request.call_args_list[1].args[1]["effort"], "high")
+
+    def test_publication_signature_uses_resolved_model_and_effort(self):
+        response = {"thread": {"id": "thread"}, "model": "gpt-6.2-sol", "reasoningEffort": "xhigh"}
+        cases = (
+            ("thread/start", response, None, "gpt-6.2-sol, xHigh"),
+            ("thread/resume", response, "high", "gpt-6.2-sol, high"),
+            ("thread/resume", {"thread": {"id": "thread"}}, None, "selected-model"),
+        )
+        for method, reply, effort, expected in cases:
+            with self.subTest(method=method, effort=effort):
+                with patch.object(self.client, "request", side_effect=[reply, {"turn": {"id": "turn"}}]) as request:
+                    workspace = Path("/work")
+                    if method == "thread/start":
+                        self.client.open_thread(workspace, "selected-model")
+                    else:
+                        self.client.resume_thread("thread", workspace, "selected-model")
+                    self.client.start_turn(workspace, "selected-model", "Synthetic", effort=effort,
+                                           signing_profile="developer")
+                params = request.call_args_list[1].args[1]
+                self.assertEqual(effort, params.get("effort"))
+                self.assertTrue(params["input"][0]["text"].endswith(f"Profile: developer · Model: {expected}"))
 
     def test_dynamic_tool_calls_are_routed_to_the_current_codex_thread(self):
         tool = {"type": "function", "name": "github_app_publish", "description": "Publish drafts", "inputSchema": {}}

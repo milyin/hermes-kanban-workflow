@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ from workprompts import WORKPROMPTS_ROOT_FILE
 
 
 @unittest.skipUnless(sys.platform == "linux", "the managed Copilot adapter targets Linux")
+@patch("copilot_runner.admit_startup", lambda **_: nullcontext(lambda: None))
 class CopilotDispatchTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -123,7 +125,15 @@ if [ "$2" = "--version" ]; then
     echo 'GitHub Copilot CLI 1.0.125.'
     exit 0
 fi
-echo '{"status":"ready","links":null,"reason":null}'
+for arg in "$@"; do
+    case "$arg" in
+        --resume=*)
+            echo '{"status":"ready","links":null,"reason":null}'
+            exit 0
+            ;;
+    esac
+done
+echo 'synthetic malformed response'
 """)
         sandbox_command = copilot_runner.sandbox_policy_command
 
@@ -140,7 +150,9 @@ echo '{"status":"ready","links":null,"reason":null}'
 
         with patch.object(copilot_runner, "sandbox_policy_command", side_effect=launch) as wrapper:
             self.assertEqual("ready", self.run_copilot()[0]["status"])
-            wrapper.assert_called_once()
+            self.assertEqual(2, wrapper.call_count)
+            correction, _, _ = wrapper.call_args.args
+            self.assertIn("--deny-tool=shell", correction)
             (selected / self.policy.name).write_text('{"sandbox":{"enabled":false}}')
             wrapper.reset_mock()
             with self.assertRaisesRegex(WorkflowError, "requires an administrator policy"):
