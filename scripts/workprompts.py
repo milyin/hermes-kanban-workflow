@@ -405,15 +405,19 @@ def registered_repository(runtime):
 
 
 @contextmanager
-def binding_lock(runtime):
+def binding_lock(runtime, *, blocking=True):
     marker = runtime / WORKPROMPTS_ROOT_FILE
     if marker.parent.resolve() != marker.parent:
         raise ValueError(f"The project workflow prompts binding must be stored inside {runtime}")
     fd = os.open(marker.with_name("workprompts-root.lock"),
                  os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     with os.fdopen(fd, "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield None
+        else:
+            yield lock
 
 
 def register(runtime, path, *, replace=False):

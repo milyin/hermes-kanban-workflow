@@ -16,7 +16,7 @@ from field_service_settings import PROFILE
 from kanban import hermes_home, lock
 from profile_history import ID, begin, dashboard_turn, finish
 from profile_names import installed_profile_names, profile_name
-from roles import fresh_role_chat, private_role_directory, profile_run_lock
+from roles import fresh_role_chat, private_role_directory, schedule_lock
 from template_update import MergeConflict
 
 
@@ -42,7 +42,7 @@ def run_manual(home, profile, data):
         # Admit manual turns between proxy passes so a pass can defer a busy profile
         # before advancing its job checkpoint.
         with lock(home / "kanban-workflow/proxy-cron.lock", blocking=False) as proxy:
-            if proxy is None or stack.enter_context(profile_run_lock(home, profile)) is None:
+            if proxy is None or stack.enter_context(schedule_lock(home, profile)) is None:
                 raise Busy
         require_installed(home, profile)
         if existing := dashboard_turn(home, profile, request):
@@ -91,7 +91,7 @@ def main():
                 elif action == "preview":
                     result = field.preview(home, args[0])
                 else:
-                    with profile_run_lock(home, profile) as lease:
+                    with schedule_lock(home, profile) as lease:
                         if lease is None:
                             raise Busy
                         result = field.apply(home, args[0], json.load(sys.stdin))

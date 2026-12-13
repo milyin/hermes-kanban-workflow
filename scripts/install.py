@@ -249,6 +249,9 @@ def refresh_workflow(root, env, models=None, codex_model=None):
     venv_python = home / "workflow-venv" / "bin" / "python"
     if not venv_python.is_file():
         raise ValueError(f"Workflow Python is missing at {venv_python}. Run ./install.sh init.")
+    if subprocess.run([str(venv_python), "-c", "import markdown_it"], env=env, capture_output=True).returncode:
+        install_workflow_requirements(venv_python, env)
+        load_workflow_site(home)
     command = [str(venv_python), str(TEMPLATE / "workflow" / "kanban.py"), "install"]
     if models is None:
         command.extend(("--refresh", "--provider", HERMES_PROVIDER))
@@ -266,11 +269,15 @@ def initialize_workflow(root, env):
     venv_python = venv / "bin" / "python"
     if not venv_python.is_file():
         subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+    install_workflow_requirements(venv_python, env)
+    load_workflow_site(home)
+
+
+def install_workflow_requirements(venv_python, env):
     subprocess.run(
         [str(venv_python), "-m", "pip", "install", "-r", str(TEMPLATE / "workflow" / "requirements.txt")],
         env=env, check=True,
     )
-    load_workflow_site(home)
 
 
 def load_workflow_site(home):

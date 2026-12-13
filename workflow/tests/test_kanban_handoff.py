@@ -66,6 +66,7 @@ class CodexModelSelectionTest(unittest.TestCase):
                                  "card-model")
 
 
+@patch("codex_runner.admit_startup", lambda: nullcontext(lambda: None))
 class CompletedHandoffTest(unittest.TestCase):
     def run_completed(self, log_path, finish):
         client = MagicMock()
@@ -112,6 +113,7 @@ class CompletedHandoffTest(unittest.TestCase):
                 self.run_completed(log, MagicMock(side_effect=WorkflowError("Uncommitted files remain")))
 
 
+@patch("codex_runner.admit_startup", lambda: nullcontext(lambda: None))
 class SavedCodexAuthenticationTest(unittest.TestCase):
     def test_fresh_run_and_standalone_resume_use_the_app_for_read_only_gh(self):
         with tempfile.TemporaryDirectory() as area:

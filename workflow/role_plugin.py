@@ -12,6 +12,11 @@ import subprocess
 import sys
 from threading import Lock, Thread
 
+if __package__:
+    from .comment_text import plain_comment
+else:
+    from comment_text import plain_comment
+
 
 # Return before Hermes's default 420-second tool deadline. The subprocess
 # retains its original run identity and manages Codex termination.
@@ -48,7 +53,7 @@ def reopen_conflicted_card(verification, *, actor="workflow"):
                 (status, implementer, card),
             )
             reason = verification["reason"]
-            board.add_comment(conn, card, actor, reason)
+            board.add_comment(conn, card, actor, plain_comment(reason))
             board._append_event(conn, card, "status", {"status": status, "reason": reason})
             board._append_event(conn, card, "review_reopened", {"status": status, "implementer": implementer})
             changes = board.invalidate_descendants_for_parent_reopen(conn, card, author=actor)
@@ -83,7 +88,7 @@ def requeue_session_restart(verification, *, actor="workflow"):
         if moved or verification["first_request"]:
             note = verification["reason"] if evidence else (f"Recovering the Codex session for run {run.id}. "
                    f"{verification['reason']}\n\nStart a fresh session using the current Worker links and existing checkout.")
-            board.add_comment(conn, card, actor, note)
+            board.add_comment(conn, card, actor, plain_comment(note))
         result = {"status": current.status, "card": card}
         if evidence:
             result["run_mode"] = "evidence-only"

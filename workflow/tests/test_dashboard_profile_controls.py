@@ -9,7 +9,7 @@ import dashboard_profiles
 import dashboard_settings
 import profile_history
 from codex_session import WorkflowError
-from roles import profile_run_lock
+from roles import schedule_lock
 from worker_settings import launch_options, read_worker, worker_launch
 from workprompts import initialize, register
 
@@ -84,7 +84,7 @@ class ProfileControlsTest(unittest.TestCase):
         controls = dashboard_settings.profile_controls(self.home, "developer")
         request = {"deployment": controls["deployment"], "request": "ab" * 16, "prompt": "Synthetic secret prompt"}
         with patch.object(dashboard_profiles, "fresh_role_chat", side_effect=WorkflowError("secret diagnostic")) as chat:
-            with profile_run_lock(self.home, "developer"):
+            with schedule_lock(self.home, "developer"):
                 with self.assertRaises(dashboard_profiles.Busy):
                     dashboard_profiles.run_manual(self.home, "developer", request)
             failed = dashboard_profiles.run_manual(self.home, "developer", request)

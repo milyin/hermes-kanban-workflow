@@ -178,7 +178,11 @@ class Browser:
         return self.evaluate("document.body.innerText.includes(" + json.dumps(text) + ")")
 
     def expect(self, text, timeout=35):
-        poll(lambda: self.has(text), timeout=timeout)
+        try:
+            poll(lambda: self.has(text), timeout=timeout)
+        except AssertionError as error:
+            body = self.evaluate("document.body.innerText").replace(SECRET, "[redacted]")
+            raise AssertionError(f"Expected {text!r}. Browser state:\n{body}") from error
 
 
 def common_checks(browser, base, token, home, project):
@@ -216,9 +220,10 @@ def common_checks(browser, base, token, home, project):
         assert get(profile)["installed"]
         browser.change("One-off prompt", "Synthetic manual browser prompt " + SECRET)
         browser.click("Run prompt")
-        browser.expect("Local event log")
+        browser.expect("Local event log", timeout=50)
         assert browser.evaluate("!!document.querySelector('a[href$=\"/report\"]')")
         assert not browser.has(SECRET)
+        print(f"Completed browser prompt for {profile}.", flush=True)
     count_before = len(api("/profiles/custom-audit/turns")["turns"])
     # Hold the profile lease through a bounded delayed provider call.
     with ThreadPoolExecutor() as threads:

@@ -179,9 +179,9 @@ def maintain(root, approve_command=None):
     if PROFILE not in installed_profile_names(home):
         raise ValueError("Run setup with Field Service enabled to install the field_service profile.")
     def describe(checkout, base, head):
-        from roles import profile_run_lock
+        from roles import schedule_lock
 
-        with profile_run_lock(home, PROFILE) as lease:
+        with schedule_lock(home, PROFILE) as lease:
             if lease is None:
                 raise ValueError("A Field Service profile turn is already active. Retry after it settles.")
             return describe_changes(home, checkout, base, head)

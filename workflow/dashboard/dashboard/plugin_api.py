@@ -20,11 +20,14 @@ def run_helper(script, *args, data=None, timeout=15):
     marker = HOME / "kanban-workflow/uninstalled"
     if marker.exists() or marker.is_symlink():
         raise HTTPException(404, "The workflow is uninstalled.")
+    env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": os.environ.get("HOME", str(HOME))}
+    if script == "dashboard_cron.py" and "HERMES_TIMEZONE" in os.environ:
+        env["HERMES_TIMEZONE"] = os.environ["HERMES_TIMEZONE"]
     try:
         with subprocess.Popen(
             [str(HOME / "workflow-venv/bin/python"), "-E", "-s", "-B",
              str(HOME / "kanban-workflow/code" / script), *args],
-            cwd=HOME, env={"PATH": os.environ.get("PATH", os.defpath), "HOME": os.environ.get("HOME", str(HOME))},
+            cwd=HOME, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
         ) as process:
             try:
@@ -91,6 +94,24 @@ def save_card(card: str, data: dict, request: Request):
 def relaunch_card(card: str, data: dict, request: Request):
     require_operator(request)
     return run_helper("dashboard_cards.py", "relaunch", card, data=data)
+
+
+@router.get("/cron")
+def cron(request: Request):
+    require_operator(request)
+    return run_helper("dashboard_cron.py", timeout=110)
+
+
+@router.put("/cron")
+def save_cron(data: dict, request: Request):
+    require_operator(request)
+    return run_helper("dashboard_cron.py", "save", data=data, timeout=110)
+
+
+@router.post("/cron/run")
+def run_cron(data: dict, request: Request):
+    require_operator(request)
+    return run_helper("dashboard_cron.py", "run", data=data, timeout=960)
 
 
 @router.get("/profiles")

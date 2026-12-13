@@ -30,6 +30,7 @@ RUN = "1"
 BOARD = "test-project"
 
 
+@patch("codex_runner.admit_startup", lambda: contextlib.nullcontext(lambda: None))
 class ProjectHandoffTest(unittest.TestCase):
     def setUp(self):
         area = tempfile.TemporaryDirectory()
