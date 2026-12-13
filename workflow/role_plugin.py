@@ -3,6 +3,7 @@
 
 from concurrent.futures import Future
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -117,15 +118,47 @@ def register(context):
     def invoke(action, arguments=(), *, data=None):
         return run_json([*command, action, *arguments], data=data)
 
-    def load_project_context(model=None, **_):
+    history_command = [command[0], str(home / "kanban-workflow" / "profile_history.py")]
+
+    def record_turn(action, session_id, turn_id, **fields):
+        if not session_id or not turn_id:
+            return
+        try:
+            event = {"action": action, "profile": profile, "key": json.dumps([session_id, turn_id]), **fields}
+            result = subprocess.run(history_command, cwd=home, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    input=json.dumps(event), text=True, timeout=8, check=True)
+            return result.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            logging.getLogger(__name__).warning("Workflow profile history could not record %s", action)
+
+    def report_turn(session_id=None, turn_id=None, assistant_response=None, **_):
+        if isinstance(assistant_response, str):
+            receipt = assistant_response.rstrip().rpartition("\n")[2]
+            if len(receipt) <= 512 and receipt.startswith("Workflow report: "):
+                record_turn("report", session_id, turn_id, receipt=receipt)
+
+    def finish_turn(session_id=None, turn_id=None, completed=None, failed=False, interrupted=False, **_):
+        outcome = ("interrupted" if interrupted else "failed" if failed else
+                   "completed" if completed is True else "unavailable")
+        record_turn("finish", session_id, turn_id, outcome=outcome)
+
+    def load_project_context(model=None, session_id=None, turn_id=None, platform=None, user_message=None, **_):
+        marker = re.match(r"Workflow scheduled turn ([0-9a-f]{32})\n\n", user_message or "") if isinstance(
+            user_message, str) else None
+        entry = record_turn("begin", session_id, turn_id, kind="scheduled" if platform == "cron" else "manual",
+                            nonce=marker[1] if marker else "")
         result = invoke("workprompt-read", (f"--model={model}",) if model else ())
         if not isinstance(result, dict):
             result = {"status": "blocked", "reason": "The workflow did not return valid project context"}
         if result.get("status") == "blocked":
             return {"action": "block", "message": f"Could not load the {profile} project context. {result['reason']}"}
-        if result.get("context"):
-            return {"context": result["context"]}
-        return None
+        context_text = result.get("context") or ""
+        if entry and re.fullmatch(r"[0-9a-f]{32}", entry):
+            context_text += (f"\n\nWorkflow turn reference {entry}. If project instructions call for an external "
+                             "turn report, use this reference to check for a prior copy, preserve earlier reports, "
+                             "exclude credentials and logs, verify publication, and end with "
+                             "'Workflow report: URL' on its own line.")
+        return {"context": context_text} if context_text else None
 
     memory_fields = {"expected_revision": {"type": "string"}, "facts": {"type": "object"},
                      "escalations": {"type": "object"}}
@@ -155,6 +188,8 @@ def register(context):
         {"metadata": {"hermes": {"requires_tools": [MEMORY]}}},
     )
     context.register_hook("pre_llm_call", load_project_context)
+    context.register_hook("post_llm_call", report_turn)
+    context.register_hook("on_session_end", finish_turn)
 
     # Terminal children intentionally lose Kanban worker identity in Hermes.
     # Only the dispatched profile's in-process tool can start its own worker.

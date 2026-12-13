@@ -318,3 +318,47 @@ To exercise the native approval guard, put a provisioned Hermes CLI on `PATH` an
 TEST_HERMES_APPROVALS_CLI=1 PYTHONPATH=workflow:scripts \
   python3 -m unittest discover -s workflow/tests -p test_command_approvals.py -v
 ```
+
+## Profile turn history
+
+Open **Workflow → Profiles** in the installed dashboard. Select any installed or scheduled
+profile, including custom profiles. History stays under the profile name recorded at
+execution time. After a rename, select the old name to see its earlier turns.
+
+Expand a year, month, or day to browse the index. Profiles expected to run more than
+24 times a day get hour groups. The estimate uses the effective project and system
+schedules and the proxy's five-minute polling limit. Day and hour labels use the
+deployment's configured timezone or the server's local timezone. Repeated hours on a
+clock change display their UTC offsets. Use **Load older turns** for another 50 entries.
+Manual turns without a schedule use day groups.
+
+**Report** opens the local turn outcome. **Local log** opens its separate, authenticated
+event log. Both views show the same turn ID. The log contains lifecycle timestamps and
+outcome codes. Conversation text, command output, raw logs, and credentials are excluded
+at collection. A missing artifact is labeled separately. An unavailable outcome means
+the turn started but no terminal result was recorded, as can happen after process loss.
+A schedule slot, skipped launch, or quota pause does not record a turn. Native chat
+turns and named-worker attempts have separate identities. Named-worker retries of the
+same board/card/run reuse its entry, including result-format corrections. A new board
+run gets a new entry.
+
+The installed role plugin owns native chat receipts. Keep it enabled on the profiles
+you want to track. Run the normal Workflow update after adding or renaming a profile
+so it receives the hook. The worker launcher owns named-worker receipts. Both write
+the local fallback when work begins and update it when they observe a terminal result.
+History begins when the hooks or launcher first record a turn. Back up
+`.hermes-local/kanban-workflow/profile-history` with the deployment's private state.
+
+For projects with an existing report destination, keep using its approved publication
+procedure. Use a distinct page or dated section for each report, retain previous
+reports, and check for the same turn's report before republishing after a retry.
+Exclude logs and credentials. After verifying the publication, end the profile's turn
+with a plain final line in the form `Workflow report: https://github.com/OWNER/REPO/wiki/PAGE`.
+The index accepts a Wiki page, issue, or pull request in a repository configured in
+`repositories.yaml`. A reported project URL is shown alongside the local report.
+Projects without an external destination already have the local receipt. If
+publication fails, report that failure in the turn response and omit the URL.
+
+Future role controls can be mounted in the shared `ProfilePage` component in
+`workflow/dashboard/dashboard/index.js`. It receives the selected configured profile
+name and is shared by built-in and custom profiles.

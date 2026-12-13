@@ -12,6 +12,7 @@ import worker
 import kanban
 import worker_contract
 from codex_session import WorkflowError
+from profile_history import database_path, history
 from worker_contract import card_links, parse_result, replace_card_links
 
 
@@ -119,7 +120,7 @@ class WorkerRunTest(unittest.TestCase):
                 client.messages = {str(index): raw for index, raw in enumerate(responses)}
                 waits = [raw if isinstance(raw, Exception) else False for raw in responses]
                 with patch.multiple(worker, require_dispatch=Mock(), card_dir=Mock(return_value=root),
-                                    files_for_run=Mock(return_value=root), active_card=Mock(return_value=(show, "reviewer")),
+                                    hermes_home=Mock(return_value=root), files_for_run=Mock(return_value=root), active_card=Mock(return_value=(show, "reviewer")),
                                     implementation_handoff=Mock(return_value={"profile": "developer"}),
                                     card_scratch_workspace=Mock(return_value=root), signal=Mock(),
                                     worker_preset=Mock(return_value=("codex", "model", "Original task", False)),
@@ -144,6 +145,13 @@ class WorkerRunTest(unittest.TestCase):
                     worker.board_command.assert_called_once_with(args, "block", "--", args.card, receipt["reason"])
                     worker.update_links.assert_not_called()
                     self.assertEqual([receipt, receipt], [call.args[0] for call in worker.emit.call_args_list])
+                    with history(root) as db:
+                        entries = db.execute(
+                            "SELECT profile, kind, r.outcome, l.outcome FROM turns "
+                            "JOIN reports r ON r.turn = id JOIN logs l ON l.turn = id"
+                        ).fetchall()
+                        self.assertEqual([("reviewer", "worker", status, status)], [tuple(row) for row in entries])
+                    self.assertNotIn(secret.encode(), database_path(root).read_bytes())
                 client.open_thread.assert_called_once()
                 instructions = client.open_thread.call_args.kwargs["developer_instructions"]
                 self.assertIn("Sign every GitHub issue", instructions)

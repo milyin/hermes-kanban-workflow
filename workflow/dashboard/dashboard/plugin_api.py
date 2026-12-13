@@ -59,3 +59,27 @@ def save_card(card: str, data: dict, request: Request):
 def relaunch_card(card: str, data: dict, request: Request):
     require_operator(request)
     return run_helper("dashboard_cards.py", "relaunch", card, data=data)
+
+
+@router.get("/profiles")
+def profiles(request: Request):
+    require_operator(request)
+    return run_helper("dashboard_history.py", "profiles")
+
+
+@router.get("/profiles/{history_profile}/turns")
+def profile_turns(history_profile: str, request: Request, before: str = ""):
+    require_operator(request)
+    return run_helper("dashboard_history.py", "turns", history_profile, before)
+
+
+@router.get("/turns/{turn}/report")
+def turn_report(turn: str, request: Request):
+    require_operator(request)
+    return run_helper("dashboard_history.py", "report", turn)
+
+
+@router.get("/turns/{turn}/log")
+def turn_log(turn: str, request: Request):
+    require_operator(request)
+    return run_helper("dashboard_history.py", "log", turn)

@@ -30,6 +30,7 @@ from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, c
                     hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
                     read_card_data, references_db, reported_pr_links, save, saved_thread)
 from profile_github import codex_environment, repository_for_url, scratch_repository
+from profile_history import begin, finish
 from profile_names import profile_name
 from references import reference_url, remove_legacy_pr_entries
 from repository import PR_PATTERN, command, head_repository, read_pr, verify_draft, verify_worker_checkout
@@ -451,6 +452,15 @@ def run(args):
     card = card_dir(args)
     directory = worker_directory(card, args.worker)
     run_dir = files_for_run(card, args.run_id)
+    history_key = [args.board, args.card, args.run_id]
+    home = hermes_home()
+
+    def record_outcome(result):
+        try:
+            finish(home, args.worker, "worker", history_key, result["status"])
+        except (OSError, ValueError, sqlite3.Error):
+            print("Workflow profile history could not record the worker outcome.", file=sys.stderr)
+
     with lock(card / "run.lock", blocking=False) as lease:
         if lease is None:
             raise WorkflowError("The card already has an active worker or operator session")
@@ -459,11 +469,16 @@ def run(args):
             if prior["worker"] != args.worker:
                 raise WorkflowError("This dispatch belongs to a different worker")
             if (saved := load(run_dir / "worker-result.json")) is not None:
+                record_outcome(saved)
                 return emit(saved)
             raise WorkflowError("The named worker exited without a routing receipt. Inspect the saved run before retrying.")
         show, role = active_card(args)
         if (run_dir / "worker-result.json").exists():
             raise WorkflowError("The worker already returned a result for this dispatch. Check the card routing.")
+        try:
+            begin(home, args.worker, "worker", history_key)
+        except (OSError, ValueError, sqlite3.Error):
+            print("Workflow profile history could not record the worker start.", file=sys.stderr)
         save(started, {"worker": args.worker})
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         signal.signal(signal.SIGTERM, cancel_run)
@@ -511,6 +526,7 @@ def run(args):
             else:
                 result = {"status": "blocked", "reason": reason}
         save(run_dir / "worker-result.json", result)
+        record_outcome(result)
         emit(result)
 
 
