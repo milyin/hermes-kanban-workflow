@@ -521,7 +521,8 @@ class LatePublicationTest(unittest.TestCase):
                       "links": {**card_links(BODY), "pull_requests": [PR]}}
             if scenario == "partial-result":
                 result["links"] = {"pull_requests": [PR]}
-            client = Mock(permission_profile="profile", completed={"turn": {"status": "completed"}})
+            client = Mock(permission_profile="profile", approval_policy="never",
+                          completed={"turn": {"status": "completed"}})
             client.start_turn.return_value = "turn"
             client.open_thread.return_value = "thread"
             client.resume_thread.return_value = "thread"

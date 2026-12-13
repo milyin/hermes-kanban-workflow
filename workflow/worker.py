@@ -138,15 +138,17 @@ def review_receipt(show):
     return {reference_url(pr["pr_url"]): pr["head_sha"] for pr in pulls if pr.get("head_sha")}
 
 
-def codex_permissions(args, workspace, sandbox, *, inspect_only=False):
+def codex_permissions(args, workspace, sandbox):
     if sandbox is None:
-        return {"sandbox": "danger-full-access"}, ("features.network_proxy=false",)
-    profile, overrides = launch_configuration(sandbox, hermes_home(), workspace, inspect_only=inspect_only,
+        return {"sandbox": "danger-full-access"}, ('approval_policy="never"', "features.network_proxy=false")
+    profile, overrides = launch_configuration(sandbox, hermes_home(), workspace,
                                               private_paths=private_paths(args))
     return {"permissions": profile}, overrides
 
 
 def verify_codex_permissions(client, permissions):
+    if client.approval_policy != "never":
+        raise WorkflowError(f"Expected Codex approval policy 'never', but Codex reported {client.approval_policy!r}")
     profile = permissions.get("permissions")
     if profile is None and client.sandbox == "dangerFullAccess":
         return "Unsafe (dangerFullAccess)"
@@ -155,6 +157,30 @@ def verify_codex_permissions(client, permissions):
     expected = profile or "dangerFullAccess"
     raise WorkflowError(f"Expected {expected}, but Codex reported sandbox {client.sandbox!r} "
                         f"and permission profile {client.permission_profile!r}")
+
+
+def worker_workspace(args, card, role, *, saved_cwd=None):
+    workspace = card_scratch_workspace(args, card, allow_missing=saved_cwd is not None)
+    if role == "reviewer":
+        review_root = workspace / ".review"
+        workspace = review_root / args.worker
+        if review_root.is_symlink() or workspace.is_symlink():
+            raise WorkflowError("The review workspace must be inside the card workspace")
+        if any(path.exists() and not path.is_dir() for path in (review_root, workspace)):
+            raise WorkflowError("The review workspace must be a directory")
+    if saved_cwd is not None and Path(saved_cwd) != workspace:
+        raise WorkflowError("The saved working directory does not match the card and worker's scratch directory")
+    return workspace
+
+
+def worker_access(home, unsafe, links, *, require_app=False):
+    sandbox = None if unsafe else worker_sandbox_policy() or DEFAULT_POLICY
+    use_app = configured(home) or require_app
+    scratch = scratch_repository(home) if use_app else None
+    repositories = {repository_for_url(url) for url in links["repositories"]}
+    if scratch and scratch in repositories and repositories != {scratch}:
+        raise WorkflowError("Run scratch credential validation on a card with only the scratch repository target")
+    return sandbox, use_app, scratch if scratch in repositories else None
 
 
 def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox, thread,
@@ -260,20 +286,15 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         raise WorkflowError(str(error)) from error
     thread = saved_thread(directory) if agent == "codex" and not restarting else None
     host_mode = host_mode and not unsafe
-    sandbox = None if unsafe else worker_sandbox_policy() or DEFAULT_POLICY
-    use_app = configured(home) or bool(thread and thread.get("github_app_required"))
+    sandbox, use_app, repository = worker_access(home, unsafe, links,
+                                                require_app=bool(thread and thread.get("github_app_required")))
     environment = dict(os.environ) if unsafe else codex_env(workspace, managed=True, named_worker=True)
     environment.pop(LOGIN_TOKEN, None)
     if unsafe and agent == "codex":
         environment.setdefault("CODEX_HOME", str(home / "codex"))
     if agent == "copilot" and not unsafe:
         environment = isolated_environment(environment, github=False)
-    scratch = scratch_repository(home) if use_app else None
-    repositories = {repository_for_url(url) for url in links["repositories"]}
-    if scratch and scratch in repositories and repositories != {scratch}:
-        raise WorkflowError("Run scratch credential validation on a card with only the scratch repository target")
-    with codex_environment(environment, home, require_app=use_app,
-                           repository=scratch if scratch in repositories else None) as env:
+    with codex_environment(environment, home, require_app=use_app, repository=repository) as env:
         reviewed = candidate_heads(links, env) if role == "reviewer" else {}
         if any(reviewed.get(url) != head for url, head in (expected_review or {}).items()):
             raise WorkflowError("A PR head changed after the Developer handoff. Request a fresh review.")
@@ -600,11 +621,8 @@ def run(args):
             implementation = implementation_handoff(show) if role == "reviewer" else {}
             if role == "reviewer" and implementation.get("profile") in (None, args.worker):
                 raise WorkflowError("The review requires a separate recorded Developer")
-            workspace = card_scratch_workspace(args, show["task"])
+            workspace = worker_workspace(args, show["task"], role)
             if role == "reviewer":
-                workspace = workspace / ".review" / args.worker
-                if workspace.resolve() != workspace:
-                    raise WorkflowError("The review workspace must be inside the card workspace")
                 workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
             candidate = None
             if role == "developer" and not correction_path.exists():
@@ -738,62 +756,59 @@ def view_session(directory):
         print_messages(history)
 
 
-def resume_worker(args, directory, lease, show):
+def resume_worker(args, directory, lease, show, links):
     thread = saved_thread(directory)
     if not thread:
         raise WorkflowError("This card has no saved Codex thread")
-    workspace = Path(thread["cwd"])
-    inspect_only = not workspace.is_dir()
-    if inspect_only and (history := open_rollout(str(UUID(thread["thread_id"])), archived_only=True)) is not None:
-        with history:
-            print("Original workspace cleaned up. Displaying the archived Codex transcript read-only.",
-                  file=sys.stderr)
-            print_messages(history)
-        return
+    if (history := open_rollout(str(UUID(thread["thread_id"])), archived_only=True)) is not None:
+        history.close()
+        raise WorkflowError("The saved Codex thread is archived. Run the same command without --take to view it.")
     role = thread.get("role")
     if role is None and type(thread.get("run_id")) is int:
         run_id = thread["run_id"]
         if any(run["id"] == run_id and run["profile"] == args.worker for run in show.get("runs", [])):
             role = claimed_role(show, run_id)
+    if role not in ("developer", "reviewer"):
+        raise WorkflowError("The saved Codex run has no recorded worker role. View its transcript without --take.")
+    if not thread.get("cwd"):
+        raise WorkflowError("The saved Codex run has no recorded working directory. View its transcript without --take.")
+    if show["task"]["id"] != args.card:
+        raise WorkflowError("The saved Codex session does not match the selected card")
+    workspace = worker_workspace(args, show["task"], role, saved_cwd=thread["cwd"])
     home = hermes_home()
-    unsafe = False
-    if not inspect_only and role is not None:
-        overrides = read_card_settings(args).get(role, {})
-        checkout = recorded_repository(home)
-        settings = read_worker(checkout, args.worker)
-        preset = settings.get("agent", "codex")
-        agent = overrides.get("agent", preset)
-        unsafe = (overrides["unsafe"] if "unsafe" in overrides else
-                  agent == preset == "codex" and approved_unsafe(home, checkout, args.worker, settings))
-    if inspect_only:
-        workspace = directory / "inspection"
-        workspace.mkdir(exist_ok=True, mode=0o700)
-        if workspace.is_symlink():
-            raise WorkflowError("Invalid worker inspection workspace")
-    policy = "read-only inspection" if inspect_only else "Unsafe" if unsafe else "managed"
-    sandbox = None if unsafe else worker_sandbox_policy() or DEFAULT_POLICY
-    permissions, overrides = codex_permissions(args, workspace, sandbox, inspect_only=inspect_only)
-    require_app = not inspect_only and saved_app_work(thread, load(directory / "work.json", {}))
+    card_settings = read_card_settings(args).get(role, {})
+    checkout = recorded_repository(home)
+    settings = read_worker(checkout, args.worker)
+    preset = settings.get("agent", "codex")
+    agent = card_settings.get("agent", preset)
+    unsafe = (card_settings["unsafe"] if "unsafe" in card_settings else
+              agent == preset == "codex" and approved_unsafe(home, checkout, args.worker, settings))
+    sandbox, require_app, repository = worker_access(home, unsafe, links,
+                                                    require_app=saved_app_work(thread, load(directory / "work.json", {})))
+    policy = "Unsafe" if unsafe else "managed"
+    permissions, overrides = codex_permissions(args, workspace, sandbox)
     environment = codex_env(workspace, managed=not unsafe or require_app, named_worker=True)
     log_path = directory / "operator-app-server.log"
     effective = "unavailable"
     try:
-        with codex_environment(environment, home, require_app=require_app) as env, admit_startup() as launched, app_server(
-            workspace, env, log_path, lease_fd=lease.fileno(), config_overrides=overrides,
-        ) as (client, endpoint):
-            thread_id = client.resume_thread(thread["thread_id"], workspace, None, **permissions,
-                                             developer_instructions=signing_instructions(args.worker, None))
-            effective = verify_codex_permissions(client, permissions)
-            launched()
-            if inspect_only:
-                print("Original workspace cleaned up. Opening the saved conversation read-only.", file=sys.stderr)
-            elif role is None:
-                print("Saved run has no recorded role. Using managed permissions.", file=sys.stderr)
-            print(f"Saved Codex permissions: {policy} ({effective})." if not unsafe else
-                  f"Saved Codex permissions: {effective}.", file=sys.stderr, flush=True)
-            # The remote terminal resumes the already loaded thread on this server.
-            command = ["codex", "--remote", f"unix://{endpoint}", "resume", thread_id]
-            result = subprocess.run(command, env=env)
+        with (
+            codex_environment(environment, home, require_app=require_app, repository=repository) as env,
+            admit_startup() as launched,
+        ):
+            if not workspace.is_dir():
+                workspace.mkdir(parents=True, mode=0o700)
+                print(f"Recreated the empty card scratch directory at {workspace}.", file=sys.stderr)
+            with app_server(workspace, env, log_path, lease_fd=lease.fileno(),
+                            config_overrides=overrides) as (client, endpoint):
+                thread_id = client.resume_thread(thread["thread_id"], workspace, None, **permissions,
+                                                 developer_instructions=signing_instructions(args.worker, None))
+                effective = verify_codex_permissions(client, permissions)
+                launched()
+                print(f"Saved Codex permissions: {policy} ({effective})." if not unsafe else
+                      f"Saved Codex permissions: {effective}.", file=sys.stderr, flush=True)
+                # The remote terminal resumes the already loaded thread on this server.
+                command = ["codex", "--remote", f"unix://{endpoint}", "resume", thread_id]
+                result = subprocess.run(command, env=env)
     except (WorkflowError, OSError, WebSocketException) as error:
         raise WorkflowError(f"Unable to open saved Codex session with {policy} permissions. "
                             f"Effective Codex permissions: {effective}. {error}") from error
@@ -827,8 +842,8 @@ def connect(args):
         with lock(card / "run.lock", blocking=False) as lease:
             if lease is not None:
                 show = read_card_data(args)
-                card_links(show["task"].get("body"))
-                return resume_worker(args, directory, lease, show)
+                links = card_links(show["task"].get("body"))
+                return resume_worker(args, directory, lease, show, links)
         attach_live(directory, named_worker=True)
         if time.monotonic() >= deadline:
             raise WorkflowError("The requested worker session is busy or is still starting")

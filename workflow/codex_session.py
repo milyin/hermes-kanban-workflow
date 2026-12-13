@@ -217,6 +217,7 @@ class CodexClient:
         self.thread_id = thread["id"]
         self.model = model_id(response.get("model"))
         self.reasoning_effort = model_id(response.get("reasoningEffort"))
+        self.approval_policy = response.get("approvalPolicy")
         self.sandbox = (response.get("sandbox") or {}).get("type")
         self.permission_profile = (response.get("activePermissionProfile") or {}).get("id")
         if thread.get("status", {}).get("type") == "active":
