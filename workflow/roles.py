@@ -33,6 +33,7 @@ WORKFLOW_TOOLSETS = {
     "hermes_kanban_plan": "kanban",
     "hermes_restart_codex_session": "hermes_kanban_delivery",
     "hermes_merge_reviewed_pr": "hermes_kanban_delivery",
+    "hermes_return_pr_for_rework": "hermes_kanban_delivery",
     "hermes_return_merge_conflict": "hermes_kanban_delivery",
     "hermes_archive_delivered_card": "hermes_kanban_delivery",
     "hermes_project_memory": MEMORY_TOOLSET,

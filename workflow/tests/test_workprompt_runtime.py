@@ -1,6 +1,6 @@
 # Copyright (c) 2026
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -22,6 +22,7 @@ import role_plugin
 import roles
 import kanban
 from evidence_only import REQUEST_FILE
+from codex_session import WorkflowError
 from runtime_packages import deploy, prepare
 import workprompts
 
@@ -367,10 +368,13 @@ class KanbanConflictReopenTest(unittest.TestCase):
                 completion = next(event for event in board.list_events(connection, parent) if event.kind == "completed")
                 child = board.create_task(connection, title="Consumer change", parents=[parent])
                 self.assertTrue(board.complete_task(connection, child, result="Accepted"))
+                pin = {"pr": "example/project#42", "review_run_id": completion.run_id}
+                board._append_event(connection, parent, "pr_rework_pending", pin)
                 receipt = {"card": parent, "review_run_id": completion.run_id, "implementer": "build-local",
-                           "database": str(path), "reason": "Resolve conflict in example/project#42"}
+                           "database": str(path), "reason": "Resolve conflict in example/project#42",
+                           "body": board.get_task(connection, parent).body, "pin": pin, "review_decision": None}
 
-            self.assertEqual("ready", role_plugin.reopen_conflicted_card(receipt)["status"])
+            self.assertEqual("ready", role_plugin.reopen_reviewed_card(receipt)["status"])
             with kanban_db_connect.connect_closing(db_path=path) as connection:
                 task = board.get_task(connection, parent)
                 self.assertEqual(("ready", "build-local", None), (task.status, task.assignee, task.completed_at))
@@ -378,7 +382,158 @@ class KanbanConflictReopenTest(unittest.TestCase):
                 self.assertEqual(receipt["reason"], board.list_comments(connection, parent)[-1].body)
                 self.assertIn("review_reopened", [event.kind for event in board.list_events(connection, parent)])
             with self.assertRaisesRegex(ValueError, "changed"):
-                role_plugin.reopen_conflicted_card(receipt)
+                role_plugin.reopen_reviewed_card(receipt)
+
+    def test_release_rework_fences_native_claim_and_requires_fresh_approval(self):
+        from dataclasses import asdict
+
+        from hermes_cli import kanban_db as board, kanban_db_connect
+        from hermes_cli.kanban_db_dispatch import check_respawn_guard
+
+        url = "https://github.com/example/project/pull/42"
+        head, revised = "a" * 40, "b" * 40
+        body = f"## Worker links\n\n- Pull request: [PR #42]({url})\n"
+        manifest = {"board": "default", "operator": "maintainer", "repositories": [
+            {"url": "example/project", "final_branch": "main", "approvers": ["maintainer"], "required_checks": []},
+        ]}
+
+        def approval(review_id, commit, login="maintainer"):
+            return {"id": review_id, "commit_id": commit, "user": {"type": "User", "login": login},
+                    "state": "APPROVED", "submitted_at": "2026-01-01T10:00:00Z"}
+
+        for scenario in ("approved", "draft", "dismissed", "partial", "permission", "unverified", "concurrent", "stale decision"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as area, patch.dict(os.environ, {
+                "HERMES_HOME": area, "HERMES_ENABLE_PROJECT_PLUGINS": "0",
+            }), kanban_db_connect.connect_closing(db_path=Path(area) / "kanban.db") as conn:
+                path = Path(area) / "kanban.db"
+                (path.parent / "kanban-workflow").mkdir()
+                card = board.create_task(conn, title="Fixture release", body=body, assignee="build-local",
+                                         workspace_kind="scratch", completion_contract="local-only")
+
+                def review_current(commit):
+                    impl = board.claim_task(conn, card, expect_assignee="build-local")
+                    self.assertIsNotNone(impl)
+                    metadata = {"pull_requests": [{"pr_url": url, "head_sha": commit, "base_branch": "main"}]}
+                    self.assertTrue(board.request_review(conn, card, reviewer="qa-local", metadata=metadata,
+                                                         expected_run_id=impl.current_run_id))
+                    reviewer = board.claim_review_task(conn, card, expect_assignee="qa-local")
+                    self.assertIsNotNone(reviewer)
+                    review_id = reviewer.current_run_id
+                    self.assertTrue(board.complete_task(conn, card, summary="Fixture checked", expected_run_id=review_id,
+                                                        metadata={"approved_prs": {url: commit}}))
+                    return review_id
+
+                original_review = review_current(head)
+                pr = {"url": url, "headRefOid": head, "headRefName": "fixture", "baseRefName": "main", "state": "OPEN",
+                      "isDraft": scenario == "draft", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+                      "statusCheckRollup": [], "author": {"login": "fixture-app"}}
+                reviews = [approval(1, head)]
+                if scenario == "draft":
+                    reviews.append(approval(2, head, login="another-reviewer"))
+                if scenario == "dismissed":
+                    reviews[0]["state"] = "DISMISSED"
+                writes = []
+                failure = scenario
+                verifying_rework = True
+
+                def show(_):
+                    return {"task": asdict(board.get_task(conn, card)),
+                            "events": [asdict(event) for event in board.list_events(conn, card)],
+                            "runs": [asdict(run) for run in board.list_runs(conn, card)]}
+
+                def before_dispatch():
+                    if verifying_rework:
+                        self.assertEqual("done", board.get_task(conn, card).status)
+                        self.assertIsNone(board.claim_task(conn, card, expect_assignee="build-local"))
+
+                def live(_):
+                    before_dispatch()
+                    approved = failure == "stale decision" or any(review["state"] == "APPROVED" for review in reviews)
+                    decision = "APPROVED" if approved else None
+                    return "example/project", "42", {**pr, "reviewDecision": decision}
+
+                def list_reviews(endpoint, *, paginate):
+                    before_dispatch()
+                    self.assertEqual(("repos/example/project/pulls/42/reviews", True), (endpoint, paginate))
+                    return [review.copy() for review in reviews]
+
+                def write(argv, *, cwd, env):
+                    before_dispatch()
+                    if argv[1] == "api":
+                        writes.append("dismiss")
+                        self.assertIn("repos/example/project/pulls/42/reviews/1/dismissals", argv)
+                        self.assertIn("PUT", argv)
+                        self.assertTrue(any(value.startswith("message=") and card in value and head in value
+                                            for value in argv))
+                        if failure == "permission":
+                            raise WorkflowError(f"gh: HTTP 403 at {url}")
+                        if failure != "unverified":
+                            reviews[0]["state"] = "DISMISSED"
+                        if failure == "concurrent":
+                            pr["headRefOid"] = revised
+                            reviews.append(approval(2, revised))
+                        return
+                    self.assertEqual(["gh", "pr", "ready", "42", "--repo", "example/project", "--undo"], argv)
+                    writes.append("draft")
+                    if failure == "partial":
+                        raise WorkflowError(f"gh: draft update timed out for {url}")
+                    pr["isDraft"] = True
+
+                args = SimpleNamespace(card=card, url=url, actor="release-coordinator", head=head, method="squash")
+                with patch.object(role_evidence, "policy", return_value=manifest), \
+                        patch.object(role_evidence, "show", side_effect=show), \
+                        patch.object(role_evidence, "hermes_home", return_value=Path(area)), \
+                        patch.object(role_evidence, "references_db", return_value=path), \
+                        patch.object(role_evidence, "pull_request", side_effect=live), \
+                        patch.object(role_evidence, "gh_api", side_effect=list_reviews), \
+                        patch.object(role_evidence, "app_github", return_value=nullcontext({"GH_CONFIG_DIR": area})), \
+                        patch.object(role_evidence, "command", side_effect=write), \
+                        patch.object(role_evidence, "merge_pr") as merge:
+                    if scenario in {"partial", "permission", "unverified", "concurrent", "stale decision"}:
+                        with self.assertRaisesRegex(WorkflowError, "Retry the managed rework action"):
+                            role_evidence.prepare_rework(args)
+                        before_dispatch()
+                        self.assertNotIn(url, board.list_comments(conn, card)[-1].body)
+                        with self.assertRaisesRegex(WorkflowError, "pending PR rework"):
+                            role_evidence.merge(args)
+                        if scenario == "concurrent":
+                            with self.assertRaisesRegex(WorkflowError, "independently accepted head"):
+                                role_evidence.prepare_rework(args)
+                            self.assertEqual(["dismiss"], writes)
+                            self.assertEqual("APPROVED", reviews[1]["state"])
+                            pr["headRefOid"] = head
+                        failure = None
+                    receipt = role_evidence.prepare_rework(args)
+                    before_dispatch()
+                    self.assertEqual("DISMISSED", reviews[0]["state"])
+                    self.assertTrue(pr["isDraft"])
+                    self.assertEqual({"approved": ["dismiss", "draft"], "draft": ["dismiss"], "dismissed": ["draft"],
+                                      "partial": ["dismiss", "draft", "draft"], "permission": ["dismiss", "dismiss", "draft"],
+                                      "unverified": ["dismiss", "draft", "dismiss"], "concurrent": ["dismiss", "draft"],
+                                      "stale decision": ["dismiss", "draft"]}[scenario],
+                                     writes)
+                    self.assertEqual("APPROVED" if len(reviews) > 1 else None, receipt["review_decision"])
+                    self.assertEqual("ready", role_plugin.reopen_reviewed_card(receipt)["status"])
+                    self.assertIsNone(check_respawn_guard(conn, card))
+                    self.assertFalse(role_evidence.pending_rework(show(card)))
+                    with self.assertRaisesRegex(WorkflowError, "fresh independent reviewer completion"):
+                        role_evidence.latest_review(show(card), require_done=False)
+                    verifying_rework = False
+                    pr["headRefOid"] = revised
+                    self.assertGreater(review_current(revised), original_review)
+                    self.assertEqual({url: (url, revised)}, role_evidence.all_reviewed_prs(show(card)))
+                    history = {run["id"]: run["metadata"] for run in show(card)["runs"]}
+                    self.assertEqual({url: head}, history[original_review]["approved_prs"])
+                    self.assertEqual(body, board.get_task(conn, card).body)
+                    self.assertEqual("fixture", pr["headRefName"])
+                    pr["isDraft"] = False
+                    # In this scenario GitHub already has a distinct approval for the revised head.
+                    if scenario != "concurrent":
+                        with self.assertRaisesRegex(WorkflowError, "current formal approval"):
+                            role_evidence.merge(args)
+                        reviews.append(approval(3, revised))
+                    self.assertEqual(revised, role_evidence.inspect_release(manifest, url, revised, merged=False)[2]["headRefOid"])
+                    merge.assert_not_called()
 
 
 class PluginFixture:
@@ -508,7 +663,8 @@ class WorkpromptRuntimeTest(unittest.TestCase):
                 self.assertNotIn("kanban_task_completed", plugin.hooks)
                 self.assertEqual({"hermes_restart_codex_session", "hermes_recover_worker_handoff",
                                   "hermes_supersede_worker_handoff", "hermes_merge_reviewed_pr",
-                                  "hermes_return_merge_conflict", "hermes_archive_delivered_card"},
+                                  "hermes_return_pr_for_rework", "hermes_return_merge_conflict",
+                                  "hermes_archive_delivered_card"},
                                  {name for name, tool in plugin.tools.items()
                                   if tool["toolset"] == role_plugin.DELIVERY_TOOLSET})
                 self.assertNotIn("hermes_kanban_role", plugin.tools)
@@ -625,12 +781,15 @@ class WorkpromptRuntimeTest(unittest.TestCase):
     def test_dedicated_tools_use_fixed_commands_and_typed_arguments(self):
         plugin = self.plugin("qa-checker")
         url = "https://github.com/example/project/pull/42"
+        head = "a" * 40
         cases = [
             ("hermes_restart_codex_session", {"reason": "Saved thread is broken"},
              ["restart-session", "--", "t_a", "Saved thread is broken"]),
             ("hermes_merge_reviewed_pr", {"pr_url": url, "method": "squash"},
              ["merge", "--method", "squash", "--", "t_a", url]),
-            ("hermes_return_merge_conflict", {"pr_url": url}, ["rework-conflict", "--", "t_a", url]),
+            ("hermes_return_pr_for_rework", {"pr_url": url, "head_sha": head},
+             ["rework", "--actor", "qa-checker", "--head=" + head, "--", "t_a", url]),
+            ("hermes_return_merge_conflict", {"pr_url": url}, ["rework-conflict", "--actor", "qa-checker", "--", "t_a", url]),
             ("hermes_archive_delivered_card", {}, ["archive", "--", "t_a"]),
         ]
         for name, arguments, command in cases:

@@ -14,6 +14,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import install
 import runtime_packages
+import worker_settings
 import workprompts
 
 
@@ -343,6 +344,30 @@ sys.exit(worker.main())
         self.assertIn("Expected dangerFullAccess", result)
         self.assertIn("workspaceWrite", result)
         self.assertNotIn("--remote", result)
+
+    def test_cleaned_takeover_honors_the_approved_codex_preset_and_card_overrides(self):
+        preset = {"agent": "codex", "model": "fixture", "unsafe": True}
+        path = self.project / "developer/worker.yaml"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(preset))
+        settings = self.card / "worker-settings.json"
+        for approved, override, unsafe in (
+            (False, {}, False),
+            (True, {}, True),
+            (True, {"unsafe": False}, False),
+            (True, {"agent": "copilot"}, False),
+        ):
+            with self.subTest(approved=approved, override=override):
+                if approved:
+                    worker_settings.record_unsafe_grant(self.home, self.project, "developer", preset)
+                settings.write_text(json.dumps({"developer": override}))
+                self.assertFalse(self.workspace.exists())
+                self.finish(self.open_session("--take"))
+                request = json.loads(self.resume_request.read_text())
+                self.assertEqual(unsafe, request.get("sandbox") == "danger-full-access")
+                if not unsafe:
+                    self.assertTrue(request["permissions"].startswith("hermes_kanban_"))
+                shutil.rmtree(self.workspace)
 
     def test_saved_session_refuses_unexpected_approval_policy(self):
         self.env["REFUSE_APPROVAL_POLICY"] = "1"

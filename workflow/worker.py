@@ -20,7 +20,7 @@ from uuid import UUID
 
 from websockets.exceptions import WebSocketException
 
-from card_settings import EFFORTS, read_card_settings
+from card_settings import read_card_settings
 from codex_runner import (attach_live, card_scratch_workspace, codex_env, files_for_run,
                           prepare_reported_workspace, saved_app_work, wait_for_handoff, worker_sandbox_policy)
 from codex_session import Cancelled, PUBLICATION_INSTRUCTIONS, WorkflowError, app_server
@@ -41,7 +41,8 @@ from roles import implementation_handoff, review_target
 from worker_contract import (WORKER_TIMEOUT, ResultFormatFailure, card_links, correct_result, parse_result, remaining_worker_time,
                              replace_card_links, result_schema)
 from worker_sandbox import DEFAULT_POLICY, PRIVATE_PATHS, launch_configuration
-from worker_settings import resolve_worker
+from worker_settings import approved_unsafe, launch_options, read_worker, worker_launch
+from workprompts import recorded_repository
 
 
 OPERATOR_HOLD = "Operator joined the worker session. Return the card to Ready after updating the linked scope."
@@ -98,8 +99,15 @@ def worker_prompt_paths(role):
     return prompts / "common.md", prompts / f"{role}.md"
 
 
-def worker_preset(args, role, overrides=None):
-    agent, model, extra_prompt, host_mode = resolve_worker(hermes_home(), args.worker, overrides)
+def profile_worker_settings(home, profile):
+    return read_worker(recorded_repository(home), profile)
+
+
+def worker_preset(args, role, overrides=None, settings=None):
+    home = hermes_home()
+    if settings is None:
+        settings = profile_worker_settings(home, args.worker)
+    agent, model, extra_prompt, host_mode = worker_launch(home, settings, overrides)
     prompt = "\n".join(path.read_text() for path in worker_prompt_paths(role))
     if extra_prompt:
         prompt += "\n\n" + extra_prompt
@@ -165,8 +173,8 @@ def worker_workspace(args, card, role, *, saved_cwd=None):
     return workspace
 
 
-def worker_access(home, overrides, links, *, require_app=False):
-    sandbox = None if overrides.get("unsafe") else worker_sandbox_policy() or DEFAULT_POLICY
+def worker_access(home, unsafe, links, *, require_app=False):
+    sandbox = None if unsafe else worker_sandbox_policy() or DEFAULT_POLICY
     use_app = configured(home) or require_app
     scratch = scratch_repository(home) if use_app else None
     repositories = {repository_for_url(url) for url in links["repositories"]}
@@ -268,16 +276,18 @@ def retire_obsolete_review(directory, path, checkpoint, implementation_run_id):
 def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False, expected_review=None,
             implementation_run_id=None):
     overrides = read_card_settings(args).get(role, {})
-    agent, model, prompt, host_mode = worker_preset(args, role, overrides)
-    effort = overrides.get("effort")
-    if effort is not None and effort not in EFFORTS[agent]:
-        raise WorkflowError(f"Reasoning effort {effort!r} is unavailable for {agent}")
-    thread = saved_thread(directory) if agent == "codex" and not restarting else None
     home = hermes_home()
-    sandbox, use_app, repository = worker_access(home, overrides, links,
-                                                require_app=bool(thread and thread.get("github_app_required")))
-    unsafe = sandbox is None
+    checkout = recorded_repository(home)
+    settings = read_worker(checkout, args.worker)
+    agent, model, prompt, host_mode = worker_preset(args, role, overrides, settings)
+    try:
+        effort, unsafe = launch_options(home, checkout, args.worker, settings, overrides)
+    except ValueError as error:
+        raise WorkflowError(str(error)) from error
+    thread = saved_thread(directory) if agent == "codex" and not restarting else None
     host_mode = host_mode and not unsafe
+    sandbox, use_app, repository = worker_access(home, unsafe, links,
+                                                require_app=bool(thread and thread.get("github_app_required")))
     environment = dict(os.environ) if unsafe else codex_env(workspace, managed=True, named_worker=True)
     environment.pop(LOGIN_TOKEN, None)
     if unsafe and agent == "codex":
@@ -766,10 +776,15 @@ def resume_worker(args, directory, lease, show, links):
         raise WorkflowError("The saved Codex session does not match the selected card")
     workspace = worker_workspace(args, show["task"], role, saved_cwd=thread["cwd"])
     home = hermes_home()
-    settings = read_card_settings(args).get(role, {})
-    sandbox, require_app, repository = worker_access(home, settings, links,
+    card_settings = read_card_settings(args).get(role, {})
+    checkout = recorded_repository(home)
+    settings = read_worker(checkout, args.worker)
+    preset = settings.get("agent", "codex")
+    agent = card_settings.get("agent", preset)
+    unsafe = (card_settings["unsafe"] if "unsafe" in card_settings else
+              agent == preset == "codex" and approved_unsafe(home, checkout, args.worker, settings))
+    sandbox, require_app, repository = worker_access(home, unsafe, links,
                                                     require_app=saved_app_work(thread, load(directory / "work.json", {})))
-    unsafe = sandbox is None
     policy = "Unsafe" if unsafe else "managed"
     permissions, overrides = codex_permissions(args, workspace, sandbox)
     environment = codex_env(workspace, managed=not unsafe or require_app, named_worker=True)
