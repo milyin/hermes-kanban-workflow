@@ -285,7 +285,37 @@ def publication_token(home, checkout, repository, head, previous, *required_perm
                          f"({', '.join(permissions)}). See doc/GITHUB_APP.md. {error}") from None
 
 
-def push_publication(checkout, repository, branch, head, token):
+UNCONFIRMED_REF = object()
+
+
+class PublicationRefChanged(ValueError):
+    """The confirmed target moved or the proposed update is not a fast-forward."""
+
+
+def push_publication_ref(checkout, send, url, branch, head, expected_head):
+    ref = f"refs/heads/{branch}"
+    if expected_head is UNCONFIRMED_REF:
+        send("push", "--no-follow-tags", "--", url, f"{head}:{ref}")
+        return
+    if expected_head is not None and not ancestor(checkout, expected_head, head):
+        raise PublicationRefChanged("The draft would not advance the confirmed branch. Reconcile it and preview again.")
+    # Git checks the explicit lease against the advertised ref and the remote verifies the
+    # advertised old value during the ref transaction. The ancestry check preserves fast-forward only.
+    try:
+        output = send("push", "--porcelain", "--no-follow-tags", f"--force-with-lease={ref}:{expected_head or ''}",
+                      "--", url, f"{head}:{ref}")
+    except (ValueError, subprocess.SubprocessError) as error:
+        advertised = send("ls-remote", "--refs", "--", url, ref)
+        if (advertised.partition("\t")[0] or None) != expected_head:
+            raise PublicationRefChanged("The confirmed remote branch changed. Preview the push again.") from error
+        raise
+    # Git can skip the lease when no ref update is needed. A concurrent writer
+    # reaching the same head still invalidates confirmation before we touch a PR.
+    if expected_head != head and any(line.startswith("=\t") for line in output.splitlines()):
+        raise PublicationRefChanged("The confirmed remote branch changed. Preview the push again.")
+
+
+def push_publication(checkout, repository, branch, head, token, *, expected_head=UNCONFIRMED_REF):
     from github_app import git_env, git_read, run
     from profile_github import git_environment
 
@@ -297,11 +327,12 @@ def push_publication(checkout, repository, branch, head, token):
         run(["git", "init", "--bare", "--template=", directory], env=env)
         env = git_environment(env, token, url)
         env.update(GIT_OBJECT_DIRECTORY=objects, GIT_ALLOW_PROTOCOL="https", GH_TOKEN=token)
-        run(["git", "-C", directory, "push", "--no-follow-tags", "--", url, f"{head}:refs/heads/{branch}"],
-            env=env)
+        push_publication_ref(checkout, lambda *args: run(["git", "-C", directory, *args], env=env, capture=True),
+                             url, branch, head, expected_head)
 
 
-def publish_pull_request(checkout, home, upstream, head, remote, source, branch, describe, *, draft_only=False):
+def publish_pull_request(checkout, home, upstream, head, remote, source, branch, describe, *, draft_only=False,
+                         expected_head=UNCONFIRMED_REF):
     from github_app import GitHubError, api
 
     diff = git(checkout, "diff", "--quiet", "--no-ext-diff", "--no-textconv", upstream, head, "--", check=False)
@@ -340,6 +371,10 @@ def publish_pull_request(checkout, home, upstream, head, remote, source, branch,
     if draft_only and pr and pr.get("draft") is not True:
         raise ValueError("The open Field Service pull request must be a draft before publishing revisions.")
     if pr and pr["head"]["sha"] == head and receipt in (pr["body"] or ""):
+        if expected_head is not UNCONFIRMED_REF:
+            if expected_head != head:
+                raise PublicationRefChanged("The confirmed remote branch changed. Preview the push again.")
+            push_publication(checkout, repository, branch, head, token, expected_head=expected_head)
         git(checkout, "update-ref", PUBLICATION_REF, head)
         print(f"Workflow pull request: {pr['html_url']}")
         return readback(pr) if draft_only else None
@@ -349,7 +384,10 @@ def publish_pull_request(checkout, home, upstream, head, remote, source, branch,
         pr = find_open_pr()
         if pr and pr.get("draft") is not True:
             raise ValueError("The open Field Service pull request must be a draft before updating it.")
-    push_publication(checkout, repository, branch, head, token)
+    if expected_head is UNCONFIRMED_REF:
+        push_publication(checkout, repository, branch, head, token)
+    else:
+        push_publication(checkout, repository, branch, head, token, expected_head=expected_head)
     git(checkout, "update-ref", PUBLICATION_REF, head)
     if pr is None:
         try:

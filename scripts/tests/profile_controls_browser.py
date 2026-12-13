@@ -274,6 +274,13 @@ def common_checks(browser, base, token, home, project):
     browser.expect("Saved worker defaults.")
     assert get("reviewer")["worker"]["effective"]["effort"] == "medium"
     assert get("reviewer")["worker"]["effective"]["unsafe"] is False
+    put(project / "reviewer/worker.yaml", "effort: medium\nunsafe: true\n")
+    browser.click("Reload controls")
+    browser.expect("Unsafe requires approval on this deployment.")
+    assert get("reviewer")["worker"]["effective"]["unsafe"] is False
+    browser.click("Save profile worker")
+    browser.expect("Saved worker defaults.")
+    assert get("reviewer")["worker"]["effective"]["unsafe"] is True
     assert SECRET.encode() not in database_path(home).read_bytes()
     with history(home) as db:
         assert db.execute("SELECT COUNT(*) FROM turns").fetchone()[0] == len(PROFILES) + 1
@@ -331,6 +338,14 @@ def field_checks(browser, base, token, home, fixture):
     browser.expect("Draft publication could not be verified")
     assert not git(remote, "for-each-ref", "refs/heads/hermes-local")
     put(root / "allow-synthetic-app", "")
+    browser.click("Push")
+    browser.expect("Confirm push")
+    put(root / "create-branch-during-description", "")
+    browser.click("Confirm push")
+    browser.expect("preview changed")
+    assert git(remote, "rev-parse", "refs/heads/hermes-local/fixture") == inbound
+    assert not (root / "synthetic-pr.json").exists()
+
     browser.click("Push")
     browser.expect("Confirm push")
     browser.click("Confirm push")

@@ -107,6 +107,29 @@ class TemplateUpdateTest(unittest.TestCase):
         self.git(self.source, "commit", "-m", title)
         return self.git(self.source, "rev-parse", "HEAD")
 
+    def test_confirmed_publication_ref_rejects_even_a_concurrent_noop_and_never_rewinds(self):
+        from template_update import PublicationRefChanged, push_publication_ref
+
+        remote = self.area / "publication.git"
+        self.git(self.area, "clone", "--bare", self.source, remote)
+        branch = "hermes-local/receipt"
+        ref = f"refs/heads/{branch}"
+        self.git(remote, "update-ref", ref, self.old)
+
+        def send(*arguments):
+            return self.git(self.template, *arguments)
+
+        with self.assertRaises(PublicationRefChanged):
+            push_publication_ref(self.template, send, str(remote), branch, self.old, None)
+        self.assertEqual(self.old, self.git(remote, "rev-parse", ref))
+        tree = self.git(self.template, "rev-parse", "HEAD^{tree}")
+        child = self.git(self.template, "commit-tree", tree, "-p", self.old, "-m", "New draft")
+        push_publication_ref(self.template, send, str(remote), branch, child, self.old)
+        self.assertEqual(child, self.git(remote, "rev-parse", ref))
+        with self.assertRaises(PublicationRefChanged):
+            push_publication_ref(self.template, send, str(remote), branch, self.old, child)
+        self.assertEqual(child, self.git(remote, "rev-parse", ref))
+
     def install_version(self, version):
         (self.source / "install.sh").write_text(
             "#!/usr/bin/env bash\nset -eu\n"

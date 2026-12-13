@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -37,6 +38,40 @@ class ProfileControlsTest(unittest.TestCase):
             "setting": setting, "profile": "developer", "value": value, "version": state["version"],
         })
 
+    def options(self, settings, overrides=None, *, home=None):
+        return launch_options(home or self.home, self.project, "developer", settings, overrides or {})
+
+    def test_synced_unsafe_preset_requires_local_approval_for_the_current_values(self):
+        upstream = self.root / "upstream"
+        subprocess.run(["git", "clone", "--quiet", self.project, upstream], check=True)
+
+        def sync_settings(text):
+            path = upstream / "developer/worker.yaml"
+            path.write_text(text)
+            subprocess.run(["git", "-C", upstream, "add", "developer/worker.yaml"], check=True)
+            subprocess.run(["git", "-C", upstream, "-c", "user.name=Fixture",
+                            "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                            "commit", "--quiet", "-m", "Update worker preset"], check=True)
+            subprocess.run(["git", "-C", self.project, "fetch", "--quiet", upstream, "HEAD"], check=True)
+            subprocess.run(["git", "-C", self.project, "merge", "--quiet", "--ff-only", "FETCH_HEAD"], check=True)
+            return read_worker(self.project, "developer")
+
+        settings = sync_settings("agent: codex\nmodel: synced\nunsafe: true\n")
+        self.assertEqual((None, False), self.options(settings))
+        state = dashboard_settings.profile_controls(self.home, "developer")["worker"]
+        self.assertTrue(state["value"]["unsafe"])
+        self.assertFalse(state["effective"]["unsafe"])
+        with self.assertRaises(ValueError):
+            self.save("worker", {"configuration": state["value"], "approve_unsafe": False}, state)
+        self.save("worker", {"configuration": state["value"], "approve_unsafe": True}, state)
+        self.assertEqual((None, True), self.options(settings))
+        self.assertEqual((None, False), self.options(settings, {"unsafe": False}))
+        other = self.root / "other" / ".hermes-local"
+        register(other, self.project)
+        self.assertEqual((None, False), self.options(settings, home=other))
+        updated = sync_settings("agent: codex\nmodel: changed-remotely\nunsafe: true\n")
+        self.assertEqual((None, False), self.options(updated))
+
     def test_native_save_preserves_separate_settings_and_versions(self):
         state = dashboard_settings.profile_controls(self.home, "developer")
         self.assertNotIn("synthetic-secret", str(state))
@@ -56,7 +91,7 @@ class ProfileControlsTest(unittest.TestCase):
         path = self.project / "developer/worker.yaml"
         path.write_text("agent: codex\nmodel: legacy-worker\nprompt: Private worker guidance\n")
         migrated = read_worker(self.project, "developer")
-        self.assertEqual((None, False), launch_options(migrated, {}))
+        self.assertEqual((None, False), self.options(migrated))
         self.assertEqual("legacy-worker", worker_launch(self.home, migrated)[1])
         state = dashboard_settings.profile_controls(self.home, "developer")["worker"]
         self.assertNotIn("Private worker guidance", str(state))
@@ -67,9 +102,9 @@ class ProfileControlsTest(unittest.TestCase):
         self.save("worker", {"configuration": config, "approve_unsafe": True}, state)
         configured = read_worker(self.project, "developer")
         self.assertEqual("Private worker guidance", configured["prompt"])
-        self.assertEqual(("high", True), launch_options(configured, {}))
-        self.assertEqual(("low", False), launch_options(configured, {"effort": "low", "unsafe": False}))
-        self.assertEqual((None, False), launch_options(configured, {"agent": "copilot"}))
+        self.assertEqual(("high", True), self.options(configured))
+        self.assertEqual(("low", False), self.options(configured, {"effort": "low", "unsafe": False}))
+        self.assertEqual((None, False), self.options(configured, {"agent": "copilot"}))
         self.assertEqual("auto", worker_launch(self.home, configured, {"agent": "copilot"})[1])
         self.assertEqual("card-model", worker_launch(self.home, configured, {"model": "card-model"})[1])
 
@@ -82,26 +117,30 @@ class ProfileControlsTest(unittest.TestCase):
         check.assert_called_once_with(self.home, self.project, "auto", host_mode=False)
         self.assertEqual({}, read_worker(self.project, "developer"))
 
-    def test_due_job_remains_due_while_manual_turn_holds_profile(self):
-        slot = datetime(2026, 12, 4, 15, 20, tzinfo=timezone.utc).timestamp()
-        job = {"enabled": True, "schedule": "20 15 * * *",
+    def test_due_job_replays_both_deferred_and_new_occurrences(self):
+        slot = int(datetime(2026, 12, 4, 15, 20, tzinfo=timezone.utc).timestamp())
+        job = {"enabled": True, "schedule": "*/5 * * * *",
                "elements": {"probe": {"enabled": True, "profile": "developer"}}}
         state = self.home / "kanban-workflow/proxy-cron-state.json"
         attempts = []
 
         def run(element):
-            attempts.append(element["profile"])
+            attempts.append((element["profile"], proxy_cron.load(state)["job"]))
             return "Completed"
 
         def tick(now):
             return proxy_cron.run_due({"job": job}, state, now, timezone.utc, run,
                                       defer=lambda items: proxy_cron.profiles_busy(self.home, items))
 
+        self.assertEqual(0, tick(slot))
         with schedule_lock(self.home, "developer"):
-            self.assertEqual(0, tick(slot))
-            self.assertEqual([], attempts)
-        self.assertEqual(0, tick(slot + proxy_cron.POLL_SECONDS))
-        self.assertEqual(["developer"], attempts)
+            self.assertEqual(0, tick(slot + 300))
+            self.assertEqual([("developer", slot)], attempts)
+            self.assertEqual({"job": [slot + 300]}, proxy_cron.load(state))
+        self.assertEqual(0, tick(slot + 600))
+        self.assertEqual([("developer", slot), ("developer", [slot + 600]), ("developer", slot + 600)], attempts)
+        self.assertEqual(0, tick(slot + 601))
+        self.assertEqual(3, len(attempts))
 
     def test_manual_overlap_retry_and_failed_outcome_are_idempotent(self):
         controls = dashboard_settings.profile_controls(self.home, "developer")

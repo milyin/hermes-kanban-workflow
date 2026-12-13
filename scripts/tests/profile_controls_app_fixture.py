@@ -52,10 +52,11 @@ if Path(script).name == "dashboard_profiles.py" and (root / "synthetic-app-remot
             raise ValueError("Synthetic App grant denied")
         return "synthetic-token"
 
-    def push(checkout, repository, branch, head, token):
+    def push(checkout, repository, branch, head, token, *, expected_head=update.UNCONFIRMED_REF):
         assert checkout == source and repository == repo and branch == "hermes-local/fixture"
         assert token == "synthetic-token"
-        git(checkout, "push", "--", str(remote), f"{head}:refs/heads/{branch}")
+        update.push_publication_ref(checkout, lambda *args: git(checkout, *args).stdout,
+                                    str(remote), branch, head, expected_head)
 
     def api(endpoint, token, body=None, method=None):
         assert token == "synthetic-token" and endpoint.startswith(f"/repos/{repo}/pulls")
@@ -79,7 +80,14 @@ if Path(script).name == "dashboard_profiles.py" and (root / "synthetic-app-remot
     github_app.installation_token = verify_app
     github_app.api = api
     update.push_publication = push
-    dashboard_field_service.describe_changes = lambda *_: ("Synthetic changes", "Synthetic draft body.\n")
+    def describe(checkout, base, candidate):
+        race = root / "create-branch-during-description"
+        if race.exists():
+            race.unlink()
+            git(remote, "update-ref", "refs/heads/hermes-local/fixture", base, "")
+        return "Synthetic changes", "Synthetic draft body.\n"
+
+    dashboard_field_service.describe_changes = describe
 
 try:
     runpy.run_path(script, run_name="__main__")

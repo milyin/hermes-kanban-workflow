@@ -1,7 +1,12 @@
 """Read and validate the project's named worker presets."""
 
+from hashlib import sha256
+import json
+import os
+
 from profile_names import profile_name
 from project_policy import read_yaml
+from runtime_packages import check_parents, info, read_file, write_atomic
 from workprompts import recorded_repository
 
 
@@ -67,7 +72,44 @@ def worker_launch(home, settings, overrides=None):
     return agent, model, settings.get("prompt"), agent == preset == "copilot" and settings.get("host_mode", False)
 
 
-def launch_options(settings, overrides):
+def unsafe_grant_path(home, profile):
+    path = home / "kanban-workflow" / "worker-access" / f"{profile_name(profile)}.grant"
+    check_parents(home, path)
+    return path
+
+
+def unsafe_grant_value(home, checkout, profile, settings):
+    from project_branches import INSTALLATION_ID
+
+    identity_path = home / INSTALLATION_ID
+    identity = read_file(identity_path)[0].decode().strip() if info(identity_path) is not None else None
+    _, model, _, _ = worker_launch(home, settings)
+    return sha256(json.dumps([str(home), identity, str(checkout), profile, model, settings],
+                             sort_keys=True).encode()).hexdigest().encode() + b"\n"
+
+
+def approved_unsafe(home, checkout, profile, settings):
+    if checkout is None or settings.get("unsafe") is not True:
+        return False
+    try:
+        path = unsafe_grant_path(home, profile)
+        details = info(path)
+        return bool(details and details.st_uid == os.getuid() and details.st_mode & 0o077 == 0
+                    and details.st_size == 65 and
+                    read_file(path)[0] == unsafe_grant_value(home, checkout, profile, settings))
+    except (OSError, ValueError):
+        return False
+
+
+def record_unsafe_grant(home, checkout, profile, settings):
+    path = unsafe_grant_path(home, profile)
+    if settings.get("unsafe") is True:
+        write_atomic(path, unsafe_grant_value(home, checkout, profile, settings), 0o600)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def launch_options(home, checkout, profile, settings, overrides):
     """Card values take precedence, including an explicit false Unsafe value."""
     preset = settings.get("agent", "codex")
     agent = overrides.get("agent", preset)
@@ -75,4 +117,5 @@ def launch_options(settings, overrides):
     effort = overrides.get("effort", inherited.get("effort"))
     if effort is not None and effort not in EFFORTS[agent]:
         raise ValueError(f"Reasoning effort {effort!r} is unavailable for {agent}")
-    return effort, overrides.get("unsafe", inherited.get("unsafe", False))
+    unsafe = overrides["unsafe"] if "unsafe" in overrides else approved_unsafe(home, checkout, profile, inherited)
+    return effort, unsafe

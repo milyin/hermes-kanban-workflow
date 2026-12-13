@@ -41,7 +41,7 @@ from roles import implementation_handoff, review_target
 from worker_contract import (WORKER_TIMEOUT, ResultFormatFailure, card_links, correct_result, parse_result, remaining_worker_time,
                              replace_card_links, result_schema)
 from worker_sandbox import DEFAULT_POLICY, PRIVATE_PATHS, launch_configuration
-from worker_settings import launch_options, read_worker, worker_launch
+from worker_settings import approved_unsafe, launch_options, read_worker, worker_launch
 from workprompts import recorded_repository
 
 
@@ -251,10 +251,11 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             implementation_run_id=None):
     overrides = read_card_settings(args).get(role, {})
     home = hermes_home()
-    settings = profile_worker_settings(home, args.worker)
+    checkout = recorded_repository(home)
+    settings = read_worker(checkout, args.worker)
     agent, model, prompt, host_mode = worker_preset(args, role, overrides, settings)
     try:
-        effort, unsafe = launch_options(settings, overrides)
+        effort, unsafe = launch_options(home, checkout, args.worker, settings, overrides)
     except ValueError as error:
         raise WorkflowError(str(error)) from error
     thread = saved_thread(directory) if agent == "codex" and not restarting else None
@@ -758,9 +759,12 @@ def resume_worker(args, directory, lease, show):
     unsafe = False
     if not inspect_only and role is not None:
         overrides = read_card_settings(args).get(role, {})
-        settings = profile_worker_settings(home, args.worker)
-        agent = overrides.get("agent", settings.get("agent", "codex"))
-        unsafe = overrides.get("unsafe", agent == settings.get("agent", "codex") == "codex" and settings.get("unsafe", False))
+        checkout = recorded_repository(home)
+        settings = read_worker(checkout, args.worker)
+        preset = settings.get("agent", "codex")
+        agent = overrides.get("agent", preset)
+        unsafe = (overrides["unsafe"] if "unsafe" in overrides else
+                  agent == preset == "codex" and approved_unsafe(home, checkout, args.worker, settings))
     if inspect_only:
         workspace = directory / "inspection"
         workspace.mkdir(exist_ok=True, mode=0o700)

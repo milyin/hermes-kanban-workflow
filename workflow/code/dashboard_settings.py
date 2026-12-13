@@ -16,8 +16,8 @@ from project_branches import INSTALLATION_ID, project_branch, require_branch
 from project_policy import read_yaml
 from roles import DEFAULT_IMPLEMENTER
 from runtime_packages import check_parents, info, profile_distributions, read_file, write_atomic
-from worker_settings import (CODEX_MODEL_FILE, EFFORTS, launch_options, read_worker, resolve_worker,
-                             validate_worker, worker_launch, worker_path)
+from worker_settings import (CODEX_MODEL_FILE, EFFORTS, launch_options, read_worker, record_unsafe_grant,
+                             resolve_worker, unsafe_grant_path, validate_worker, worker_launch, worker_path)
 from workprompts import StalePrompt, binding_lock, edit_lock, prompt_commit, read_prompt, update_prompt_locked
 
 
@@ -218,16 +218,17 @@ def worker_editor(home, checkout, profile):
     if profile not in {DEFAULT_IMPLEMENTER, "reviewer", review_profile} or checkout is None:
         return None
     path = worker_path(checkout, profile)
-    token = version(home, checkout, "worker", profile, file_identity(path),
+    grant = unsafe_grant_path(home, profile)
+    token = version(home, checkout, "worker", profile, file_identity(path), file_identity(grant),
                     file_identity(home / "kanban-workflow" / CODEX_MODEL_FILE))
     settings = read_worker(checkout, profile)
     if info(path) is not None:
         read_file(path)
     default_model = available(lambda: read_file(home / "kanban-workflow" / CODEX_MODEL_FILE)[0].decode().strip())
     agent, model, _, host_mode = worker_launch(home, settings)
-    effort, unsafe = launch_options(settings, {})
+    effort, unsafe = launch_options(home, checkout, profile, settings, {})
     return {"version": token, "source": f"Project/{profile}/worker.yaml", "efforts": EFFORTS,
-            "codex_default": default_model,
+            "codex_default": default_model, "approval_source": "Runtime/" + grant.relative_to(home).as_posix(),
             "value": {key: settings[key] for key in ("agent", "model", "effort", "unsafe") if key in settings},
             "effective": {"agent": agent, "model": model, "effort": effort, "unsafe": unsafe, "host_mode": host_mode}}
 
@@ -251,10 +252,12 @@ def save_worker(home, checkout, profile, value, expected):
     if after.get("agent", "codex") != before.get("agent", "codex"):
         after.pop("host_mode", None)
     validate_worker(after, path)
-    if after == before:
+    unsafe_requested = after.get("unsafe", False)
+    changed = after != before
+    if not changed and (not unsafe_requested or state["effective"]["unsafe"]):
         return state
     agent, model, _, host_mode = worker_launch(home, after)
-    if after.get("unsafe", False) and value["approve_unsafe"] is not True:
+    if unsafe_requested and value["approve_unsafe"] is not True:
         raise ValueError("Explicit confirmation is required for Unsafe profile defaults")
     if agent == "copilot":
         from project_setup import check_copilot
@@ -264,7 +267,12 @@ def save_worker(home, checkout, profile, value, expected):
         except (OSError, ValueError) as error:
             raise PreflightFailed from error
     check_version(worker_editor(home, checkout, profile), expected)
-    write_yaml_override(path, after)
+    if not unsafe_requested:
+        record_unsafe_grant(home, checkout, profile, after)
+    if changed:
+        write_yaml_override(path, after)
+    if unsafe_requested:
+        record_unsafe_grant(home, checkout, profile, after)
     return worker_editor(home, checkout, profile)
 
 

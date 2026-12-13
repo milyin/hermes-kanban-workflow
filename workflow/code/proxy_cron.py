@@ -319,7 +319,12 @@ def profiles_busy(home, elements):
 
 def run_due(jobs, state_path, now, zone, run, *, defer=None):
     state = load(state_path, {})
-    if not isinstance(state, dict) or any(type(slot) is not int for slot in state.values()):
+    if not isinstance(state, dict) or any(
+        type(slots) is not int and (
+            not isinstance(slots, list) or not slots or any(type(slot) is not int for slot in slots)
+            or slots != sorted(set(slots))
+        ) for slots in state.values()
+    ):
         raise ValueError(f"Invalid cron state at {state_path}")
     failed = False
     boundary = datetime.fromtimestamp(int(now) + 1, zone)
@@ -328,28 +333,35 @@ def run_due(jobs, state_path, now, zone, run, *, defer=None):
             continue
         slot = int(croniter(job["schedule"], boundary).get_prev(float))
         previous = state.get(name)
-        if previous is not None and slot <= previous:
-            continue
+        pending = list(previous) if isinstance(previous, list) else []
+        latest = pending[-1] if pending else previous
         if previous is None and now - slot >= POLL_SECONDS:
             state[name] = slot
             save(state_path, state)
             continue
+        if latest is None or slot > latest:
+            pending.append(slot)
+        if not pending or pending[0] > now:
+            continue
         if defer is not None and defer(job["elements"].values()):
-            if previous is None:
-                # A first pass admitted this slot. Leave it due after the next poll.
-                state[name] = slot - 1
+            if pending != previous:
+                state[name] = pending
                 save(state_path, state)
             continue
-        state[name] = slot
-        save(state_path, state)
-        for key, element in job["elements"].items():
-            if element["enabled"]:
-                label = f"{name}/{key} ({element['profile']})"
-                try:
-                    print(f"{label}\n{run(element).strip()}", flush=True)
-                except (WorkflowError, OSError, ValueError, WebSocketException) as error:
-                    print(f"{label} failed: {error}", flush=True)
-                    failed = True
+        # Keep each admitted but deferred occurrence until its launch is checkpointed.
+        # The integer format still records a job with no pending occurrences.
+        while pending and pending[0] <= now:
+            occurrence = pending.pop(0)
+            state[name] = pending or occurrence
+            save(state_path, state)
+            for key, element in job["elements"].items():
+                if element["enabled"]:
+                    label = f"{name}/{key} ({element['profile']})"
+                    try:
+                        print(f"{label}\n{run(element).strip()}", flush=True)
+                    except (WorkflowError, OSError, ValueError, WebSocketException) as error:
+                        print(f"{label} failed: {error}", flush=True)
+                        failed = True
     return int(failed)
 
 

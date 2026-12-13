@@ -104,14 +104,15 @@ def worker_profiles(row):
 
 def resolved_settings(home, row, configuration):
     result = {}
+    checkout = workprompt_repository()
     for role, profile in worker_profiles(row).items():
         override = configuration.get(role, {})
-        settings = read_worker(workprompt_repository(), profile) if profile else {}
+        settings = read_worker(checkout, profile) if profile else {}
         if profile:
             agent, model, _, _ = worker_launch(home, settings, override)
         else:
             agent, model = override.get("agent", "codex"), override.get("model")
-        effort, unsafe = launch_options(settings, override)
+        effort, unsafe = launch_options(home, checkout, profile, settings, override)
         result[role] = {"profile": profile, "agent": agent, "model": model, "effort": effort, "unsafe": unsafe}
     return result
 

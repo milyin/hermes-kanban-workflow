@@ -14,7 +14,7 @@ from project_branches import INSTALLATION_ID
 from runtime_packages import read_file
 from runtime_sources import REVISION, _capture_changes, capture_runtime
 from template_update import (INSTALLED_REF, MERGE_IDENTITY, PENDING_REF, PUBLICATION_REPOSITORY, SOURCE_REF,
-                             MergeConflict, ancestor, current_branch, fetch_upstream, git, git_path,
+                             MergeConflict, PublicationRefChanged, ancestor, current_branch, fetch_upstream, git, git_path,
                              publication_tip, publish_pull_request, require_clean, revision, run_update,
                              template_lease, unmerged_paths, upstream_settings)
 from workprompts import registered_repository
@@ -122,7 +122,7 @@ def preview(home, action):
         return plan(home, checkout, action)[0]
 
 
-def push(home, checkout, state, settings, upstream, captured, rules):
+def push(home, checkout, state, settings, upstream, captured, rules, expected_head):
     remote, source, tracking, branch = (settings[key] for key in ("remote", "source", "tracking", "branch"))
     head = state["head"]
     if fetch_upstream(checkout, remote, source, tracking, head, current_branch(checkout)) != upstream:
@@ -146,7 +146,10 @@ def push(home, checkout, state, settings, upstream, captured, rules):
         return publish_pull_request(
             checkout, home, upstream, candidate, remote, source, branch,
             lambda repo, base, tip: describe_changes(home, repo, base, tip), draft_only=True,
+            expected_head=expected_head,
         )
+    except PublicationRefChanged as error:
+        raise Conflict from error
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         raise MaintenanceFailed("Draft publication could not be verified. Check App access and the target draft, then preview again.") from error
 
@@ -168,7 +171,7 @@ def apply(home, action, data):
         if not directions(home)[DIRECTIONS[action]] or (home / UNINSTALLED).exists() or (home / UNINSTALLED).is_symlink():
             raise Conflict
         if action == "push":
-            return push(home, checkout, state, settings, preview["upstream"], captured, rules)
+            return push(home, checkout, state, settings, preview["upstream"], captured, rules, preview["remote_head"])
         tree = git(checkout, "rev-parse", captured + "^{tree}").stdout.strip()
         status = run_update(checkout, home.parent, home, downstream=True, keep_local=rules,
                             expected_upstream=preview["upstream"], expected_tree=tree, quiet=True)

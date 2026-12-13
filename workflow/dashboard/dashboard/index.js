@@ -634,10 +634,11 @@
     const value = draft?.value || state.value;
     const defaults = { agent: "codex", model: state.codex_default, unsafe: false };
     const changed = draft && JSON.stringify(value) !== JSON.stringify(state.value);
+    const needsApproval = value.unsafe === true && !state.effective.unsafe;
 
     async function apply(event) {
       event.preventDefault();
-      if (!changed || busy) return;
+      if ((!changed && !needsApproval) || busy) return;
       const approve = value.unsafe === true && window.confirm(
         "Allow new named-worker runs for " + profile + " to use Hermes host access?");
       if (value.unsafe === true && !approve) return;
@@ -645,7 +646,7 @@
       setFeedback(null);
       try {
         const saved = await request(settingsURL, "PUT", {
-          setting: "worker", profile, version: draft.version, value: { configuration: value, approve_unsafe: approve },
+          setting: "worker", profile, version: draft?.version || state.version, value: { configuration: value, approve_unsafe: approve },
         });
         refresh(saved);
         setDraft(null);
@@ -664,7 +665,10 @@
       h("p", { className: "text-sm" }, "Effective worker " + state.effective.agent + " · " + state.effective.model +
         " · " + (state.effective.effort || "Worker default effort") + " · " + (state.effective.unsafe ? "Unsafe" : "Managed")),
       h("p", { className: "text-sm" }, "New dispatches and reopened Codex workers read these defaults. Explicit card values take precedence."),
-      h("button", { className: buttonClass, disabled: busy || !changed }, "Save profile worker"),
+      value.unsafe === true && h("p", { className: "text-sm" },
+        needsApproval ? "Unsafe requires approval on this deployment. " : "Deployment approval ",
+        h("code", null, state.approval_source)),
+      h("button", { className: buttonClass, disabled: busy || (!changed && !needsApproval) }, "Save profile worker"),
       feedback && h("p", { role: feedback.failed ? "alert" : "status" }, feedback.text));
   }
 
