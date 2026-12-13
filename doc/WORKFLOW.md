@@ -65,7 +65,7 @@ When one metric is unavailable or malformed, the launcher uses the other. When b
 
 A refusal returns `host_resource_pressure` with the measurements and the failed threshold. The launcher releases the card back to its claim lane and preserves the assignment, saved work, and failure budget. Hermes retries through its native infrastructure cooldown, which defaults to 300 seconds and uses `HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS`. Keep that cooldown positive for automatic retries under sustained pressure.
 
-Result corrections and Copilot preflight wait up to 15 seconds for admission, within their existing timeout. The launcher samples memory again before starting the provider or correction turn. A correction that passes admission continues in its existing session.
+Result corrections and Copilot preflight wait up to 15 seconds for admission, within their existing timeout. If a correction is deferred, the launcher records the pending format correction and keeps the original provider session available for the automatic retry. On redispatch it resumes that session with the correction prompt. For Copilot, the resumed prompt has shell access denied and uses the model credential without publication credentials.
 
 ## Operator sessions
 

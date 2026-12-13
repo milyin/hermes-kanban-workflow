@@ -218,6 +218,101 @@ class HostAdmissionTest(unittest.TestCase):
                 self.fail("A correction was admitted under pressure")
         self.assertEqual(102, self.clock.monotonic())
 
+    def test_sustained_pressure_retries_only_the_saved_correction_for_both_providers(self):
+        response = '{"status":"blocked","links":null,"reason":"corrected"}'
+        for provider in ("copilot", "codex"):
+            with self.subTest(provider=provider), ExitStack() as stack:
+                root = self.root / provider
+                directory, workspace = root / "worker", root / "workspace"
+                for path in (directory, workspace, root / "1", root / "2"):
+                    path.mkdir(parents=True)
+                checkpoint = directory / "developer-correction.json"
+                args = SimpleNamespace(run_id=1, worker="developer")
+                links = {"repositories": [], "issues": [], "pull_requests": [], "wiki_pages": []}
+                patches = {
+                    "read_card_settings": Mock(return_value={}),
+                    "worker_preset": Mock(return_value=(provider, "model", "Original task", False)),
+                    "worker_sandbox_policy": Mock(return_value=DEFAULT_POLICY),
+                    "private_paths": Mock(return_value=()),
+                    "configured": Mock(return_value=False),
+                    "codex_env": Mock(return_value={}),
+                    "copilot_token": Mock(return_value="synthetic-token"),
+                    "codex_environment": Mock(return_value=nullcontext({"GH_TOKEN": "synthetic-publication"})),
+                    "time": self.clock,
+                }
+                stack.enter_context(patch.multiple(worker, **patches))
+
+                def pressure():
+                    self.metrics.return_value = (64, 89)
+
+                def complete_initial(*_, **__):
+                    pressure()
+                    return b"malformed", b""
+
+                if provider == "copilot":
+                    initial, corrected = Mock(returncode=0), Mock(returncode=0)
+                    initial.communicate.side_effect = complete_initial
+                    corrected.communicate.return_value = (response.encode(), b"")
+                    stack.enter_context(patch.multiple(copilot_runner, time=self.clock,
+                                                        check_cli=Mock(return_value="copilot"),
+                                                        require_managed_sandbox=Mock(), signal_group=Mock()))
+                    spawn = stack.enter_context(patch.object(copilot_runner.subprocess, "Popen", side_effect=[
+                        nullcontext(initial), nullcontext(corrected),
+                    ]))
+                else:
+                    client = Mock(permission_profile="managed")
+                    client.open_thread.return_value = client.resume_thread.return_value = "same-thread"
+                    client.start_turn.side_effect = ["initial", "correction"]
+                    client.completed = {"initial": {"status": "completed"}, "correction": {"status": "completed"}}
+                    client.messages = {"initial": "malformed", "correction": response}
+
+                    def wait(_client, turn, *_args, **_kwargs):
+                        if turn == "initial":
+                            pressure()
+                        return False
+
+                    stack.enter_context(patch.multiple(
+                        worker, codex_permissions=Mock(return_value=({"permissions": "managed"}, ())),
+                        app_server=Mock(return_value=nullcontext((client, root / "socket"))), wait_for_handoff=wait,
+                    ))
+
+                def execute():
+                    return worker.execute(args, "developer", directory, root / str(args.run_id), workspace, links, Mock())
+
+                self.advance_clock(host_admission.SETTLE_SECONDS)
+                self.metrics.return_value = (4096, 0)
+                with self.assertRaises(host_admission.HostResourcePressure):
+                    execute()
+                saved = kanban.load(checkpoint)
+                self.assertEqual(0, saved["pending"]["attempt"])
+                if provider == "copilot":
+                    first = spawn.call_args.kwargs
+                    session = Path(first["env"]["COPILOT_HOME"])
+                    self.assertTrue(session.is_dir())
+                    (session / "test-session").touch()
+                    spawn.assert_called_once()
+
+                args.run_id = 2
+                self.metrics.return_value = (4096, 0)
+                self.assertEqual("corrected", execute()[0]["reason"])
+                self.assertFalse(checkpoint.exists())
+                if provider == "copilot":
+                    _, correction = spawn.call_args_list
+                    argv = correction.args[0]
+                    self.assertIn(f"--resume={saved['session_id']}", argv)
+                    self.assertIn("--deny-tool=shell", argv)
+                    self.assertNotIn("GH_TOKEN", correction.kwargs["env"])
+                    self.assertEqual(str(session), correction.kwargs["env"]["COPILOT_HOME"])
+                    self.assertFalse(session.exists())
+                    prompt = argv[-1]
+                else:
+                    client.open_thread.assert_called_once()
+                    self.assertEqual("same-thread", client.resume_thread.call_args.args[0])
+                    self.assertEqual(2, client.start_turn.call_count)
+                    prompt = client.start_turn.call_args.args[2]
+                self.assertIn("Re-emit only", prompt)
+                self.assertNotIn("Original task", prompt)
+
 
 @unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")
 class NativePressureRetryTest(unittest.TestCase):
