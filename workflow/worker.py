@@ -24,6 +24,7 @@ from card_settings import EFFORTS, read_card_settings
 from codex_runner import (attach_live, card_scratch_workspace, codex_env, files_for_run,
                           prepare_reported_workspace, saved_app_work, wait_for_handoff, worker_sandbox_policy)
 from codex_session import Cancelled, PUBLICATION_INSTRUCTIONS, WorkflowError, app_server
+from comment_text import plain_comment
 from copilot_runner import LOGIN_TOKEN, copilot_token, discard_copilot_session, isolated_environment, run_copilot
 from github_app import configured
 from github_signature import signing_instructions
@@ -541,7 +542,11 @@ def route(args, show, role, result, metadata):
     elif status == "changes_requested":
         board_command(args, "request-changes", args.card, "Reviewer requested changes on the linked issue or PR.")
     else:
-        board_command(args, "block", "--", args.card, result["reason"])
+        # Hermes also writes the CLI reason as a card comment. Keep the
+        # original diagnostic in the saved worker result.
+        prefix = "BLOCKED: "
+        comment = plain_comment(prefix + result["reason"].strip())
+        board_command(args, "block", "--", args.card, comment.removeprefix(prefix))
         if status == "operator_intervened" and role == "reviewer":
             restore_implementer(args, implementation_handoff(show)["profile"], completed=False)
 
