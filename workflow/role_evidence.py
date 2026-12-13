@@ -662,6 +662,8 @@ def queue_evidence(args):
 
 
 def parser():
+    from local_conflict import continue_conflict
+
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     actions = cli.add_subparsers(dest="action", required=True)
     for name, handler in (("merge", merge), ("archive", archive), ("rework-conflict", conflict_handoff),
@@ -676,6 +678,16 @@ def parser():
         if name == "evidence-only":
             action.add_argument("head")
         action.set_defaults(handler=handler)
+    action = actions.add_parser("continue-local-conflict", allow_abbrev=False)
+    action.add_argument("card", type=card_id)
+    action.add_argument("alert", type=card_id)
+    action.add_argument("--review-run", type=int, required=True)
+    action.add_argument("--decision", type=int, required=True, help="Numeric ID of the latest incident issue comment")
+    action.add_argument("--bundle", type=int, required=True, help="Reviewed bundle attachment ID")
+    action.add_argument("--bundle-sha256", required=True)
+    action.add_argument("--candidate", required=True, help="Full commit SHA of the independently reviewed local merge")
+    action.add_argument("--apply", action="store_true", help="Queue the new implementation attempt after verification")
+    action.set_defaults(handler=lambda args: continue_conflict(args, fingerprint=fingerprint, gh_api=gh_api))
     return cli
 
 
