@@ -339,8 +339,9 @@ def restart_session(args):
 
 def private_role_directory(home):
     temporary_root = (home / "cache" / "scratch").resolve()
+    markers = (path / ".git" for path in (temporary_root, *temporary_root.parents))
     if (not temporary_root.is_relative_to(home)
-            or any((path / ".git").exists() for path in (temporary_root, *temporary_root.parents))):
+            or any(marker.is_symlink() or marker.is_file() or (marker / "HEAD").exists() for marker in markers)):
         raise WorkflowError("The scheduled role requires an isolated working directory outside Git checkouts")
     temporary_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     return tempfile.TemporaryDirectory(prefix="hermes-role-context-", dir=temporary_root)
@@ -429,15 +430,19 @@ def refresh_memory():
     return results
 
 
+def schedule_lock(home, role):
+    locks = home / "kanban-workflow" / "schedule-locks"
+    locks.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return lock(locks / f"{profile_name(role)}.lock", blocking=False)
+
+
 def scheduled_run(role, prompt, *, toolsets=ROLE_TOOLSETS, scheduled=False):
     role = profile_name(role)
     home = hermes_home()
     root = installation_root()
     from deployment import environment
 
-    locks = home / "kanban-workflow" / "schedule-locks"
-    locks.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with lock(locks / f"{role}.lock", blocking=False) as lease:
+    with schedule_lock(home, role) as lease:
         if lease is None:
             return {"status": "skipped", "summary": f"Skipped because a {role} run is already active."}
         manifest = policy()

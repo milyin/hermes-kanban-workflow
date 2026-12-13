@@ -104,7 +104,7 @@ def select_initial_workers(home, checkout, ask, yes_no):
 
 
 def cron_setup(checkout, system, action):
-    from proxy_cron import CONFIG, effective_jobs, quota_settings
+    from proxy_cron import CONFIG, validate_config
 
     path = checkout / CONFIG
     with edit_lock(checkout):
@@ -132,8 +132,7 @@ def cron_setup(checkout, system, action):
             current = read_file(path)[0] if info(path) is not None else None
             if current != before:
                 raise ValueError("Project cron.yaml changed during the edit. Reopen it and retry.")
-            effective_jobs(system, checkout, project_config=staged)
-            quota_settings(system, checkout, project_config=staged)
+            validate_config(system, checkout, staged)
             mode = stat.S_IMODE(path.stat().st_mode) if current is not None else 0o600
             write_atomic(path, after, mode)
 
