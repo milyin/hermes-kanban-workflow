@@ -66,4 +66,11 @@ if Path(script).name == "dashboard_profiles.py" and (root / "synthetic-app-remot
     update.push_publication = push
     dashboard_field_service.describe_changes = lambda *_: ("Synthetic changes", "Synthetic draft body.\n")
 
-runpy.run_path(script, run_name="__main__")
+try:
+    runpy.run_path(script, run_name="__main__")
+except Exception:
+    import traceback
+
+    with (root / "helper-fixture-errors.log").open("a") as log:
+        traceback.print_exc(file=log)
+    raise

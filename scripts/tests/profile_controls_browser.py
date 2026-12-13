@@ -414,8 +414,15 @@ def run(hermes, chromium):
         with browser_evaluator(endpoint) as evaluate:
             poll(lambda: evaluate("!!document.getElementById('workflow-profiles-tab')"))
             browser = Browser(evaluate)
-            common_checks(browser, base, token, home, project)
-            field_checks(browser, base, token, home, field)
+            try:
+                common_checks(browser, base, token, home, project)
+                field_checks(browser, base, token, home, field)
+            except Exception:
+                for name in ("helper-fixture-errors.log", "dashboard.log"):
+                    log = root / name
+                    if log.is_file():
+                        print(log.read_text().replace(SECRET, "[redacted]")[-4000:], file=sys.stderr)
+                raise
         assert all(not data.get("tools") for data in Provider.requests), "manual prompt offered native tools"
         assert len(Provider.requests) == len(PROFILES) + 1, len(Provider.requests)
         assert any(data["model"] == "fixture-updated-model" and "Synthetic updated custom SOUL" in str(data["messages"])

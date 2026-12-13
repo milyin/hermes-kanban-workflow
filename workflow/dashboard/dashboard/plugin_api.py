@@ -1,6 +1,7 @@
 """Serve workflow settings and cards through the isolated Hermes dashboard."""
 
 import json
+import logging
 import os
 from pathlib import Path
 import signal
@@ -39,7 +40,8 @@ def run_helper(script, *args, data=None, timeout=15):
             if process.returncode:
                 raise subprocess.CalledProcessError(process.returncode, script)
         result = json.loads(output)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        logging.getLogger(__name__).warning("Workflow helper %s failed (%s).", script, type(error).__name__)
         raise HTTPException(503, "Workflow data is unavailable.") from None
     if "error" in result:
         raise HTTPException(result["status_code"], result["error"])
