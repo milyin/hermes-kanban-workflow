@@ -329,6 +329,7 @@
     unavailable: "Outcome unavailable", ready: "Ready for review", approved: "Approved",
     changes_requested: "Changes requested", blocked: "Blocked",
     operator_intervened: "Operator intervened", result_format_failure: "Result format failure",
+    host_resource_pressure: "Deferred by host resource pressure",
   };
   const historyLink = "underline";
   const profileRoute = (profile) => "#profile/" + encodeURIComponent(profile);
