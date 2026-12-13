@@ -1,6 +1,6 @@
 """Named-worker deadline and recovery regressions using a disposable native board."""
 
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -114,12 +114,12 @@ class GeneratedCommentTest(unittest.TestCase):
 
 @unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")
 class DraftBlockDispatchTest(unittest.TestCase):
-    def test_not_a_draft_blocks_then_dispatches_same_card_to_same_developer(self):
+    @contextmanager
+    def native_board(self):
         import argparse
         from contextlib import redirect_stdout
         from io import StringIO
 
-        from hermes_cli import kanban_db_dispatch as dispatcher
         from hermes_cli.kanban import kanban_command
         from hermes_cli.kanban_parser import build_parser
 
@@ -138,10 +138,42 @@ class DraftBlockDispatchTest(unittest.TestCase):
             database = home / "kanban.db"
             stack.enter_context(patch.dict(os.environ, {
                 "HERMES_HOME": str(home), "HERMES_KANBAN_HOME": str(home),
-                "HERMES_KANBAN_DB": str(database), "HERMES_ENABLE_PROJECT_PLUGINS": "0",
+                "HERMES_KANBAN_DB": str(database), "HERMES_KANBAN_TASK": "",
+                "HERMES_ENABLE_PROJECT_PLUGINS": "0",
                 "HERMES_KANBAN_WORKSPACES_ROOT": str(home / "workspaces"),
             }))
             db = stack.enter_context(kanban_db_connect.connect_closing(db_path=database))
+            stack.enter_context(patch.object(kanban, "command", side_effect=native_command))
+            stack.enter_context(patch.object(worker, "command", side_effect=native_command))
+            yield db, home
+
+    def test_markdown_links_become_readable_text_in_stored_blockers(self):
+        from markdown_it import MarkdownIt
+
+        renderer = MarkdownIt()
+        reasons = (
+            "Review [the\n draft](//github.com/example/project/pull/42) before retrying.",
+            "Review [the draft][pr] before retrying.\n\n[pr]:\n  //github.com/example/project/pull/42",
+            f'Review [the draft]({PR}\n "Draft details") before retrying.',
+            f'Review [the draft][] before retrying.\n\n[THE DRAFT]:\n  <{PR}>\n  "Draft details"',
+            f"Review [the draft] before retrying.\n\n[the draft]: {PR}",
+        )
+        with self.native_board() as (db, _):
+            for reason in reasons:
+                with self.subTest(reason=reason):
+                    self.assertIn("<a href=", renderer.render(reason))
+                    card = board.create_task(db, title="Check a blocker", assignee="developer")
+                    run = board.claim_task(db, card, expect_assignee="developer").current_run_id
+                    args = SimpleNamespace(card=card, run_id=run, board="default", worker="developer")
+                    worker.route(args, {}, "developer", {"status": "blocked", "reason": reason}, {})
+                    comment, = board.list_comments(db, card)
+                    self.assertEqual("BLOCKED: Review the draft before retrying.", comment.body)
+                    self.assertNotIn("<a ", renderer.render(comment.body))
+
+    def test_not_a_draft_blocks_then_dispatches_same_card_to_same_developer(self):
+        from hermes_cli import kanban_db_dispatch as dispatcher
+
+        with self.native_board() as (db, home):
             body = BODY + f"- Pull request: [Synthetic draft](<{PR}>)\n"
             card = board.create_task(db, title="Update the fixture draft", body=body,
                                      assignee="developer", workspace_kind="scratch")
@@ -154,8 +186,6 @@ class DraftBlockDispatchTest(unittest.TestCase):
             def validate():
                 return kanban.reported_pr_links(args, {"reported_prs": [evidence]}, [PR], None)
 
-            stack.enter_context(patch.object(kanban, "command", side_effect=native_command))
-            stack.enter_context(patch.object(worker, "command", side_effect=native_command))
             with patch.dict(os.environ, {
                 "HERMES_KANBAN_TASK": card, "HERMES_KANBAN_BOARD": "default",
                 "HERMES_KANBAN_RUN_ID": str(run), "HERMES_DELEGATED_CHILD_CONTEXT": "",
