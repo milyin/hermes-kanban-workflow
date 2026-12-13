@@ -195,7 +195,7 @@ The board uses the slug set by `board` in the workflow checkout's `board.yaml`, 
 - Issue: [Approved increment](https://github.com/owner/repo/issues/123)'
 ```
 
-Run `./session.sh WORKER CARD_ID` from the installation directory to view a named worker’s transcript. Use `--take` to attach interactively or resume the worker’s saved thread. If the original scratch directory has been cleaned up, `--take` opens the saved thread read-only. Record scope decisions in the linked issue or PR and return the card to Ready after the discussion.
+Run `./session.sh WORKER CARD_ID` from the installation directory to view a named worker’s transcript. Use `--take` to attach interactively or resume the worker’s saved thread with the current project and card permissions. A cleaned-up scratch directory is recreated empty when its original path can be verified. For archived threads, use transcript viewing. Record scope decisions in the linked issue or PR and return the card to Ready after the discussion.
 
 ### Configure named workers
 

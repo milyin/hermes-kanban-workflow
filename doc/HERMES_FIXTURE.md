@@ -85,3 +85,36 @@ python3 scripts/tests/profile_history_browser.py \
 
 On managed test hosts, run that command through the project fixture supervisor so it
 holds the shared slot for the full gateway, dashboard, and browser lifecycle.
+
+## Replay a managed Codex takeover
+
+Use the native Hermes Python environment and Codex CLI on the fixture host. The
+source runtime must have a bound project with `codex-sandbox.yaml`,
+`scratch-credentials.yaml`, and the deployment GitHub App configured. The Linux
+host must allow native Unix sockets and loopback TCP. Choose an existing writable
+state directory outside Git and `/tmp` so the outside-workspace write probe runs
+outside Codex's writable temporary directories.
+
+Run from the workflow checkout. Set `expected_head` to the full commit SHA shown
+in the draft's verification and `replay_python` to the installed Hermes interpreter.
+
+```bash
+deployment=/absolute/path/to/managed/deployment
+replay_python=/absolute/path/to/hermes/python
+expected_head=TESTED_COMMIT_SHA
+python3 "$deployment/.hermes-kanban-project-workflow/scripts/heavy_fixture.py" \
+  run --owner developer --timeout 260 -- \
+  "$replay_python" scripts/codex_takeover_fixture.py \
+  --home "$deployment/.hermes-local" \
+  --state-dir "$deployment/.hermes-local" \
+  --expected-head "$expected_head"
+```
+
+The harness deploys the checkout into a private, disposable runtime and removes
+it on exit. It creates a synthetic card with one scratch repository link, uses
+the deployment App scoped to that repository, and checks GitHub with read-only
+commands. A loopback model drives the same fixed probes during dispatch and both
+takeovers. The replay verifies the original conversation, managed workspace and
+networking, `never` approvals, transcript viewing during takeover, and exclusive
+control before and after the scratch directory is removed. Each stage reports
+its results and the command exits nonzero on a failure.
