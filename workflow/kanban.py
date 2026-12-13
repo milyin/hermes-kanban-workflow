@@ -18,6 +18,7 @@ import time
 from websockets.exceptions import WebSocketException
 
 from codex_session import WorkflowError
+from comment_text import plain_comment
 from components import (COMMIT, check_component_stack, check_components, intake_components, project_final)
 from evidence_only import check_draft, load_request
 from references import reference_url, write_references
@@ -161,7 +162,8 @@ def cmd_install(args):
     configured_workprompts = (destination / "workprompts-root").is_file()
     plugin_id = "hermes-kanban-role"
     plugin_sources = {"plugin.yaml": (SOURCE / "role-plugin.yaml").read_text(),
-                      "__init__.py": (SOURCE / "role_plugin.py").read_text()}
+                      "__init__.py": (SOURCE / "role_plugin.py").read_text(),
+                      "comment_text.py": (SOURCE / "comment_text.py").read_text()}
     retired_native_toolsets = {"hermes_kanban_role", "hermes_kanban_planning"}
     retired_toolsets = {"hermes_workprompt", *retired_native_toolsets}
     # Hermes can register a distribution that owns only SOUL.md without creating config.yaml.
@@ -297,6 +299,7 @@ def board_event(db, card, kind, payload):
 
 
 def board_comment(db, card, actor, message):
+    message = plain_comment(message)
     db.execute("INSERT INTO task_comments (task_id, author, body, created_at) VALUES (?, ?, ?, ?)",
                (card, actor, message, int(time.time())))
     board_event(db, card, "commented", {"author": actor, "len": len(message)})
