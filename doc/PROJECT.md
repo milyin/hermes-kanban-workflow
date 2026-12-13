@@ -133,7 +133,8 @@ effort fields keep the selected worker's defaults. Changes apply when the next w
 
 Use **Relaunch** after resolving a card's blocker. A blocked or scheduled card follows Hermes'
 native Ready-drop behavior. It can return to Review or wait in Todo for its parents. A Todo or
-Triage card can move to Ready once its parents have finished.
+Triage card can move to Ready once its parents have finished. For a card marked `NEEDS YOU:`,
+the Coordinator records how the prerequisite was met and clears the escalation before relaunch.
 
 Unsafe mode is a separate opt-in for each role and requires confirmation when saved.
 It gives that worker access as the Hermes host user, including host files and the inherited

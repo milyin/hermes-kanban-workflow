@@ -19,7 +19,8 @@ SCRIPTS = WORKFLOW.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(WORKFLOW))
 
-from card_attention import ATTENTION, LEGACY_CONFLICT, coordinator_decision, pending_alerts, preserve_legacy_holds
+from card_attention import (ATTENTION, LEGACY_CONFLICT, OPERATOR_HOLD, coordinator_decision,
+                            pending_alerts, preserve_legacy_holds)
 import role_evidence
 import role_plugin
 import roles
@@ -302,6 +303,8 @@ class KanbanConflictReopenTest(unittest.TestCase):
                     gateway.tick_once()
                     gateway.tick_once()
                     launch.assert_not_called()
+                    for database, card in ((path, legacy), (path, review), (board.kanban_db_path("other"), other_legacy)):
+                        coordinator_decision(database, card, "coordinator", "clear", reason="Operator choice verified")
                     self.assertTrue(board.unblock_task(connection, legacy))
                     self.assertTrue(board.unblock_task(connection, review))
                     self.assertTrue(board.unblock_task(other, other_legacy))
@@ -378,6 +381,20 @@ class KanbanConflictReopenTest(unittest.TestCase):
                         gateway.tick_once_for_board("default")
                     self.assertEqual([], spawned)
 
+                    with self.assertRaisesRegex(sqlite3.IntegrityError, OPERATOR_HOLD):
+                        board.specify_triage_task(connection, cards["triage"])
+                    with self.assertRaisesRegex(sqlite3.IntegrityError, OPERATOR_HOLD):
+                        board.unblock_task(connection, cards["review"])
+                    for lane, card in cards.items():
+                        task = board.get_task(connection, card)
+                        self.assertTrue(task.title.startswith(roles.MARKER))
+                        self.assertEqual("triage" if lane == "triage" else "blocked", task.status)
+                        cleared = coordinator_decision(path, card, "coordinator", "clear",
+                                                       reason="Operator choice verified")
+                        self.assertEqual(task.status, cleared["status"])
+                        self.assertEqual(task.title.removeprefix(roles.MARKER), cleared["title"])
+                        self.assertEqual("Operator choice verified", board.list_comments(connection, card)[-1].body)
+
                     for lane in ["todo", "ready", "scheduled", "review"]:
                         self.assertTrue(board.unblock_task(connection, cards[lane]))
                     gateway.tick_once_for_board("default")
@@ -386,6 +403,8 @@ class KanbanConflictReopenTest(unittest.TestCase):
                          for lane in ("todo", "ready", "scheduled", "review")], spawned,
                     )
                     self.assertEqual("triage", board.get_task(connection, cards["triage"]).status)
+                    self.assertTrue(board.specify_triage_task(connection, cards["triage"]))
+                    self.assertEqual("ready", board.get_task(connection, cards["triage"]).status)
 
     def test_stack_recovery_exposes_only_the_developer_queue_to_gateway_ticks(self):
         from gateway.kanban_watchers_dispatcher import _KanbanDispatcher, _resolve_dispatcher_settings

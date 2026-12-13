@@ -8,7 +8,7 @@ import sys
 from types import SimpleNamespace
 
 from board_settings import board_settings
-from card_attention import ALERT, MARKER, RESOLVED, clear_operator_marker
+from card_attention import ALERT, MARKER, OPERATOR_HOLD, RESOLVED
 from card_settings import EFFORTS, ROLES, read_card_settings, settings_path, validate_card_settings
 from codex_session import WorkflowError
 from deployment import board_database, configured_board
@@ -25,7 +25,7 @@ CARD_QUERY = f"""
            t.last_failure_error, e.kind, e.payload, e.run_id,
            r.id AS latest_run, r.summary, r.error, r.outcome, review.payload AS review,
            attention.id AS alert_event, attention.kind AS alert_kind, attention.payload AS alert,
-           escalation.id AS escalation_event, escalation.payload AS escalation
+           escalation.payload AS escalation
     FROM tasks t
     LEFT JOIN task_events e ON e.id = (
         SELECT id FROM task_events WHERE task_id = t.id AND kind IN (
@@ -145,7 +145,8 @@ def card_data(home, board, row):
 
 
 def can_relaunch(row):
-    return row["status"] in RELAUNCH and row["claim_lock"] is None and row["current_run_id"] is None
+    return (not row["title"].startswith(MARKER) and row["status"] in RELAUNCH
+            and row["claim_lock"] is None and row["current_run_id"] is None)
 
 
 def list_cards(home, board, database):
@@ -187,6 +188,8 @@ def relaunch(scope, database, expected):
     # Release the probe before publishing a dispatchable status so a new worker can claim it.
     with board_write(database) as db:
         row = db.execute(CARD_QUERY + " AND t.id = ?", (scope.card,)).fetchone()
+        if row is not None and row["title"].startswith(MARKER):
+            raise WorkflowError(OPERATOR_HOLD)
         if row is None or row["status"] != expected or not can_relaunch(row):
             raise WorkflowError("This card changed or cannot be relaunched. Refresh the card.")
         if expected in {"todo", "triage"}:
@@ -196,20 +199,21 @@ def relaunch(scope, database, expected):
             ).fetchall()
             if parents:
                 raise WorkflowError("Unfinished parent cards: " + ", ".join(parent["id"] for parent in parents))
-            clear_operator_marker(db, row, "dashboard")
             db.execute("UPDATE tasks SET status = 'ready' WHERE id = ?", (scope.card,))
             board_event(db, scope.card, "status", {"status": "ready", "requested_status": "ready"})
             return {"status": "ready"}
     # This is the same native transition used by a drag into Ready for these lanes.
-    kanban("unblock", "--reason=Relaunched from Workflow Cards", "--", scope.card)
-    with board_write(database) as db:
-        task = db.execute("SELECT id, title, status FROM tasks WHERE id = ?", (scope.card,)).fetchone()
-        # Clear only the escalation that was present in the dashboard snapshot.
-        latest = db.execute("SELECT max(id) FROM task_events WHERE task_id = ? AND kind = 'operator_escalated'",
-                            (scope.card,)).fetchone()[0]
-        if task["title"] == row["title"] and latest == row["escalation_event"]:
-            clear_operator_marker(db, task, "dashboard")
-        return {"status": task["status"]}
+    try:
+        kanban("unblock", "--reason=Relaunched from Workflow Cards", "--", scope.card)
+    except WorkflowError as error:
+        if OPERATOR_HOLD in str(error):
+            raise WorkflowError(OPERATOR_HOLD) from error
+        raise
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+        task = db.execute("SELECT status FROM tasks WHERE id = ?", (scope.card,)).fetchone()
+        if task is None:
+            raise WorkflowError("This card is no longer available. Refresh the card.")
+        return {"status": task[0]}
 
 
 def main():

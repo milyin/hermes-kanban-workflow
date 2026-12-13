@@ -246,7 +246,9 @@ class DashboardSettingsTest(unittest.TestCase):
         card, = cards()["cards"]
         self.assertEqual("t_1", card["id"])
         self.assertTrue(card["needs_you"])
-        self.assertTrue(card["can_relaunch"])
+        self.assertFalse(card["can_relaunch"])
+        self.assertEqual(409, cards("relaunch", "t_1", fields={"board": "default", "status": "blocked"})["status_code"])
+        self.assertEqual(card, cards()["cards"][0])
         self.assertEqual(exact, card["reason"])
         self.assertEqual(["https://github.com/example/project/issues/42"], card["links"]["issues"])
 

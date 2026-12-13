@@ -95,10 +95,13 @@ def main():
             db.execute("UPDATE tasks SET current_run_id = ? WHERE id = 't_142'", (run,))
             db.execute("INSERT INTO tasks (id, title, status, created_at) VALUES "
                        "('t_126a', 'Synthetic recovery', 'blocked', 0), "
-                       "('t_126b', 'Synthetic policy choice', 'triage', 0)")
+                       "('t_126b', 'Synthetic policy choice', 'triage', 0), "
+                       "('t_126c', 'Synthetic permission', 'ready', 0)")
             board_event(db, "t_126a", "blocked", {"reason": "Synthetic fixture unavailable"})
         coordinator_decision(database, "t_126b", "coordinator", "escalate", action="Select a policy",
                              reason="Synthetic policy options conflict", next_step="Resume the synthetic review")
+        coordinator_decision(database, "t_126c", "coordinator", "escalate", action="Confirm permission",
+                             reason="Synthetic permission is required", next_step="Resume implementation")
         watched = [database, home / ".env", home / "config.yaml", home / "kanban-workflow/code/board.yaml",
                    project / "developer/worker.yaml", project / "reviewer/prompt.md"]
         baseline = {path: hashlib.sha256(path.read_bytes()).digest() for path in watched}

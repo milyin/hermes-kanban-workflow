@@ -13,6 +13,7 @@ else:
 
 
 MARKER = "NEEDS YOU: "
+OPERATOR_HOLD = "The Coordinator must clear the operator escalation before work can resume."
 ATTENTION = "COORDINATOR ATTENTION: "
 ALERT = "coordinator_attention"
 RESOLVED = "coordinator_attention_resolved"
@@ -75,6 +76,18 @@ def install_attention_triggers(db):
              AND NOT EXISTS (SELECT 1 FROM workflow_marker_write WHERE card = OLD.id AND title = NEW.title)
         BEGIN
             SELECT RAISE(ABORT, 'Use the workflow attention or escalation operation for reserved card titles');
+        END
+    """)
+    # Keep the hold in force through the native write, including when a
+    # dashboard request was issued before the Coordinator added the marker.
+    db.execute(f"""
+        CREATE TRIGGER IF NOT EXISTS workflow_operator_hold BEFORE UPDATE OF status ON tasks
+        WHEN substr(OLD.title, 1, {len(MARKER)}) = '{MARKER}'
+             AND OLD.status NOT IN ('done', 'archived')
+             AND NEW.status IS NOT OLD.status
+             AND NEW.status IN ('todo', 'scheduled', 'ready', 'running', 'review')
+        BEGIN
+            SELECT RAISE(ABORT, '{OPERATOR_HOLD}');
         END
     """)
     db.execute(f"""
@@ -147,14 +160,6 @@ def record_conflict_attention(db, card, key, local, incoming):
         "reason": "Local and upstream workflow changes need reconciliation.",
         "local": local, "incoming": incoming,
     })
-
-
-def clear_operator_marker(db, task, actor):
-    if task["title"].startswith(MARKER):
-        title = task["title"].removeprefix(MARKER)
-        alert = latest_attention(db, task["id"])
-        write_marker_title(db, task, ATTENTION + title if alert and alert["kind"] == ALERT else title)
-        board_event(db, task["id"], "operator_escalation_cleared", {"actor": actor})
 
 
 def resolve_attention(db, task, actor, reason, *, expected):
@@ -267,8 +272,11 @@ def coordinator_decision(database, card, actor, decision, **fields):
             resolve_attention(db, task, actor, clean["reason"], expected=int(event))
         elif decision == "clear":
             if task["title"].startswith(MARKER):
+                title = task["title"].removeprefix(MARKER)
+                alert = latest_attention(db, card)
                 board_comment(db, card, actor, clean["reason"])
-                clear_operator_marker(db, task, actor)
+                write_marker_title(db, task, ATTENTION + title if alert and alert["kind"] == ALERT else title)
+                board_event(db, card, "operator_escalation_cleared", {"actor": actor})
         elif decision == "escalate":
             title = task["title"]
             message = (f"{MARKER}{clean['action']}\n\nWhy: {clean['reason']}"
