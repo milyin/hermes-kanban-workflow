@@ -1,6 +1,7 @@
 """Change named worker presets and the project cron YAML."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import shlex
@@ -28,6 +29,7 @@ def project_checkout(home):
 def check_copilot(home, checkout, model, *, host_mode=False):
     from codex_session import WorkflowError
     from copilot_runner import copilot_token, preflight_copilot
+    from host_admission import HostResourcePressure
     from project_policy import read_yaml
     from worker_sandbox import DEFAULT_POLICY, POLICY_PATH, PRIVATE_PATHS
 
@@ -37,6 +39,8 @@ def check_copilot(home, checkout, model, *, host_mode=False):
         preflight_copilot(model, policy=DEFAULT_POLICY if policy is None else policy,
                          private_paths=[home / name for name in PRIVATE_PATHS],
                          environment=env, token=copilot_token(home, env), host_mode=host_mode)
+    except HostResourcePressure as error:
+        raise ValueError(json.dumps(error.result)) from error
     except WorkflowError as error:
         raise ValueError(str(error)) from error
 
