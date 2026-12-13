@@ -94,6 +94,7 @@ class WorkerContractTest(unittest.TestCase):
                 parse_result(raw, "reviewer")
 
 
+@patch("worker.admit_startup", lambda: nullcontext(lambda: None))
 class WorkerRunTest(unittest.TestCase):
     def test_saved_dispatch_restores_history_after_start_write_failure(self):
         for fail_finalize in (False, True):

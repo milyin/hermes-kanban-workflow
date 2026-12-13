@@ -1,0 +1,184 @@
+from contextlib import ExitStack, nullcontext
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import copilot_runner
+import host_admission
+import kanban
+import worker
+from codex_session import WorkflowError
+from worker_sandbox import DEFAULT_POLICY
+
+try:
+    from hermes_cli import kanban_db as board, kanban_db_connect
+    from hermes_cli.kanban_db_respawn_guard import check_respawn_guard
+except ImportError:
+    board = None
+
+
+class HostAdmissionTest(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(TemporaryDirectory()))
+        stack.enter_context(patch.dict(os.environ, {}, clear=True))
+        stack.enter_context(patch.object(host_admission, "startup_lock_path", return_value=self.root / "startup.lock"))
+        self.clock = stack.enter_context(patch.object(host_admission, "time", Mock()))
+        self.clock.monotonic.return_value = 100
+        self.metrics_original = host_admission.memory_metrics
+        self.metrics = stack.enter_context(patch.object(host_admission, "memory_metrics", return_value=(4096, 0)))
+
+    def test_startup_is_serialized_and_followed_by_a_settling_window(self):
+        with host_admission.admit_startup() as launched:
+            with self.assertRaises(host_admission.HostResourcePressure) as refused:
+                with host_admission.admit_startup():
+                    self.fail("A concurrent startup was admitted")
+            self.assertEqual("concurrent_startups", refused.exception.result["failed_threshold"]["metric"])
+            self.metrics.assert_called_once()
+            launched()
+            # Simulate the first provider still running after startup.
+            with self.assertRaises(host_admission.HostResourcePressure) as refused:
+                with host_admission.admit_startup():
+                    self.fail("Another starter used the startup snapshot")
+            self.assertEqual("seconds_since_startup", refused.exception.result["failed_threshold"]["metric"])
+            self.clock.monotonic.return_value += host_admission.SETTLE_SECONDS
+            with host_admission.admit_startup():
+                pass
+            self.assertEqual(2, self.metrics.call_count)
+
+    def test_missing_metrics_use_whichever_measurement_is_available(self):
+        for metrics, bad in (((None, 31), "memory_psi_some_avg10"), ((32, None), "available_mib"),
+                             ((4096, None), None), ((None, 0), None), ((None, None), None)):
+            with self.subTest(metrics=metrics):
+                self.metrics.return_value = metrics
+                self.clock.monotonic.return_value += host_admission.SETTLE_SECONDS
+                if bad:
+                    with self.assertRaises(host_admission.HostResourcePressure) as refused:
+                        with host_admission.admit_startup():
+                            self.fail("Host pressure was ignored")
+                    self.assertEqual(bad, refused.exception.result["failed_threshold"]["metric"])
+                else:
+                    with host_admission.admit_startup():
+                        pass
+
+    def test_linux_metrics_ignore_swap_and_report_only_sanitized_numbers(self):
+        contents = {"/proc/meminfo": "MemAvailable: 524288 kB\nSwapFree: 0 kB\n",
+                    "/proc/pressure/memory": "some avg10=2.50 avg60=4.25 avg300=10.14 total=971\n"}
+        self.metrics.side_effect = self.metrics_original
+        read_text = Path.read_text
+        with patch.object(Path, "read_text", lambda path, **kwargs: contents[str(path)] if str(path) in contents else read_text(path, **kwargs)), \
+                patch.dict(os.environ, {"HERMES_KANBAN_MIN_AVAILABLE_MIB": "512",
+                                        "HERMES_KANBAN_MAX_MEMORY_PSI_AVG10": "3"}):
+            with host_admission.admit_startup():
+                pass
+            self.clock.monotonic.return_value += host_admission.SETTLE_SECONDS
+            contents["/proc/pressure/memory"] += "other diagnostic text"
+            os.environ["HERMES_KANBAN_MAX_MEMORY_PSI_AVG10"] = "2"
+            with self.assertRaises(host_admission.HostResourcePressure) as refused:
+                with host_admission.admit_startup():
+                    self.fail("Configured pressure limit was ignored")
+        self.assertEqual({"available_mib": 512, "memory_psi_some_avg10": 2.5},
+                         refused.exception.result["measurements"])
+
+    def test_codex_defers_before_spawning_or_resuming_and_then_reuses_the_thread(self):
+        args = SimpleNamespace(run_id=2, worker="reviewer")
+        client = Mock(permission_profile="managed", completed={"turn": {"status": "completed"}})
+        client.start_turn.return_value = "turn"
+        client.open_thread.return_value = "new-thread"
+        client.resume_thread.return_value = "saved-thread"
+        client.messages = {"turn": '{"status":"approved","links":null,"reason":null}'}
+        for thread in (None, {"thread_id": "saved-thread", "cwd": str(self.root)}):
+            self.clock.monotonic.return_value += host_admission.SETTLE_SECONDS
+            self.metrics.return_value = (64, 90)
+            with self.subTest(thread=thread), \
+                    patch.object(worker, "codex_permissions", return_value=({"permissions": "managed"}, ())), \
+                    patch.object(worker, "app_server", return_value=nullcontext((client, self.root / "socket"))) as server, \
+                    patch.object(worker, "wait_for_handoff", return_value=False):
+                def turn():
+                    return worker.codex_turn(args, "reviewer", self.root, self.root, self.root, Mock(), "model",
+                                             "synthetic instruction", {}, DEFAULT_POLICY, thread, False, False)
+
+                with self.assertRaises(host_admission.HostResourcePressure):
+                    turn()
+                server.assert_not_called()
+                self.metrics.return_value = (4096, 0)
+                self.assertEqual("approved", turn()[0]["status"])
+                server.assert_called_once()
+        client.resume_thread.assert_called_once()
+        client.open_thread.assert_called_once()
+
+    def test_copilot_defers_before_the_probe_and_launches_when_healthy(self):
+        workspace = self.root / "checkout"
+        workspace.mkdir()
+        saved_work = workspace / "existing-work"
+        saved_work.write_text("synthetic work")
+        process = Mock(returncode=0)
+        process.communicate.return_value = (b'{"status":"blocked","links":null,"reason":"synthetic"}', b"")
+        with patch.object(copilot_runner, "check_cli", return_value="synthetic-copilot") as probe, \
+                patch.object(copilot_runner, "require_managed_sandbox"), \
+                patch.object(copilot_runner, "signal_group"), \
+                patch.object(copilot_runner.subprocess, "Popen", return_value=nullcontext(process)) as spawn:
+            def turn():
+                return copilot_runner.run_copilot(workspace, "synthetic", "model", self.root, Mock(),
+                                                 policy=DEFAULT_POLICY, private_paths=(), environment={},
+                                                 token="synthetic-token", role="developer")
+
+            self.metrics.return_value = (4096, 89)
+            with self.assertRaises(host_admission.HostResourcePressure):
+                turn()
+            probe.assert_not_called()
+            spawn.assert_not_called()
+            self.metrics.return_value = (4096, 0)
+            self.assertEqual("synthetic", turn()[0]["reason"])
+            probe.assert_called_once()
+            spawn.assert_called_once()
+        self.assertEqual("synthetic work", saved_work.read_text())
+
+
+@unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")
+class NativePressureRetryTest(unittest.TestCase):
+    def test_ready_and_review_deferrals_preserve_assignment_budget_and_existing_run(self):
+        with TemporaryDirectory() as temporary, ExitStack() as stack:
+            database = Path(temporary) / "kanban.db"
+            db = stack.enter_context(kanban_db_connect.connect_closing(db_path=database))
+            stack.enter_context(patch.object(kanban, "references_db", return_value=database))
+            other = board.create_task(db, title="Existing run", assignee="developer")
+            existing = board.claim_task(db, other).current_run_id
+            for lane, profile in (("ready", "developer"), ("review", "reviewer")):
+                with self.subTest(lane=lane):
+                    card = board.create_task(db, title="Synthetic", assignee="developer")
+                    if lane == "review":
+                        implementation = board.claim_task(db, card).current_run_id
+                        self.assertTrue(board.request_review(db, card, reviewer=profile, expected_run_id=implementation))
+                        claim = board.claim_review_task
+                    else:
+                        claim = board.claim_task
+                    run = claim(db, card).current_run_id
+                    db.execute("UPDATE tasks SET consecutive_failures = 2 WHERE id = ?", (card,))
+                    args = SimpleNamespace(card=card, run_id=run, worker=profile)
+                    refused = host_admission.HostResourcePressure({"metric": "available_mib", "minimum": 1024},
+                                                                 {"available_mib": 128}).result
+                    role = "reviewer" if lane == "review" else "developer"
+                    worker.route(args, {}, role, refused, {})
+                    task = board.get_task(db, card)
+                    self.assertEqual((lane, profile, None, 2),
+                                     (task.status, task.assignee, task.current_run_id, task.consecutive_failures))
+                    latest = next(item for item in board.list_runs(db, card) if item.id == run)
+                    self.assertEqual("spawn_failed", latest.outcome)
+                    event = board.list_events(db, card)[-1]
+                    self.assertEqual("host_resource_pressure", event.kind)
+                    self.assertEqual(refused["failed_threshold"], event.payload["failed_threshold"])
+                    with patch.dict(os.environ, {"HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS": "300"}):
+                        self.assertEqual("infrastructure_cooldown", check_respawn_guard(db, card, lane=lane))
+                        db.execute("UPDATE task_runs SET ended_at = ended_at - 301 WHERE id = ?", (run,))
+                        self.assertIsNone(check_respawn_guard(db, card, lane=lane))
+                    successor = claim(db, card).current_run_id
+                    self.assertNotEqual(run, successor)
+                    with self.assertRaisesRegex(WorkflowError, "claim changed"):
+                        worker.route(args, {}, role, refused, {})
+                    self.assertEqual(successor, board.get_task(db, card).current_run_id)
+                    self.assertEqual(existing, board.get_task(db, other).current_run_id)

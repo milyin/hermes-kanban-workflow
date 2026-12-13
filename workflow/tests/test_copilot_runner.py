@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ from workprompts import WORKPROMPTS_ROOT_FILE
 
 
 @unittest.skipUnless(sys.platform == "linux", "the managed Copilot adapter targets Linux")
+@patch("copilot_runner.admit_startup", lambda: nullcontext(lambda: None))
 class CopilotDispatchTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

@@ -26,8 +26,9 @@ from codex_session import Cancelled, PUBLICATION_INSTRUCTIONS, WorkflowError, ap
 from copilot_runner import LOGIN_TOKEN, copilot_token, isolated_environment, run_copilot
 from github_app import configured
 from github_signature import signing_instructions
+from host_admission import HostResourcePressure, PRESSURE_STATUS, admit_startup
 from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, card_dir, emit,
-                    hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
+                    defer_worker_start, hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
                     read_card_data, references_db, reported_pr_links, save, saved_thread)
 from profile_github import codex_environment, repository_for_url, scratch_repository
 from profile_history import begin, finish
@@ -147,7 +148,7 @@ def verify_codex_permissions(client, permissions):
 def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox, thread,
                use_app, restarting, *, effort=None):
     permissions, overrides = codex_permissions(args, workspace, sandbox)
-    with app_server(workspace, env, run_dir / "app-server.log", lease_fd=lease.fileno(),
+    with admit_startup() as launched, app_server(workspace, env, run_dir / "app-server.log", lease_fd=lease.fileno(),
                     config_overrides=overrides) as (client, endpoint):
         if thread:
             thread_id = client.resume_thread(thread["thread_id"], workspace, model, **permissions,
@@ -174,6 +175,7 @@ def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruct
                                           "run_id": args.run_id, "role": role})
         if restarting:
             (card_dir(args) / SESSION_RESTART).unlink(missing_ok=True)
+        launched()
 
         def response(turn_id):
             if wait_for_handoff(client, turn_id, directory, live, deadline=deadline):
@@ -184,7 +186,8 @@ def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruct
             return client.messages.get(turn_id)
 
         def retry(prompt):
-            correction = start(prompt)
+            with admit_startup():
+                correction = start(prompt)
             # The previous handoff closed attachment while its response was validated.
             with lock(directory / "join.lock"):
                 save(directory / "live.json", live)
@@ -227,12 +230,15 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         if any(reviewed.get(url) != head for url, head in (expected_review or {}).items()):
             raise WorkflowError("A PR head changed after the Developer handoff. Request a fresh review.")
         if agent == "copilot":
-            save(directory / "copilot-run.json", {"run_id": args.run_id, "host_mode": host_mode})
+            def record_launch():
+                save(directory / "copilot-run.json", {"run_id": args.run_id, "host_mode": host_mode})
+
             instruction += "\n\n" + signing_instructions(args.worker, model, effort)
             result, raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
                                      private_paths=() if unsafe else (*private_paths(args),
                                                                       *(home / name for name in PRIVATE_PATHS)),
-                                     environment=env, token=model_token, role=role, host_mode=host_mode, effort=effort)
+                                     environment=env, token=model_token, role=role, host_mode=host_mode, effort=effort,
+                                     on_launch=record_launch)
         else:
             result, raw = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
                                      thread, use_app, restarting, effort=effort)
@@ -422,7 +428,9 @@ def restore_implementer(args, implementer, *, completed):
 
 def route(args, show, role, result, metadata):
     status = result["status"]
-    if status == "ready":
+    if status == PRESSURE_STATUS:
+        defer_worker_start(args, args.worker, "review" if role == "reviewer" else "ready", result)
+    elif status == "ready":
         reviewer = review_target(show, args.worker)
         board_command(args, "request-review", args.card, "--reviewer", reviewer,
                       "--summary", "Developer worker requested review.", "--metadata", json.dumps(metadata))
@@ -508,6 +516,8 @@ def run(args):
                 expected_review = review_receipt(show) if role == "reviewer" else None
                 result, metadata = execute(args, role, directory, run_dir, workspace, links, lease,
                                            restarting=restarting, expected_review=expected_review)
+        except HostResourcePressure as error:
+            result, metadata = error.result, {}
         except ResultFormatFailure as error:
             result, metadata = {"status": "result_format_failure", "reason": str(error)}, {}
         except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error, WebSocketException) as error:
@@ -646,12 +656,13 @@ def resume_worker(args, directory, lease, show):
     log_path = directory / "operator-app-server.log"
     effective = "unavailable"
     try:
-        with codex_environment(environment, home, require_app=require_app) as env, app_server(
+        with codex_environment(environment, home, require_app=require_app) as env, admit_startup() as launched, app_server(
             workspace, env, log_path, lease_fd=lease.fileno(), config_overrides=overrides,
         ) as (client, endpoint):
             thread_id = client.resume_thread(thread["thread_id"], workspace, None, **permissions,
                                              developer_instructions=signing_instructions(args.worker, None))
             effective = verify_codex_permissions(client, permissions)
+            launched()
             if inspect_only:
                 print("Original workspace cleaned up. Opening the saved conversation read-only.", file=sys.stderr)
             elif role is None:
@@ -722,6 +733,9 @@ def main():
     try:
         handlers = {"run": run, "recover": queue_recovery, "supersede": supersede_recovery, "connect": connect}
         return handlers[args.action](args) or 0
+    except HostResourcePressure as error:
+        emit(error.result)
+        return os.EX_TEMPFAIL
     except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error, WebSocketException) as error:
         emit({"status": "blocked", "reason": str(error)})
         return 1

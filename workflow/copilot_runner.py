@@ -1,5 +1,6 @@
 """Run GitHub Copilot CLI with an isolated home and native shell sandbox."""
 
+from contextlib import ExitStack, nullcontext
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ from uuid import uuid4
 
 from codex_session import WorkflowError, signal_group
 from github_app import PROJECT_KEY, host_credential_location
+from host_admission import admit_startup
 from profile_github import INSTALLATION_TOKENS
 from worker_contract import (WORKER_TIMEOUT, correct_result, reject_non_json_constant, remaining_worker_time,
                              result_schema, unique_fields)
@@ -240,14 +242,14 @@ def require_unsafe_host_mode():
 
 
 def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
-                role, host_mode=False, effort=None):
+                role, host_mode=False, effort=None, on_launch=None):
     return _run_copilot(workspace, instruction, model, run_dir, lease, policy=policy, private_paths=private_paths,
                         environment=environment, token=token, schema=result_schema(role), timeout=WORKER_TIMEOUT,
-                        host_mode=host_mode, role=role, effort=effort)
+                        host_mode=host_mode, role=role, effort=effort, on_launch=on_launch)
 
 
 def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
-                 schema, timeout, host_mode, role=None, effort=None):
+                 schema, timeout, host_mode, role=None, effort=None, on_launch=None):
     unsafe = policy is None
     native_sandbox = not unsafe and not host_mode
     if unsafe:
@@ -271,8 +273,7 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
         config = Path(env["COPILOT_HOME"])
         config.mkdir(mode=0o700)
         probe_env = {key: env[key] for key in ("PATH", "HOME", "COPILOT_HOME", "COPILOT_CACHE_HOME") if key in env}
-        binary = check_cli(probe_env, token, native_sandbox=native_sandbox,
-                           network_enabled=native_sandbox and policy["network"]["enabled"])
+        binary = None
         settings = {"disableAllHooks": True}
         if native_sandbox:
             settings = sandbox_settings(policy, workspace, cwd, private_paths, env)
@@ -289,13 +290,12 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
             "for all card work. Read repository instructions there. Return exactly one JSON object with the result, "
             "with no Markdown fences or surrounding prose."
         )
-        command = [binary, "--model", model, "--silent", "--stream=off",
+        command = ["--model", model, "--silent", "--stream=off",
                    "--no-ask-user", "--no-auto-update", "--no-bash-env", "--no-color", "--no-custom-instructions",
                    "--disable-builtin-mcps", "--disable-mcp-server=computer-use", "--sync-session=off",
                    "--available-tools=bash", f"--secret-env-vars={LOGIN_TOKEN}"]
         if native_sandbox:
             command.extend(("--sandbox", "--disallow-temp-dir"))
-            require_managed_sandbox()
         else:
             command.append("--output-format=json")
         if effort is not None:
@@ -305,6 +305,7 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
         deadline = time.monotonic() + timeout
 
         def turn(message, *, correction=False):
+            nonlocal binary
             turn_env = env
             options = ["--allow-tool=shell"]
             if correction:
@@ -317,22 +318,30 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                 options.append(f"--session-id={session_id}")
             if not native_sandbox and not correction:
                 options.extend(("--allow-all-paths", "--allow-all-urls"))
-            launch = [*command, *options, "--prompt", message]
             remaining_worker_time(deadline)
-            if host_mode:
-                launch = host_copilot_command(launch, turn_env, private_paths)
-            with subprocess.Popen(
-                launch, cwd=cwd, env=turn_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, start_new_session=True, pass_fds=(lease.fileno(),),
-            ) as process:
+            with ExitStack() as running:
+                # The CLI version probe also starts the provider binary.
+                with admit_startup() if role else nullcontext():
+                    if binary is None:
+                        binary = check_cli(probe_env, token, native_sandbox=native_sandbox,
+                                           network_enabled=native_sandbox and policy["network"]["enabled"])
+                    if native_sandbox:
+                        require_managed_sandbox()
+                    launch = [binary, *command, *options, "--prompt", message]
+                    if host_mode:
+                        launch = host_copilot_command(launch, turn_env, private_paths)
+                    process = running.enter_context(subprocess.Popen(
+                        launch, cwd=cwd, env=turn_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, start_new_session=True, pass_fds=(lease.fileno(),),
+                    ))
+                    # Terminate descendants before the Popen context waits for the process.
+                    running.callback(signal_group, process.pid, signal.SIGKILL)
                 try:
+                    if not correction and on_launch is not None:
+                        on_launch()
                     raw, errors = process.communicate(timeout=remaining_worker_time(deadline))
                 except subprocess.TimeoutExpired as error:
                     raise WorkflowError("GitHub Copilot CLI timed out. Check access to the Copilot service.") from error
-                finally:
-                    # Close processes before allowing another dispatch to acquire the card lease.
-                    signal_group(process.pid, signal.SIGKILL)
-                    process.wait()
             raw = raw.replace(token.encode(), b"[redacted]").strip()
             diagnostics = errors.replace(token.encode(), b"[redacted]").decode("utf-8", errors="replace")
             with log.open("a" if correction else "w", encoding="utf-8") as file:

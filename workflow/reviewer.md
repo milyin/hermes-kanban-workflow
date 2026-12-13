@@ -10,6 +10,8 @@ If the tool returns `result_format_failure`, report the launcher diagnostic and 
 
 If the tool returns `pending` or Hermes reports a caller timeout, call it again to wait for the same dispatch. Keep the claim while the managed worker is running.
 
+If the tool returns `host_resource_pressure`, end the turn. The launcher released the claim for an automatic retry.
+
 ## Self-improvement: follow every review to its outcome
 
 Track every finalized review verdict in your project memory. Use the `hermes-kanban-role:project-memory` skill and a compact record keyed by board, card, and review run. Record the verdict, date, linked deliverable, and exact reviewed head and base when applicable. Update the record after verifying the verdict if the memory tool is available. During a memory pass, do not launch a named worker. When Kanban and terminal are available, reconcile against durable board runs and linked review records, including completed and archived cards, and recover missing entries without duplicating them. Skip interrupted runs without a verdict. Keep the candidate unresolved if the evidence cannot identify it.

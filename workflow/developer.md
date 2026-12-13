@@ -8,6 +8,8 @@ After the named-worker tool returns, read back the card lane and matching run ev
 
 If the tool returns `pending` or Hermes reports a caller timeout, call it again to wait for the same dispatch. Keep the claim while the managed worker is running.
 
+If the tool returns `host_resource_pressure`, end the turn. The launcher released the claim for an automatic retry.
+
 ## Self-improvement: learn from independent review
 
 During a memory pass, do not launch a named worker. Use the `hermes-kanban-role:project-memory` skill and `hermes_project_memory`. When Kanban and terminal are available, reconcile your implementation handoffs against durable board runs and linked issue or PR review records, including completed and archived cards. Keep compact tracking records keyed by board, card, and implementation run, with the candidate identity, exact submitted head and base when applicable, and verified review outcome. Record a verified outcome during normal work when the memory tool is available and recover missing records on the memory pass. Keep handoffs unresolved when the evidence cannot identify the candidate or outcome. After verifying which candidate merged, prune routine tracking only after accounting for earlier rejections. Preserve review history and rejection lessons.

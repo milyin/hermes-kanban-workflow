@@ -50,6 +50,21 @@ Card acceptance belongs to the independent Reviewer. Workflow cards use the nati
 
 For existing cards with a native repository or PR contract, the deployment operator can run `roles.py migrate-review-contracts CARD_ID [CARD_ID ...]`. Select only cards owned by this workflow. The command refuses active runs and audits the old contract without changing the card's lane, links, or review evidence.
 
+## Managed worker admission
+
+Codex and Copilot share a startup lock across boards and workflow installations run by the same Linux user. The launcher checks memory before launching a provider, including retries, saved-thread resumes, and Unsafe runs. It holds the lock through startup and leaves a five-second settling window before another startup can sample the host. Existing turns and the heavy-fixture lease operate independently.
+
+Set these variables in the Hermes dispatcher environment to override the Linux defaults.
+
+| Variable | Default | Admission check |
+| --- | --- | --- |
+| `HERMES_KANBAN_MIN_AVAILABLE_MIB` | `1024` | Defer below this amount of `MemAvailable` in `/proc/meminfo`. |
+| `HERMES_KANBAN_MAX_MEMORY_PSI_AVG10` | `20` | Defer above this percentage in the `some avg10` field of `/proc/pressure/memory`. It measures time with at least one task stalled on memory. |
+
+When one metric is unavailable or malformed, the launcher uses the other. When both are missing, the shared startup lock and settling window still apply. Swap occupancy does not affect admission.
+
+A refusal returns `host_resource_pressure` with the measurements and the failed threshold. The launcher releases the card back to its claim lane and preserves the assignment, saved work, and failure budget. Hermes retries through its native infrastructure cooldown, which defaults to 300 seconds and uses `HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS`. Keep that cooldown positive for automatic retries under sustained pressure.
+
 ## Operator sessions
 
 Run `./session.sh WORKER CARD_ID` from the installation directory. The launcher selects the named worker on the bound board or the board passed with `--board BOARD`.

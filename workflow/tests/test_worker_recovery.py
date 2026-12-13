@@ -97,6 +97,7 @@ class WorkerDeadlineTest(unittest.TestCase):
 
 
 @unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")
+@patch("worker.admit_startup", lambda: nullcontext(lambda: None))
 class LatePublicationTest(unittest.TestCase):
     def test_native_review_retry_preserves_the_delivery_and_older_routing_runs_are_recoverable(self):
         for retry in ("unblock", "recorded"):
