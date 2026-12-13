@@ -17,6 +17,8 @@ import time
 from websockets.exceptions import ConnectionClosed, WebSocketException
 from websockets.sync.client import unix_connect
 
+from github_signature import SIGNING_POLICY, model_id, signature_line
+
 
 class WorkflowError(Exception):
     pass
@@ -109,6 +111,8 @@ UNATTENDED_INSTRUCTIONS = (
     "interactive turn, respond to them normally."
 )
 
+PUBLICATION_INSTRUCTIONS = UNATTENDED_INSTRUCTIONS + "\n\n" + SIGNING_POLICY
+
 
 class CodexClient:
     def __init__(self, connection):
@@ -182,9 +186,10 @@ class CodexClient:
                     raise RpcError(method, message["error"])
                 return message["result"]
 
-    def open_thread(self, workspace, model, *, permissions=None, sandbox=None):
+    def open_thread(self, workspace, model, *, permissions=None, sandbox=None,
+                    developer_instructions=UNATTENDED_INSTRUCTIONS):
         params = {"cwd": str(workspace), "model": model, "approvalPolicy": "never",
-                  "developerInstructions": UNATTENDED_INSTRUCTIONS}
+                  "developerInstructions": developer_instructions}
         if permissions:
             params["permissions"] = permissions
         if sandbox:
@@ -193,9 +198,10 @@ class CodexClient:
             params["dynamicTools"] = [spec for spec, _ in self.tools.values()]
         return self._bind_thread(self.request("thread/start", params))
 
-    def resume_thread(self, thread_id, workspace, model, *, permissions=None, sandbox=None):
+    def resume_thread(self, thread_id, workspace, model, *, permissions=None, sandbox=None,
+                      developer_instructions=UNATTENDED_INSTRUCTIONS):
         params = {"threadId": thread_id, "cwd": str(workspace), "model": model,
-                  "approvalPolicy": "never", "developerInstructions": UNATTENDED_INSTRUCTIONS, "excludeTurns": True}
+                  "approvalPolicy": "never", "developerInstructions": developer_instructions, "excludeTurns": True}
         if permissions:
             params["permissions"] = permissions
         if sandbox:
@@ -209,13 +215,19 @@ class CodexClient:
     def _bind_thread(self, response):
         thread = response["thread"]
         self.thread_id = thread["id"]
+        self.model = model_id(response.get("model"))
+        self.reasoning_effort = model_id(response.get("reasoningEffort"))
+        self.approval_policy = response.get("approvalPolicy")
         self.sandbox = (response.get("sandbox") or {}).get("type")
         self.permission_profile = (response.get("activePermissionProfile") or {}).get("id")
         if thread.get("status", {}).get("type") == "active":
             raise WorkflowError("The Codex thread already has an active turn")
         return self.thread_id
 
-    def start_turn(self, workspace, model, instruction, *, effort=None, timeout=45):
+    def start_turn(self, workspace, model, instruction, *, effort=None, timeout=45, signing_profile=None):
+        if signing_profile is not None:
+            signature = signature_line(signing_profile, self.model or model, effort or self.reasoning_effort)
+            instruction += f"\n\nGitHub attribution for this turn\n\n{signature}"
         params = {
             "threadId": self.thread_id,
             "model": model,

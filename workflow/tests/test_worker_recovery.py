@@ -1,6 +1,7 @@
 """Named-worker deadline and recovery regressions using a disposable native board."""
 
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -11,10 +12,13 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from comment_text import plain_comment
+import kanban
 import role_evidence
 import role_plugin
 import roles
 import worker
+import workprompts
 from codex_session import WorkflowError
 from repository import git
 from worker_contract import card_links
@@ -96,7 +100,272 @@ class WorkerDeadlineTest(unittest.TestCase):
             launcher.launch.assert_called_once()
 
 
+class GeneratedCommentTest(unittest.TestCase):
+    def test_removes_link_destinations_and_preserves_readable_context(self):
+        examples = {
+            f"{PR} must be an open draft before review": "PR #42 must be an open draft before review",
+            f"Fix [the draft](<{PR}> \"Details\") first.": "Fix the draft first.",
+            f"Compare <{PR}#issuecomment-1> with ({PR}).": "Compare PR #42 with (PR #42).",
+            f"gh: See `{PR}`, then retry.": "gh: See `PR #42`, then retry.",
+            "Read [the logs](https://example.com/log(run)) again.": "Read the logs again.",
+        }
+        for raw, expected in examples.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(expected, plain_comment(raw))
+
+
 @unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")
+class DraftBlockDispatchTest(unittest.TestCase):
+    @contextmanager
+    def native_board(self):
+        import argparse
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        from hermes_cli.kanban import kanban_command
+        from hermes_cli.kanban_parser import build_parser
+
+        cli = argparse.ArgumentParser()
+        build_parser(cli.add_subparsers())
+
+        def native_command(argv, *, env):
+            self.assertEqual(["hermes", "kanban"], argv[:2])
+            output = StringIO()
+            with patch.dict(os.environ, env), redirect_stdout(output):
+                self.assertEqual(0, kanban_command(cli.parse_args(argv[1:])))
+            return output.getvalue()
+
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
+            home = Path(temporary)
+            database = home / "kanban.db"
+            stack.enter_context(patch.dict(os.environ, {
+                "HERMES_HOME": str(home), "HERMES_KANBAN_HOME": str(home),
+                "HERMES_KANBAN_DB": str(database), "HERMES_KANBAN_TASK": "",
+                "HERMES_ENABLE_PROJECT_PLUGINS": "0",
+                "HERMES_KANBAN_WORKSPACES_ROOT": str(home / "workspaces"),
+            }))
+            db = stack.enter_context(kanban_db_connect.connect_closing(db_path=database))
+            stack.enter_context(patch.object(kanban, "command", side_effect=native_command))
+            stack.enter_context(patch.object(worker, "command", side_effect=native_command))
+            yield db, home
+
+    def test_markdown_links_become_readable_text_in_stored_blockers(self):
+        from markdown_it import MarkdownIt
+
+        renderer = MarkdownIt()
+        reasons = (
+            "Review [the\n draft](//github.com/example/project/pull/42) before retrying.",
+            "Review [the draft][pr] before retrying.\n\n[pr]:\n  //github.com/example/project/pull/42",
+            f'Review [the draft]({PR}\n "Draft details") before retrying.',
+            f'Review [the draft][] before retrying.\n\n[THE DRAFT]:\n  <{PR}>\n  "Draft details"',
+            f"Review [the draft] before retrying.\n\n[the draft]: {PR}",
+            "Review [the draft][pr] before retrying.\n\n> [pr]: //github.com/example/project/pull/42",
+            "Review [the draft][pr] before retrying.\n\n- [pr]: //github.com/example/project/pull/42",
+            'Review <a href="//github.com/example/project/pull/42">the draft</a> before retrying.',
+        )
+        cases = [(reason, "the draft") for reason in reasons]
+        cases.append((
+            "Review [the draft [step [2]]](//github.com/example/project/pull/42) before retrying.",
+            "the draft [step [2]]",
+        ))
+        with self.native_board() as (db, _):
+            for reason, label in cases:
+                with self.subTest(reason=reason):
+                    self.assertIn("<a href=", renderer.render(reason))
+                    card = board.create_task(db, title="Check a blocker", assignee="developer")
+                    run = board.claim_task(db, card, expect_assignee="developer").current_run_id
+                    args = SimpleNamespace(card=card, run_id=run, board="default", worker="developer")
+                    worker.route(args, {}, "developer", {"status": "blocked", "reason": reason}, {})
+                    comment, = board.list_comments(db, card)
+                    self.assertNotIn("github.com", comment.body)
+                    rendered = renderer.render(comment.body)
+                    self.assertNotIn("<a ", rendered)
+                    self.assertEqual(f"<p>BLOCKED: Review {label} before retrying.</p>\n", rendered)
+
+    def test_not_a_draft_blocks_then_dispatches_same_card_to_same_developer(self):
+        from hermes_cli import kanban_db_dispatch as dispatcher
+
+        with self.native_board() as (db, home):
+            body = BODY + f"- Pull request: [Synthetic draft](<{PR}>)\n"
+            card = board.create_task(db, title="Update the fixture draft", body=body,
+                                     assignee="developer", workspace_kind="scratch")
+            run = board.claim_task(db, card, expect_assignee="developer").current_run_id
+            args = SimpleNamespace(card=card, run_id=run, board="default", worker="developer")
+            pr = {"url": PR, "state": "OPEN", "headRefOid": "a" * 40, "baseRefName": "main",
+                  "isDraft": False, "body": "## Verification\nSynthetic test passed.\n"}
+            evidence = {"pr_url": PR, "head_sha": pr["headRefOid"], "base_branch": "main"}
+
+            def validate():
+                return kanban.reported_pr_links(args, {"reported_prs": [evidence]}, [PR], None)
+
+            with patch.dict(os.environ, {
+                "HERMES_KANBAN_TASK": card, "HERMES_KANBAN_BOARD": "default",
+                "HERMES_KANBAN_RUN_ID": str(run), "HERMES_DELEGATED_CHILD_CONTEXT": "",
+            }), patch.object(kanban, "read_pr", return_value=pr), \
+                    patch.object(worker, "card_scratch_workspace", return_value=home), \
+                    patch.object(worker, "execute", side_effect=lambda *a, **k: validate()), \
+                    patch.object(worker, "signal"), patch.object(worker, "emit"):
+                worker.run(args)
+                self.assertEqual("blocked", board.get_task(db, card).status)
+                self.assertEqual(["BLOCKED: PR #42 must be an open draft before review"],
+                                 [comment.body for comment in board.list_comments(db, card)])
+                receipt = worker.card_dir(args) / "runs" / str(run) / "worker-result.json"
+                self.assertEqual({"status": "blocked", "reason": f"{PR} must be an open draft before review"},
+                                 worker.load(receipt))
+                pr["isDraft"] = True
+                self.assertEqual([evidence], validate())
+
+            self.assertTrue(board.unblock_task(db, card))
+            spawn = Mock(return_value=None)
+            with patch.object(dispatcher, "_profile_exists_fn", return_value=lambda _: True):
+                result = dispatcher.dispatch_once(db, spawn_fn=spawn, max_spawn=1, board="default")
+            self.assertEqual([], result.respawn_guarded)
+            spawn.assert_called_once()
+            task = board.get_task(db, card)
+            self.assertEqual(("running", "developer", body), (task.status, task.assignee, task.body))
+            self.assertEqual([PR], card_links(task.body)["pull_requests"])
+            self.assertNotEqual(run, task.current_run_id)
+            self.assertFalse(any(event.kind == "review_requested" for event in board.list_events(db, card)))
+
+
+@unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")
+class BoardDispositionReplayTest(unittest.TestCase):
+    def test_two_passes_route_stalls_and_preserve_owned_waits(self):
+        # Script the Coordinator's decisions against disposable board and memory stores.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.dict(os.environ, {"HERMES_HOME": str(root / "home")}):
+                self.replay(root)
+
+    def replay(self, root):
+        project = workprompts.initialize(root / "project")
+        database = root / "board.db"
+        profile = "coordinator"
+        fact = "board-checkpoint-test"
+        claim_by = "2099-01-01T09:10:00Z"
+        before_deadline = datetime.fromisoformat("2099-01-01T09:05:00Z")
+        second_pass = datetime.fromisoformat("2099-01-01T09:15:00Z")
+        wake_at = "2099-01-01T10:00:00Z"
+        with kanban_db_connect.connect_closing(db_path=database) as db:
+            parent = board.create_task(db, title="Completed prerequisite", workspace_kind="scratch")
+            self.assertTrue(board.complete_task(db, parent, summary="Prerequisite met", fire_lifecycle_hook=False))
+            checkout = root / "checkout"
+            checkout.mkdir()
+            saved_work = checkout / "saved.txt"
+            saved_work.write_text("unfinished synthetic change\n")
+            parked = board.create_task(db, title="Saved implementation", body=BODY,
+                                       assignee="developer", parents=[parent],
+                                       workspace_kind="dir", workspace_path=str(checkout),
+                                       completion_contract="local-only")
+            for failure in ("Synthetic keepalive error", "Synthetic deadline exhaustion"):
+                run = board.claim_task(db, parked, expect_assignee="developer")
+                self.assertTrue(board.block_task(db, parked, reason=failure, expected_run_id=run.current_run_id))
+                if failure == "Synthetic keepalive error":
+                    self.assertTrue(board.unblock_task(db, parked))
+            self.assertEqual("triage", board.get_task(db, parked).status)
+            settled_runs = [run.id for run in board.list_runs(db, parked)]
+
+            healthy = board.create_task(db, title="Scheduled validation", assignee="developer")
+            self.assertTrue(board.schedule_task(db, healthy, until=wake_at))
+            healthy_event = board.list_events(db, healthy)[-1]
+            healthy_task = board.get_task(db, healthy)
+            stalled = board.create_task(db, title="Awaiting dispatch", assignee="developer")
+            stalled_event = board.list_events(db, stalled)[-1]
+            claimed = board.create_task(db, title="Dispatches within the window", assignee="developer")
+            claimed_event = board.list_events(db, claimed)[-1]
+            operator_hold = board.create_task(db, title="Needs repository access", assignee="developer")
+
+            # First pass: route the recovered implementation and the verified operator prerequisite.
+            self.assertTrue(board.specify_triage_task(db, parked))
+            resumed = board.claim_task(db, parked, expect_assignee="developer")
+            self.assertEqual(str(checkout), resumed.workspace_path)
+            self.assertEqual("unfinished synthetic change\n", saved_work.read_text())
+            self.assertTrue(board.request_review(db, parked, summary="Synthetic checkpoint verified",
+                                                reviewer="reviewer", expected_run_id=resumed.current_run_id))
+            self.assertEqual("review", board.get_task(db, parked).status)
+            self.assertEqual("reviewer", board.get_task(db, parked).assignee)
+            self.assertEqual([parent], board.parent_ids(db, parked))
+            self.assertTrue(set(settled_runs).issubset(run.id for run in board.list_runs(db, parked)))
+            with patch.object(roles, "references_db", return_value=database), \
+                    patch.object(roles, "policy", return_value={"board": "test"}):
+                held = roles.escalate(SimpleNamespace(
+                    action="escalate", card=operator_hold, profile=profile,
+                    question="Grant the deployment App access to the required repository.",
+                    recommendation="Grant access to that repository only.",
+                    after_reply="Verify access and return this card to its implementer.",
+                ))
+            self.assertTrue(held["blocked"])
+            self.assertTrue(held["task"]["title"].startswith(roles.MARKER))
+            self.assertIn("Verify access and return this card", board.list_comments(db, operator_hold)[-1].body)
+            healthy_row = f"{healthy} | scheduled | developer | event {healthy_event.id} | wake {wake_at}"
+            stalled_row = f"{stalled} | ready | developer | event {stalled_event.id} | claim by {claim_by}"
+            claimed_row = f"{claimed} | ready | developer | event {claimed_event.id} | claim by {claim_by}"
+            review_row = f"{parked} | review | reviewer | run {resumed.current_run_id} | independent decision"
+            hold_row = f"{operator_hold} | blocked | operator | access required | verify grant, then unblock"
+            revision = workprompts.edit_memory(
+                project, profile, expected_commit=workprompts.prompt_commit(project),
+                facts={fact: "\n".join([healthy_row, stalled_row, claimed_row, review_row, hold_row])}, escalations={},
+            )
+
+        # One Ready card claims between passes. The other card misses the same recorded deadline.
+        with kanban_db_connect.connect_closing(db_path=database) as db:
+            prior = workprompts.read_memory(project, profile, revision)["facts"][fact]
+            self.assertIn(healthy_row, prior.splitlines())
+            self.assertEqual([], self.missed_claims(db, prior, before_deadline))
+            worker_claim = board.claim_task(db, claimed, expect_assignee="developer")
+            self.assertIsNotNone(worker_claim)
+            overdue = self.missed_claims(db, prior, second_pass)
+            self.assertEqual([stalled], overdue)
+
+            recovery_rows = []
+            for card in overdue:
+                recovery_source = BODY.replace("/issues/1>", "/issues/2>")
+                recovery = board.create_task(db, title="Repair worker registration", body=recovery_source,
+                                             assignee="runtime-maintainer")
+                self.assertTrue(board.link_tasks(db, recovery, card))
+                self.assertEqual("todo", board.get_task(db, card).status)
+                self.assertEqual("ready", board.get_task(db, recovery).status)
+                self.assertEqual("runtime-maintainer", board.get_task(db, recovery).assignee)
+                self.assertFalse(board.get_task(db, card).title.startswith(roles.MARKER))
+                recovery_rows.extend([
+                    f"{card} | todo | developer | recovery {recovery} | wake after repair is verified",
+                    f"{recovery} | ready | runtime-maintainer | registration diagnosis | await recovery claim",
+                ])
+
+            self.assertLess(second_pass.timestamp(), healthy_task.scheduled_until)
+            self.assertEqual(healthy_event.id, board.list_events(db, healthy)[-1].id)
+            self.assertEqual(healthy_task, board.get_task(db, healthy))
+            self.assertEqual(worker_claim.current_run_id, board.get_task(db, claimed).current_run_id)
+            claimed_row = f"{claimed} | running | developer | run {worker_claim.current_run_id} | wait for handoff"
+            rows = [healthy_row, claimed_row, review_row, hold_row, *recovery_rows]
+            revision = workprompts.edit_memory(
+                project, profile, expected_commit=revision,
+                facts={fact: "\n".join(rows)}, escalations={},
+            )
+            checkpoint = workprompts.read_memory(project, profile, revision)["facts"][fact]
+            self.assertEqual(rows, checkpoint.splitlines())
+
+    @staticmethod
+    def missed_claims(db, checkpoint, now):
+        """Apply the replay's Ready-card rule to the saved expectation and live board evidence."""
+        overdue = []
+        for row in checkpoint.splitlines():
+            card, status, owner, evidence, next_action = row.split(" | ")
+            if status != "ready" or not next_action.startswith("claim by "):
+                continue
+            claim_by = datetime.fromisoformat(next_action.removeprefix("claim by "))
+            if now < claim_by:
+                continue
+            current = board.get_task(db, card)
+            latest_event = board.list_events(db, card)[-1]
+            if ((current.status, current.assignee) == (status, owner)
+                    and f"event {latest_event.id}" == evidence and board.latest_run(db, card) is None):
+                overdue.append(card)
+        return overdue
+
+
+@unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")
+@patch("worker.admit_startup", lambda **_: nullcontext(lambda: None))
 class LatePublicationTest(unittest.TestCase):
     def test_native_review_retry_preserves_the_delivery_and_older_routing_runs_are_recoverable(self):
         for retry in ("unblock", "recorded"):
@@ -252,7 +521,8 @@ class LatePublicationTest(unittest.TestCase):
                       "links": {**card_links(BODY), "pull_requests": [PR]}}
             if scenario == "partial-result":
                 result["links"] = {"pull_requests": [PR]}
-            client = Mock(permission_profile="profile", completed={"turn": {"status": "completed"}})
+            client = Mock(permission_profile="profile", approval_policy="never",
+                          completed={"turn": {"status": "completed"}})
             client.start_turn.return_value = "turn"
             client.open_thread.return_value = "thread"
             client.resume_thread.return_value = "thread"

@@ -42,6 +42,9 @@ BODY = (
 
 class Model(BaseHTTPRequestHandler):
     def do_POST(self):
+        if not self.server.release_dispatch.wait(timeout=45):
+            self.send_error(503, "Synthetic dispatch gate timed out")
+            return
         message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         messages = message["messages"]
         if "recall the notebook" in str(messages[-1]):
@@ -95,6 +98,7 @@ class CopilotTakeoverTest(unittest.TestCase):
 
         self.model = model = ThreadingHTTPServer(("127.0.0.1", 0), Model)
         model.result = BLOCKED
+        model.release_dispatch = threading.Event()
         self.addCleanup(model.server_close)
         self.addCleanup(model.shutdown)
         threading.Thread(target=model.serve_forever, daemon=True).start()
@@ -104,7 +108,9 @@ class CopilotTakeoverTest(unittest.TestCase):
                         f'exec {shlex.quote(COPILOT)} "$@"\n')
         self.env = {"PATH": f"{self.home / 'bin'}:{os.defpath}", "HOME": str(self.root),
                     "HERMES_HOME": str(self.home), "HERMES_KANBAN_HOME": str(self.home),
-                    "TERM": "xterm-256color", "COPILOT_GITHUB_TOKEN": "synthetic-test-token"}
+                    "TERM": "xterm-256color", "COPILOT_GITHUB_TOKEN": "synthetic-test-token",
+                    # This fixture runs one CLI with a loopback model and no gateway.
+                    "HERMES_KANBAN_MIN_AVAILABLE_MIB": "512"}
         self.database = self.home / "kanban.db"
         with kanban_db_connect.connect_closing(db_path=self.database) as db:
             self.card = board.create_task(db, title="Synthetic takeover", body=BODY, assignee="developer",
@@ -173,14 +179,19 @@ class CopilotTakeoverTest(unittest.TestCase):
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as dispatch:
             try:
                 marker = self.history.with_name("copilot-run.json")
-                deadline = time.monotonic() + 15
+                deadline = time.monotonic() + 30
                 while not marker.exists() and dispatch.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.05)
+                if not marker.exists():
+                    output, errors = dispatch.communicate(timeout=30)
+                    self.fail(f"Copilot dispatch did not start: {output} {errors}")
                 self.assertIn("active worker or operator session", self.invoke(self.session_command("--take")).stdout)
+                self.model.release_dispatch.set()
                 output, errors = dispatch.communicate(timeout=45)
                 self.assertEqual(0, dispatch.returncode, (output, errors))
                 self.assertEqual(BLOCKED, json.loads(output))
             finally:
+                self.model.release_dispatch.set()
                 if dispatch.poll() is None:
                     dispatch.terminate()
         self.assertIn(CONTEXT, self.history.read_text())

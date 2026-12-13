@@ -2,7 +2,9 @@
 # Copyright (c) 2026
 
 from concurrent.futures import Future
+import fcntl
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -10,6 +12,11 @@ import sqlite3
 import subprocess
 import sys
 from threading import Lock, Thread
+
+if __package__:
+    from .comment_text import plain_comment
+else:
+    from comment_text import plain_comment
 
 
 # Return before Hermes's default 420-second tool deadline. The subprocess
@@ -22,7 +29,7 @@ MEMORY_TOOLSET = "hermes_kanban_memory"
 MEMORY = "hermes_project_memory"
 
 
-def reopen_conflicted_card(verification, *, actor="workflow"):
+def reopen_reviewed_card(verification, *, actor="workflow"):
     from hermes_cli import kanban_db as board, kanban_db_connect
 
     card = verification["card"]
@@ -37,9 +44,15 @@ def reopen_conflicted_card(verification, *, actor="workflow"):
                 "SELECT run_id FROM task_events WHERE task_id = ? AND kind = 'completed' ORDER BY id DESC LIMIT 1",
                 (card,),
             ).fetchone()
-            if (task is None or task.status != "done" or task.claim_lock or completion is None
-                    or completion["run_id"] != reviewer_run):
-                raise ValueError("The Done card or its review changed while checking the conflict")
+            pending = conn.execute(
+                "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'pr_rework_pending' ORDER BY id DESC LIMIT 1",
+                (card,),
+            ).fetchone()
+            if (task is None or task.status != "done" or task.claim_lock or task.current_run_id or task.worker_pid
+                    or task.title.startswith("NEEDS YOU: ") or task.body != verification["body"]
+                    or not completion or completion["run_id"] != reviewer_run
+                    or not pending or json.loads(pending["payload"]) != verification["pin"]):
+                raise ValueError("The Done card or its review changed during PR rework. Retry the managed rework action.")
             status = board._landing_status_after_parents(conn, card)
             conn.execute(
                 "UPDATE tasks SET status = ?, assignee = ?, current_run_id = NULL, completed_at = NULL "
@@ -47,13 +60,15 @@ def reopen_conflicted_card(verification, *, actor="workflow"):
                 (status, implementer, card),
             )
             reason = verification["reason"]
-            board.add_comment(conn, card, actor, reason)
+            board.add_comment(conn, card, actor, plain_comment(reason))
             board._append_event(conn, card, "status", {"status": status, "reason": reason})
-            board._append_event(conn, card, "review_reopened", {"status": status, "implementer": implementer})
+            decision = verification["review_decision"]
+            board._append_event(conn, card, "review_reopened", {"status": status, "implementer": implementer,
+                                **verification["pin"], "draft": True, "review_decision": decision})
             changes = board.invalidate_descendants_for_parent_reopen(conn, card, author=actor)
         for pid, claim_lock, started_at in changes["terminations"]:
             board._terminate_reclaimed_worker(pid, claim_lock, started_at=started_at)
-    return {"status": status, "card": card, "assignee": implementer, "reason": reason}
+    return {"status": status, "card": card, "assignee": implementer, "reason": reason, "review_decision": decision}
 
 
 def requeue_session_restart(verification, *, actor="workflow"):
@@ -82,7 +97,7 @@ def requeue_session_restart(verification, *, actor="workflow"):
         if moved or verification["first_request"]:
             note = verification["reason"] if evidence else (f"Recovering the Codex session for run {run.id}. "
                    f"{verification['reason']}\n\nStart a fresh session using the current Worker links and existing checkout.")
-            board.add_comment(conn, card, actor, note)
+            board.add_comment(conn, card, actor, plain_comment(note))
         result = {"status": current.status, "card": card}
         if evidence:
             result["run_mode"] = "evidence-only"
@@ -117,15 +132,52 @@ def register(context):
     def invoke(action, arguments=(), *, data=None):
         return run_json([*command, action, *arguments], data=data)
 
-    def load_project_context(**_):
-        result = invoke("workprompt-read")
+    history_command = [command[0], str(home / "kanban-workflow" / "profile_history.py")]
+
+    def record_turn(action, session_id, turn_id, **fields):
+        if not session_id or not turn_id:
+            return
+        try:
+            event = {"action": action, "profile": profile, "key": json.dumps([session_id, turn_id]), **fields}
+            result = subprocess.run(history_command, cwd=home, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    input=json.dumps(event), text=True,
+                                    timeout=30 if action == "report" else 8, check=True)
+            return result.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            logging.getLogger(__name__).warning("Workflow profile history could not record %s", action)
+
+    def report_turn(session_id=None, turn_id=None, assistant_response=None, **_):
+        if isinstance(assistant_response, str):
+            receipt = assistant_response.rstrip().rpartition("\n")[2]
+            if len(receipt) <= 512 and receipt.startswith("Workflow report: "):
+                record_turn("report", session_id, turn_id, receipt=receipt)
+
+    def finish_turn(session_id=None, turn_id=None, completed=None, failed=False, interrupted=False, **_):
+        outcome = ("interrupted" if interrupted else "failed" if failed else
+                   "completed" if completed is True else "unavailable")
+        record_turn("finish", session_id, turn_id, outcome=outcome)
+
+    def load_project_context(model=None, session_id=None, turn_id=None, platform=None, user_message=None, **_):
+        marker = re.match(r"Workflow scheduled turn ([0-9a-f]{32})\n\n", user_message or "") if isinstance(
+            user_message, str) else None
+        manual = re.match(r"Workflow dashboard turn ([0-9a-f]{32})\n\n", user_message or "") if isinstance(
+            user_message, str) else None
+        entry = record_turn("begin", session_id, turn_id, kind="scheduled" if platform == "cron" else "manual",
+                            nonce=marker[1] if marker else "", dashboard_request=manual[1] if manual else "")
+        result = invoke("workprompt-read", (f"--model={model}",) if model else ())
         if not isinstance(result, dict):
             result = {"status": "blocked", "reason": "The workflow did not return valid project context"}
         if result.get("status") == "blocked":
             return {"action": "block", "message": f"Could not load the {profile} project context. {result['reason']}"}
-        if result.get("context"):
-            return {"context": result["context"]}
-        return None
+        context_text = result.get("context") or ""
+        if entry and re.fullmatch(r"[0-9a-f]{32}", entry):
+            context_text += (f"\n\nWorkflow turn reference {entry}. If project instructions call for an external "
+                             "turn report, use this reference to check for a prior copy, preserve earlier reports, "
+                             "exclude credentials and logs, and publish Markdown with the exact heading "
+                             f"'## Workflow turn {entry}' followed by the report. Verify publication and end "
+                             "with 'Workflow report: URL' on its own line. For a shared Wiki page, use "
+                             f"the '#workflow-turn-{entry}' link.")
+        return {"context": context_text} if context_text else None
 
     memory_fields = {"expected_revision": {"type": "string"}, "facts": {"type": "object"},
                      "escalations": {"type": "object"}}
@@ -155,6 +207,8 @@ def register(context):
         {"metadata": {"hermes": {"requires_tools": [MEMORY]}}},
     )
     context.register_hook("pre_llm_call", load_project_context)
+    context.register_hook("post_llm_call", report_turn)
+    context.register_hook("on_session_end", finish_turn)
 
     # Terminal children intentionally lose Kanban worker identity in Hermes.
     # Only the dispatched profile's in-process tool can start its own worker.
@@ -288,7 +342,7 @@ def register(context):
                 return json.dumps({"status": "blocked", "reason": "Supply the required string fields for this tool"})
             try:
                 result = handler(args)
-            except (KeyError, ValueError, sqlite3.Error) as error:
+            except (KeyError, ValueError, OSError, sqlite3.Error) as error:
                 result = {"status": "blocked", "reason": str(error)}
             return json.dumps(result, ensure_ascii=False)
 
@@ -311,9 +365,16 @@ def register(context):
     def merge_reviewed_pr(args):
         return run_json([*delivery, "merge", "--method", args["method"], "--", args["task_id"], args["pr_url"]])
 
-    def return_merge_conflict(args):
-        result = run_json([*delivery, "rework-conflict", "--", args["task_id"], args["pr_url"]])
-        return reopen_conflicted_card(result, actor=profile) if result.get("status") == "merge_conflict" else result
+    def return_for_rework(args, action):
+        # Serialize GitHub preparation and the board transition with managed merge.
+        with (home / "kanban-workflow" / "release.lock").open("a") as release:
+            try:
+                fcntl.flock(release, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return {"status": "blocked", "reason": "A release action is active. Retry the managed rework action."}
+            head = ("--head=" + args["head_sha"],) if "head_sha" in args else ()
+            result = run_json([*delivery, action, "--actor", profile, *head, "--", args["task_id"], args["pr_url"]])
+            return reopen_reviewed_card(result, actor=profile) if result.get("status") == "rework_prepared" else result
 
     def archive_delivered_card(args):
         return run_json([*delivery, "archive", "--", args["task_id"]])
@@ -336,9 +397,14 @@ def register(context):
                        "Merge a PR on a Done card after verifying its reviewed head, approval, final branch, and checks.",
                        {"pr_url": url, "method": {"type": "string", "enum": ["merge", "squash", "rebase"]}},
                        merge_reviewed_pr)
+    register_card_tool("hermes_return_pr_for_rework",
+                       "Prepare the accepted PR for authorized rework, then return the Done card to its recorded implementer.",
+                       {"pr_url": url, "head_sha": {"type": "string", "pattern": "^[0-9a-f]{40}$",
+                                                  "description": "Full head SHA accepted by the independent reviewer."}},
+                       lambda args: return_for_rework(args, "rework"))
     register_card_tool("hermes_return_merge_conflict",
-                       "Return a Done card to its recorded implementer when GitHub confirms a conflict on the exact accepted PR.",
-                       {"pr_url": url}, return_merge_conflict)
+                       "Prepare a conflicted accepted PR for rework, then return the Done card to its recorded implementer.",
+                       {"pr_url": url}, lambda args: return_for_rework(args, "rework-conflict"))
     register_card_tool("hermes_archive_delivered_card",
                        "Archive a Done card after verifying that all its accepted PRs landed and preserving its evidence.",
                        {}, archive_delivered_card)

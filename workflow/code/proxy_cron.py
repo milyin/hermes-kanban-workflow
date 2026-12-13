@@ -23,7 +23,7 @@ from profile_names import profile_name
 from deployment import UNINSTALLED, environment
 from project_policy import read_yaml
 from roles import (WORKFLOW_TOOLSETS, command, fresh_role_chat, hermes_home, installation_root, load, lock,
-                   private_role_directory, save, scheduled_run, workprompt_repository)
+                   private_role_directory, save, schedule_lock, scheduled_run, workprompt_repository)
 
 
 CONFIG = "cron.yaml"
@@ -76,7 +76,7 @@ def mode_toolsets(tools, where):
     return ",".join(dict.fromkeys(toolsets))
 
 
-def effective_jobs(system, project, *, project_config=None):
+def effective_jobs(system, project, *, project_config=None, read_prompt_text=True):
     check_quota = False
     modes = {}
     jobs = {}
@@ -168,8 +168,9 @@ def effective_jobs(system, project, *, project_config=None):
                 if mode is not None and mode not in modes:
                     raise ValueError(f"{where}.mode refers to an undefined mode: {mode}")
                 element["toolsets"] = modes.get(mode)
-                element["prompt"] = "\n\n".join(path.read_text(encoding="utf-8").strip() for path in element["prompts"])
-                if not element["prompt"].strip():
+                if read_prompt_text:
+                    element["prompt"] = "\n\n".join(path.read_text(encoding="utf-8").strip() for path in element["prompts"])
+                if not paths or (read_prompt_text and not element["prompt"].strip()):
                     raise ValueError(f"{where} must have a nonempty prompt")
     return jobs
 
@@ -270,19 +271,60 @@ def read_quota():
     return quota_windows(result, limit, time.time(), policy)
 
 
-def run_element(element, home, env):
+def validate_config(system, project, staged):
+    jobs = effective_jobs(system, project, project_config=staged)
+    quota_settings(system, project, project_config=staged)
+    return jobs
+
+
+def cron_environment(home):
+    env = {**environment(home.parent, home=home), "HERMES_ENABLE_PROJECT_PLUGINS": "0"}
+    for name in ("HERMES_PROFILE", "HERMES_PROFILE_NAME"):
+        env.pop(name, None)
+    return env
+
+
+def cron_timezone(env):
+    name = env.get("HERMES_TIMEZONE") or json.loads(
+        command(["hermes", "-p", "default", "config", "get", "timezone", "--json"], env=env))
+    return (ZoneInfo(name), name) if name else (tzlocal(), "System local time")
+
+
+def execute_element(element, home, env, *, scheduled=False):
     profile, prompt, toolsets = (element[key] for key in ("profile", "prompt", "toolsets"))
     if element["check_quota"] and not read_quota()["admitted"]:
-        return "Codex quota paused this scheduled run. The proxy will check again on the next scheduled pass."
+        return {"status": "quota", "summary": "Codex quota paused this run."}
     if toolsets is None or BOARD_TOOLSET in toolsets.split(","):
-        return scheduled_run(profile, prompt, toolsets=toolsets)["summary"]
-    with private_role_directory(home) as folder:
-        return fresh_role_chat(profile, Path(folder), prompt, env, toolsets=toolsets, timeout=300)
+        return scheduled_run(profile, prompt, toolsets=toolsets, scheduled=scheduled)
+    with schedule_lock(home, profile) as lease:
+        if lease is None:
+            return {"status": "skipped", "summary": f"Skipped because a {profile} run is already active."}
+        with private_role_directory(home) as folder:
+            summary = fresh_role_chat(profile, Path(folder), prompt, env, toolsets=toolsets, timeout=300,
+                                      scheduled_home=home if scheduled else None)
+    return {"status": "reconciled", "summary": summary}
 
 
-def run_due(jobs, state_path, now, zone, run):
+def run_element(element, home, env):
+    return execute_element(element, home, env, scheduled=True)["summary"]
+
+
+def profiles_busy(home, elements):
+    for profile in {item["profile"] for item in elements if item["enabled"]}:
+        with schedule_lock(home, profile) as lease:
+            if lease is None:
+                return True
+    return False
+
+
+def run_due(jobs, state_path, now, zone, run, *, defer=None):
     state = load(state_path, {})
-    if not isinstance(state, dict) or any(type(slot) is not int for slot in state.values()):
+    if not isinstance(state, dict) or any(
+        type(slots) is not int and (
+            not isinstance(slots, list) or not slots or any(type(slot) is not int for slot in slots)
+            or slots != sorted(set(slots))
+        ) for slots in state.values()
+    ):
         raise ValueError(f"Invalid cron state at {state_path}")
     failed = False
     boundary = datetime.fromtimestamp(int(now) + 1, zone)
@@ -291,20 +333,35 @@ def run_due(jobs, state_path, now, zone, run):
             continue
         slot = int(croniter(job["schedule"], boundary).get_prev(float))
         previous = state.get(name)
-        if previous is not None and slot <= previous:
-            continue
-        state[name] = slot
-        save(state_path, state)
+        pending = list(previous) if isinstance(previous, list) else []
+        latest = pending[-1] if pending else previous
         if previous is None and now - slot >= POLL_SECONDS:
+            state[name] = slot
+            save(state_path, state)
             continue
-        for key, element in job["elements"].items():
-            if element["enabled"]:
-                label = f"{name}/{key} ({element['profile']})"
-                try:
-                    print(f"{label}\n{run(element).strip()}", flush=True)
-                except (WorkflowError, OSError, ValueError, WebSocketException) as error:
-                    print(f"{label} failed: {error}", flush=True)
-                    failed = True
+        if latest is None or slot > latest:
+            pending.append(slot)
+        if not pending or pending[0] > now:
+            continue
+        if defer is not None and defer(job["elements"].values()):
+            if pending != previous:
+                state[name] = pending
+                save(state_path, state)
+            continue
+        # Keep each admitted but deferred occurrence until its launch is checkpointed.
+        # The integer format still records a job with no pending occurrences.
+        while pending and pending[0] <= now:
+            occurrence = pending.pop(0)
+            state[name] = pending or occurrence
+            save(state_path, state)
+            for key, element in job["elements"].items():
+                if element["enabled"]:
+                    label = f"{name}/{key} ({element['profile']})"
+                    try:
+                        print(f"{label}\n{run(element).strip()}", flush=True)
+                    except (WorkflowError, OSError, ValueError, WebSocketException) as error:
+                        print(f"{label} failed: {error}", flush=True)
+                        failed = True
     return int(failed)
 
 
@@ -339,9 +396,7 @@ def main():
                 else:
                     print(f"{name}: disabled")
             return 0
-        env = {**environment(root, home=home), "HERMES_ENABLE_PROJECT_PLUGINS": "0"}
-        for name in ("HERMES_PROFILE", "HERMES_PROFILE_NAME"):
-            env.pop(name, None)
+        env = cron_environment(home)
         runtime = home / "kanban-workflow"
         with lock(runtime / "proxy-cron.lock", blocking=False) as lease:
             if lease is None:
@@ -355,11 +410,10 @@ def main():
                 print(f"Workflow maintenance failed: {error}", flush=True)
                 failure = True
             jobs = effective_jobs(code, project)
-            timezone_name = env.get("HERMES_TIMEZONE") or json.loads(
-                command(["hermes", "-p", "default", "config", "get", "timezone", "--json"], env=env))
-            zone = ZoneInfo(timezone_name) if timezone_name else tzlocal()
+            zone, _ = cron_timezone(env)
             return run_due(jobs, runtime / "proxy-cron-state.json", time.time(), zone,
-                           lambda element: run_element(element, home, env)) or int(failure)
+                           lambda element: run_element(element, home, env),
+                           defer=lambda elements: profiles_busy(home, elements)) or int(failure)
     except (OSError, KeyError, ValueError, WorkflowError, WebSocketException) as error:
         context = "Codex quota" if args.quota_text else "Kanban cron"
         parser.exit(1, f"{context}: {error}\n")

@@ -10,7 +10,7 @@ import stat
 import subprocess
 import tempfile
 
-from profile_names import PROFILE_NAME
+from profile_names import LOCAL_SOUL, PROFILE_NAME
 from runtime_packages import (BUILTINS, CODE_ROOT, DASHBOARD_ROOT, DASHBOARD_SOURCE, PREVIOUSLY_UNPACKAGED, PROFILE_DISTRIBUTIONS, RETIRED_BUILTINS, RETIRED_SKILLS, SKILL_ROOTS,
                               distribution_yaml, ignored, managed_source, read_state)
 
@@ -116,7 +116,8 @@ def _sources(root):
         if profile == "field_service" and _runtime_file(root,
                 "kanban-workflow/profiles/field_service/distribution.yaml") is None:
             continue
-        yield f"workflow/{profile}.md", (f"profiles/{profile}/SOUL.md",)
+        if _runtime_file(root, f"profiles/{profile}/{LOCAL_SOUL}") is None:
+            yield f"workflow/{profile}.md", (f"profiles/{profile}/SOUL.md",)
     locations = [Path()]
     with ExitStack() as stack:
         try:

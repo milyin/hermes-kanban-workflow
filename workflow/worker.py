@@ -4,12 +4,14 @@
 import argparse
 from contextlib import closing
 from functools import partial
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import signal
 import sqlite3
 import stat
+import subprocess
 import sys
 import time
 import unicodedata
@@ -18,29 +20,37 @@ from uuid import UUID, uuid4
 
 from websockets.exceptions import WebSocketException
 
-from card_settings import EFFORTS, read_card_settings
+from card_settings import read_card_settings
 from codex_runner import (attach_live, card_scratch_workspace, codex_env, files_for_run,
-                          prepare_reported_workspace, resume_saved, wait_for_handoff, worker_sandbox_policy)
-from codex_session import Cancelled, WorkflowError, app_server
-from copilot_runner import LOGIN_TOKEN, copilot_token, isolated_environment, resume_copilot, run_copilot
+                          prepare_reported_workspace, saved_app_work, wait_for_handoff, worker_sandbox_policy)
+from codex_session import Cancelled, PUBLICATION_INSTRUCTIONS, WorkflowError, app_server
+from comment_text import plain_comment
+from copilot_runner import (LOGIN_TOKEN, copilot_token, discard_copilot_session, isolated_environment,
+                            resume_copilot, run_copilot)
 from github_app import configured
+from github_signature import signing_instructions
+from host_admission import HostResourcePressure, PRESSURE_STATUS, admit_startup
 from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, card_dir, emit,
-                    hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
+                    defer_worker_start, hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
                     read_card_data, references_db, reported_pr_links, save, saved_thread)
 from profile_github import codex_environment, repository_for_url, scratch_repository
+from profile_history import begin, finish
 from profile_names import profile_name
 from references import reference_url, remove_legacy_pr_entries
 from repository import PR_PATTERN, command, head_repository, read_pr, verify_draft, verify_worker_checkout
 from roles import hold_card, implementation_handoff, review_target
-from worker_contract import (WORKER_TIMEOUT, ResultFormatFailure, card_links, correct_result, remaining_worker_time,
+from worker_contract import (WORKER_TIMEOUT, ResultFormatFailure, card_links, correct_result, parse_result, remaining_worker_time,
                              replace_card_links, result_schema)
-from worker_sandbox import DEFAULT_POLICY, PRIVATE_PATHS, launch_configuration, validate_policy
-from worker_settings import resolve_worker
+from worker_sandbox import DEFAULT_POLICY, PRIVATE_PATHS, launch_configuration
+from worker_settings import approved_unsafe, launch_options, read_worker, worker_launch
+from workprompts import recorded_repository
 
 
 COPILOT_HISTORY = "copilot-events.jsonl"
 COPILOT_RUN = "copilot-run.json"
 OPERATOR_HOLD = "Operator joined the worker session. Return the card to Ready after updating the linked scope."
+HANDOFF_OUTCOMES = {"ready": "review_requested", "approved": "completed",
+                    "changes_requested": "changes_requested", "blocked": "blocked"}
 
 
 class OperatorIntervened(Exception):
@@ -72,11 +82,17 @@ def active_card(args):
             or task.get("current_run_id") not in (None, args.run_id) or len(active) != 1
             or active[0]["id"] != args.run_id or active[0]["profile"] != args.worker):
         raise WorkflowError("The card now belongs to a different Kanban run or worker")
-    claim = next((event for event in show["events"] if event["kind"] == "claimed"
-                  and event["run_id"] == args.run_id), {})
-    if not claim:
+    role = claimed_role(show, args.run_id)
+    if role is None:
         raise WorkflowError("The active run has no Kanban claim event")
-    return show, "reviewer" if (claim.get("payload") or {}).get("source_status") == "review" else "developer"
+    return show, role
+
+
+def claimed_role(show, run_id):
+    claim = next((event for event in show["events"] if event["kind"] == "claimed"
+                  and event["run_id"] == run_id), None)
+    if claim is not None:
+        return "reviewer" if (claim.get("payload") or {}).get("source_status") == "review" else "developer"
 
 
 def worker_prompt_paths(role):
@@ -86,8 +102,15 @@ def worker_prompt_paths(role):
     return prompts / "common.md", prompts / f"{role}.md"
 
 
-def worker_preset(args, role, overrides=None):
-    agent, model, extra_prompt, host_mode = resolve_worker(hermes_home(), args.worker, overrides)
+def profile_worker_settings(home, profile):
+    return read_worker(recorded_repository(home), profile)
+
+
+def worker_preset(args, role, overrides=None, settings=None):
+    home = hermes_home()
+    if settings is None:
+        settings = profile_worker_settings(home, args.worker)
+    agent, model, extra_prompt, host_mode = worker_launch(home, settings, overrides)
     prompt = "\n".join(path.read_text() for path in worker_prompt_paths(role))
     if extra_prompt:
         prompt += "\n\n" + extra_prompt
@@ -118,42 +141,88 @@ def review_receipt(show):
     return {reference_url(pr["pr_url"]): pr["head_sha"] for pr in pulls if pr.get("head_sha")}
 
 
-def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox, thread,
-               use_app, restarting, *, effort=None):
+def codex_permissions(args, workspace, sandbox):
     if sandbox is None:
-        permissions = {"sandbox": "danger-full-access"}
-        overrides = ("features.network_proxy=false",)
-    else:
-        profile, overrides = launch_configuration(sandbox, hermes_home(), workspace, private_paths=private_paths(args))
-        permissions = {"permissions": profile}
-    with app_server(workspace, env, run_dir / "app-server.log", lease_fd=lease.fileno(),
+        return {"sandbox": "danger-full-access"}, ('approval_policy="never"', "features.network_proxy=false")
+    profile, overrides = launch_configuration(sandbox, hermes_home(), workspace,
+                                              private_paths=private_paths(args))
+    return {"permissions": profile}, overrides
+
+
+def verify_codex_permissions(client, permissions):
+    if client.approval_policy != "never":
+        raise WorkflowError(f"Expected Codex approval policy 'never', but Codex reported {client.approval_policy!r}")
+    profile = permissions.get("permissions")
+    if profile is None and client.sandbox == "dangerFullAccess":
+        return "Unsafe (dangerFullAccess)"
+    if profile is not None and client.permission_profile == profile and client.sandbox != "dangerFullAccess":
+        return profile
+    expected = profile or "dangerFullAccess"
+    raise WorkflowError(f"Expected {expected}, but Codex reported sandbox {client.sandbox!r} "
+                        f"and permission profile {client.permission_profile!r}")
+
+
+def worker_workspace(args, card, role, *, saved_cwd=None):
+    workspace = card_scratch_workspace(args, card, allow_missing=saved_cwd is not None)
+    if role == "reviewer":
+        review_root = workspace / ".review"
+        workspace = review_root / args.worker
+        if review_root.is_symlink() or workspace.is_symlink():
+            raise WorkflowError("The review workspace must be inside the card workspace")
+        if any(path.exists() and not path.is_dir() for path in (review_root, workspace)):
+            raise WorkflowError("The review workspace must be a directory")
+    if saved_cwd is not None and Path(saved_cwd) != workspace:
+        raise WorkflowError("The saved working directory does not match the card and worker's scratch directory")
+    return workspace
+
+
+def worker_access(home, unsafe, links, *, require_app=False):
+    sandbox = None if unsafe else worker_sandbox_policy() or DEFAULT_POLICY
+    use_app = configured(home) or require_app
+    scratch = scratch_repository(home) if use_app else None
+    repositories = {repository_for_url(url) for url in links["repositories"]}
+    if scratch and scratch in repositories and repositories != {scratch}:
+        raise WorkflowError("Run scratch credential validation on a card with only the scratch repository target")
+    return sandbox, use_app, scratch if scratch in repositories else None
+
+
+def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox, thread,
+               use_app, restarting, *, effort=None, continuation=None, save_correction=None, save_corrected_response=None):
+    permissions, overrides = codex_permissions(args, workspace, sandbox)
+    if continuation is not None and (not thread or thread["thread_id"] != continuation["session_id"]):
+        raise WorkflowError("The original Codex thread is required to resume its pending result correction")
+    with admit_startup() as launched, app_server(workspace, env, run_dir / "app-server.log", lease_fd=lease.fileno(),
                     config_overrides=overrides) as (client, endpoint):
         if thread:
-            thread_id = client.resume_thread(thread["thread_id"], workspace, model, **permissions)
+            thread_id = client.resume_thread(thread["thread_id"], workspace, model, **permissions,
+                                             developer_instructions=PUBLICATION_INSTRUCTIONS)
         else:
-            thread_id = client.open_thread(workspace, model, **permissions)
-        actual = client.sandbox if sandbox is None else client.permission_profile
-        expected = "dangerFullAccess" if sandbox is None else profile
-        if actual != expected:
-            raise WorkflowError("Codex did not report the configured worker permissions")
+            thread_id = client.open_thread(workspace, model, **permissions,
+                                           developer_instructions=PUBLICATION_INSTRUCTIONS)
+        effective = verify_codex_permissions(client, permissions)
         (directory / COPILOT_HISTORY).unlink(missing_ok=True)
         (directory / COPILOT_RUN).unlink(missing_ok=True)
         client.output_schema = result_schema(role)
         deadline = time.monotonic() + WORKER_TIMEOUT
 
-        def start(message):
-            return client.start_turn(workspace, model, message, effort=effort,
+        def start(message, *, signing_profile=None):
+            return client.start_turn(workspace, model, message, effort=effort, signing_profile=signing_profile,
                                      timeout=min(45, remaining_worker_time(deadline)))
 
-        turn = start(instruction)
-        live = {"thread_id": thread_id, "socket": str(endpoint), "accepting": True}
-        # Publish the live marker before a viewer can find this thread as saved history.
-        save(directory / "live.json", live)
+        turn = start(instruction, signing_profile=args.worker) if continuation is None else None
+        live = {"thread_id": thread_id, "socket": str(endpoint), "accepting": True,
+                "codex_permissions": effective}
+        if turn is not None:
+            # Publish the live marker before a viewer can find this thread as saved history.
+            save(directory / "live.json", live)
         save(directory / "thread.json", {"thread_id": thread_id, "cwd": str(workspace),
                                           "sandbox_profile": permissions.get("permissions"), "github_app_required": use_app,
-                                          "run_id": args.run_id})
+                                          "run_id": args.run_id, "role": role})
         if restarting:
             (card_dir(args) / SESSION_RESTART).unlink(missing_ok=True)
+        first_correction = turn is None
+        if not first_correction:
+            launched()
 
         def response(turn_id):
             if wait_for_handoff(client, turn_id, directory, live, deadline=deadline):
@@ -164,47 +233,33 @@ def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruct
             return client.messages.get(turn_id)
 
         def retry(prompt):
-            correction = start(prompt)
+            nonlocal first_correction
+            if first_correction:
+                correction = start(prompt)
+                first_correction = False
+                launched()
+            else:
+                with admit_startup(wait_until=deadline):
+                    correction = start(prompt)
             # The previous handoff closed attachment while its response was validated.
             with lock(directory / "join.lock"):
                 save(directory / "live.json", live)
             return response(correction)
 
+        def preserve_correction(pending):
+            if save_correction is not None:
+                save_correction({"session_id": thread_id, "pending": pending})
+
         try:
-            return correct_result(response(turn), role, retry)
+            return correct_result(response(turn) if turn is not None else None, role, retry,
+                                  pending=continuation["pending"] if continuation is not None else None,
+                                  on_deferred=preserve_correction, on_corrected=save_corrected_response)
         except OperatorIntervened:
             return {"status": "operator_intervened", "reason": OPERATOR_HOLD}, None
 
 
-def copilot_mode(overrides, host_mode):
-    if overrides.get("unsafe", False):
-        return None, False
-    return validate_policy(worker_sandbox_policy() or DEFAULT_POLICY), host_mode
-
-
 def copilot_private_paths(args, home, policy):
     return () if policy is None else (*private_paths(args), *(home / name for name in PRIVATE_PATHS))
-
-
-def credential_repository(links, home, use_app):
-    scratch = scratch_repository(home) if use_app else None
-    repositories = {repository_for_url(url) for url in links["repositories"]}
-    if scratch and scratch in repositories:
-        if repositories != {scratch}:
-            raise WorkflowError("Run scratch credential validation on a card with only the scratch repository target")
-        return scratch
-    return None
-
-
-def workspace_for_role(args, task, role, *, create=False):
-    workspace = card_scratch_workspace(args, task)
-    if role == "reviewer":
-        workspace = workspace / ".review" / args.worker
-        if workspace.resolve() != workspace:
-            raise WorkflowError("The review workspace must be inside the card workspace")
-        if create:
-            workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
-    return workspace
 
 
 def workspace_identity(workspace):
@@ -224,50 +279,108 @@ def workspace_identity(workspace):
     return [str(workspace), info.st_dev, info.st_ino, birth]
 
 
-def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False, expected_review=None):
+def retire_obsolete_review(directory, path, checkpoint, implementation_run_id):
+    previous = checkpoint.get("implementation_run_id")
+    copilot = {}
+    if previous is None:
+        # Older checkpoints can use the reviewer dispatch saved by the provider.
+        copilot = load(directory / COPILOT_RUN, {})
+        previous = (copilot or saved_thread(directory) or {}).get("run_id")
+    if type(previous) is not int or previous >= implementation_run_id:
+        return False
+    if "pending" in checkpoint and checkpoint.get("agent", "copilot" if copilot else "codex") == "copilot":
+        discard_copilot_session(checkpoint["session_id"], checkpoint.get("host_mode", copilot.get("host_mode", False)),
+                                directory)
+    if thread := saved_thread(directory):
+        # Leave the old transcript viewable while admission may defer its replacement.
+        save(directory / "thread.json", {**thread, "superseded_for_review": True})
+    path.unlink()
+    return True
+
+
+def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False, expected_review=None,
+            implementation_run_id=None):
     overrides = read_card_settings(args).get(role, {})
-    agent, model, prompt, host_mode = worker_preset(args, role, overrides)
-    effort = overrides.get("effort")
-    if effort is not None and effort not in EFFORTS[agent]:
-        raise WorkflowError(f"Reasoning effort {effort!r} is unavailable for {agent}")
-    instruction = f"{prompt}\n\nCurrent named links:\n{json.dumps(links, indent=2)}"
-    thread = saved_thread(directory) if agent == "codex" and not restarting else None
-    unsafe = overrides.get("unsafe", False)
-    if agent == "copilot":
-        sandbox, host_mode = copilot_mode(overrides, host_mode)
-    else:
-        sandbox = None if unsafe else worker_sandbox_policy() or DEFAULT_POLICY
     home = hermes_home()
-    use_app = configured(home) or bool(thread and thread.get("github_app_required"))
+    checkout = recorded_repository(home)
+    settings = read_worker(checkout, args.worker)
+    agent, model, prompt, host_mode = worker_preset(args, role, overrides, settings)
+    try:
+        effort, unsafe = launch_options(home, checkout, args.worker, settings, overrides)
+    except ValueError as error:
+        raise WorkflowError(str(error)) from error
+    thread = saved_thread(directory) if agent == "codex" and not restarting else None
+    host_mode = host_mode and not unsafe
+    sandbox, use_app, repository = worker_access(home, unsafe, links,
+                                                require_app=bool(thread and thread.get("github_app_required")))
     environment = dict(os.environ) if unsafe else codex_env(workspace, managed=True, named_worker=True)
     environment.pop(LOGIN_TOKEN, None)
     if unsafe and agent == "codex":
         environment.setdefault("CODEX_HOME", str(home / "codex"))
-    if agent == "copilot":
-        model_token = copilot_token(home, os.environ)
-        if not unsafe:
-            environment = isolated_environment(environment, github=False)
-    repository = credential_repository(links, home, use_app)
+    if agent == "copilot" and not unsafe:
+        environment = isolated_environment(environment, github=False)
     with codex_environment(environment, home, require_app=use_app, repository=repository) as env:
         reviewed = candidate_heads(links, env) if role == "reviewer" else {}
         if any(reviewed.get(url) != head for url, head in (expected_review or {}).items()):
             raise WorkflowError("A PR head changed after the Developer handoff. Request a fresh review.")
-        if agent == "copilot":
-            session_id = uuid4()
+        correction_path = directory / f"{role}-correction.json"
+        continuation = load(correction_path)
+        if (role == "reviewer" and continuation is not None and type(implementation_run_id) is int
+                and retire_obsolete_review(directory, correction_path, continuation, implementation_run_id)):
+            continuation = None
+            thread = None
+        if role == "reviewer" and thread and thread.get("superseded_for_review"):
+            thread = None
+        completed = continuation is not None and "response" in continuation
+        original_links = links
+        if completed:
+            raw = continuation["response"]
+            result = parse_result(raw, role)
+            original_links = continuation["links"]
+            if links != original_links and links != result["links"]:
+                raise WorkflowError("Task links changed while a corrected result was awaiting handoff")
+        instruction = f"{prompt}\n\nCurrent named links:\n{json.dumps(original_links, indent=2)}"
+        context = sha256(json.dumps([agent, model, effort, host_mode, sandbox, str(workspace), instruction, reviewed],
+                                    sort_keys=True).encode()).hexdigest()
+        if continuation is not None and (continuation["context"] != context or restarting):
+            raise WorkflowError("Worker settings or task inputs changed while a result correction was pending")
+
+        def save_correction(state):
+            save(correction_path, {**state, "context": context, "implementation_run_id": implementation_run_id,
+                                   "agent": agent, "host_mode": host_mode})
+
+        def save_corrected_response(response):
+            save_correction({"response": response.decode("utf-8") if isinstance(response, bytes) else response,
+                             "links": original_links})
+
+        if completed:
+            if agent == "copilot":
+                previous = load(directory / COPILOT_RUN, {})
+                save(directory / COPILOT_RUN, {**previous, "run_id": args.run_id, "host_mode": host_mode})
+        elif agent == "copilot":
+            session_id = UUID(continuation["session_id"]) if continuation else uuid4()
             history = directory / COPILOT_HISTORY
-            history.unlink(missing_ok=True)
-            save(directory / COPILOT_RUN, {
-                "run_id": args.run_id, "role": role, "session_id": str(session_id),
-                "workspace": workspace_identity(workspace), "policy": sandbox, "host_mode": host_mode,
-                "model": model, "effort": effort, "github_app_required": use_app, "repository": repository,
-            })
+
+            def record_copilot_run():
+                history.unlink(missing_ok=True)
+                save(directory / COPILOT_RUN, {
+                    "run_id": args.run_id, "role": role, "session_id": str(session_id),
+                    "workspace": workspace_identity(workspace), "policy": sandbox, "host_mode": host_mode,
+                    "model": model, "effort": effort, "github_app_required": use_app, "repository": repository,
+                })
+
+            instruction += "\n\n" + signing_instructions(args.worker, model, effort)
             result, raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
                                      private_paths=copilot_private_paths(args, home, sandbox),
-                                     environment=env, token=model_token, role=role, host_mode=host_mode, effort=effort,
-                                     session_id=session_id, history=history)
+                                     environment=env, token=copilot_token(home, os.environ),
+                                     role=role, host_mode=host_mode, effort=effort,
+                                     on_launch=record_copilot_run, continuation=continuation,
+                                     save_correction=save_correction, save_corrected_response=save_corrected_response,
+                                     session_root=directory, session_id=session_id, history=history)
         else:
             result, raw = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
-                                     thread, use_app, restarting, effort=effort)
+                                     thread, use_app, restarting, effort=effort, continuation=continuation,
+                                     save_correction=save_correction, save_corrected_response=save_corrected_response)
             if result["status"] == "operator_intervened":
                 return result, {}
         (run_dir / "worker-response.json").write_bytes(raw if isinstance(raw, bytes) else raw.encode("utf-8"))
@@ -454,7 +567,9 @@ def restore_implementer(args, implementer, *, completed):
 
 def route(args, show, role, result, metadata):
     status = result["status"]
-    if status == "ready":
+    if status == PRESSURE_STATUS:
+        defer_worker_start(args, args.worker, "review" if role == "reviewer" else "ready", result)
+    elif status == "ready":
         reviewer = review_target(show, args.worker)
         board_command(args, "request-review", args.card, "--reviewer", reviewer,
                       "--summary", "Developer worker requested review.", "--metadata", json.dumps(metadata))
@@ -470,7 +585,11 @@ def route(args, show, role, result, metadata):
     elif status == "changes_requested":
         board_command(args, "request-changes", args.card, "Reviewer requested changes on the linked issue or PR.")
     else:
-        board_command(args, "block", "--", args.card, result["reason"])
+        # Hermes also writes the CLI reason as a card comment. Keep the
+        # original diagnostic in the saved worker result.
+        prefix = "BLOCKED: "
+        comment = plain_comment(prefix + result["reason"].strip())
+        board_command(args, "block", "--", args.card, comment.removeprefix(prefix))
         if status == "operator_intervened" and role == "reviewer":
             restore_implementer(args, implementation_handoff(show)["profile"], completed=False)
 
@@ -484,36 +603,74 @@ def run(args):
     card = card_dir(args)
     directory = worker_directory(card, args.worker)
     run_dir = files_for_run(card, args.run_id)
+    history_key = [args.board, args.card, args.run_id]
+    home = hermes_home()
+
+    started_path = run_dir / "worker-started.json"
+    result_path = run_dir / "worker-result.json"
+
+    def record_outcome(started, result):
+        try:
+            timestamp = started.get("started")
+            if type(timestamp) is not int:
+                timestamp = int(started_path.stat().st_mtime)
+            finish(home, started["worker"], "worker", history_key, result["status"],
+                   started=timestamp, now=int(result_path.stat().st_mtime))
+        except (OSError, ValueError, sqlite3.Error):
+            print("Workflow profile history could not record the worker outcome.", file=sys.stderr)
+
     with lock(card / "run.lock", blocking=False) as lease:
         if lease is None:
             raise WorkflowError("The card already has an active worker or operator session")
-        started = run_dir / "worker-started.json"
-        if prior := load(started):
+        if prior := load(started_path):
             if prior["worker"] != args.worker:
                 raise WorkflowError("This dispatch belongs to a different worker")
-            if (saved := load(run_dir / "worker-result.json")) is not None:
+            if (saved := load(result_path)) is not None:
+                record_outcome(prior, saved)
                 return emit(saved)
             raise WorkflowError("The named worker exited without a routing receipt. Inspect the saved run before retrying.")
         show, role = active_card(args)
-        if (run_dir / "worker-result.json").exists():
+        correction_path = directory / f"{role}-correction.json"
+        if result_path.exists():
             raise WorkflowError("The worker already returned a result for this dispatch. Check the card routing.")
-        save(started, {"worker": args.worker})
+        started = {"worker": args.worker, "started": int(time.time())}
+        save(started_path, started)
+        try:
+            begin(home, started["worker"], "worker", history_key, now=started["started"])
+        except (OSError, ValueError, sqlite3.Error):
+            print("Workflow profile history could not record the worker start.", file=sys.stderr)
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         signal.signal(signal.SIGTERM, cancel_run)
         signal.signal(signal.SIGINT, cancel_run)
+        executed = False
         try:
+            checkpoint = load(correction_path, {})
+            handoff = checkpoint.get("handoff")
+            # A process can exit after the board commits routing but before local cleanup.
+            if handoff and any(run["id"] == handoff["run_id"] and run.get("outcome") == handoff["outcome"]
+                               for run in show["runs"]):
+                correction_path.unlink()
             links = card_links(show["task"].get("body"))
-            if role == "reviewer" and implementation_handoff(show).get("profile") in (None, args.worker):
+            implementation = implementation_handoff(show) if role == "reviewer" else {}
+            if role == "reviewer" and implementation.get("profile") in (None, args.worker):
                 raise WorkflowError("The review requires a separate recorded Developer")
-            workspace = workspace_for_role(args, show["task"], role, create=True)
-            candidate = pending_candidate(card, show) if role == "developer" else None
+            workspace = worker_workspace(args, show["task"], role)
+            if role == "reviewer":
+                workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
+            candidate = None
+            if role == "developer" and not correction_path.exists():
+                candidate = pending_candidate(card, show)
             if candidate:
                 result, metadata = recover_candidate(args, show, workspace, links, candidate, run_dir)
             else:
                 restarting = bool(pending_session_restart(card, saved_thread(directory)))
                 expected_review = review_receipt(show) if role == "reviewer" else None
                 result, metadata = execute(args, role, directory, run_dir, workspace, links, lease,
-                                           restarting=restarting, expected_review=expected_review)
+                                           restarting=restarting, expected_review=expected_review,
+                                           implementation_run_id=implementation.get("id"))
+                executed = True
+        except HostResourcePressure as error:
+            result, metadata = error.result, {}
         except ResultFormatFailure as error:
             result, metadata = {"status": "result_format_failure", "reason": str(error)}, {}
         except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error, WebSocketException) as error:
@@ -521,6 +678,7 @@ def run(args):
         finally:
             with lock(directory / "join.lock"):
                 (directory / "live.json").unlink(missing_ok=True)
+        clear_correction = False
         try:
             if result["status"] in ("ready", "approved", "changes_requested"):
                 update_links(args, links, result["links"] or links,
@@ -528,7 +686,14 @@ def run(args):
                              work=load(run_dir / "worker-work.json") if result["status"] == "ready" else None)
             else:
                 active_card(args)
+            checkpoint = load(correction_path, {}) if executed else {}
+            if "response" in checkpoint:
+                # Bind checkpoint retirement to the native transition for this attempt.
+                save(correction_path, {**checkpoint, "handoff": {
+                    "run_id": args.run_id, "outcome": HANDOFF_OUTCOMES[result["status"]],
+                }})
             route(args, show, role, result, metadata)
+            clear_correction = "response" in checkpoint
         except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error) as error:
             reason = str(error)
             if (candidate := load(run_dir / "worker-candidate.json")) is not None:
@@ -538,7 +703,13 @@ def run(args):
                 result["reason"] += f" Card routing failed: {reason}"
             else:
                 result = {"status": "blocked", "reason": reason}
-        save(run_dir / "worker-result.json", result)
+        save(result_path, result)
+        if clear_correction:
+            try:
+                correction_path.unlink(missing_ok=True)
+            except OSError:
+                print("Workflow could not retire the routed correction checkpoint.", file=sys.stderr)
+        record_outcome(started, result)
         emit(result)
 
 
@@ -549,10 +720,13 @@ def live_thread(directory):
     return None
 
 
-def open_rollout(thread_id):
+def open_rollout(thread_id, *, archived_only=False):
     codex = hermes_home() / "codex"
     name = f"rollout-*-{thread_id}.jsonl"
-    for pattern in (f"sessions/*/*/*/{name}", f"archived_sessions/{name}"):
+    patterns = [f"archived_sessions/{name}"]
+    if not archived_only:
+        patterns.insert(0, f"sessions/*/*/*/{name}")
+    for pattern in patterns:
         for path in codex.glob(pattern):
             try:
                 descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -639,7 +813,7 @@ def take_copilot(args, directory, saved, lease):
     if show["task"]["status"] == "running":
         raise WorkflowError("The managed worker is still live")
     try:
-        workspace = workspace_for_role(args, show["task"], role)
+        workspace = worker_workspace(args, show["task"], role)
         if not saved["workspace"]:
             raise WorkflowError("The scratch filesystem did not provide a stable directory identity")
         if workspace_identity(workspace) != saved["workspace"]:
@@ -647,16 +821,20 @@ def take_copilot(args, directory, saved, lease):
     except (OSError, ValueError, WorkflowError) as error:
         raise WorkflowError(f"The original Copilot workspace is unavailable: {error}") from error
 
+    if (directory / f"{role}-correction.json").exists():
+        raise WorkflowError("Settle the pending worker result correction before taking over its Copilot session")
     home = hermes_home()
     overrides = read_card_settings(args).get(role, {})
-    agent, _, _, host_mode = resolve_worker(home, args.worker, overrides)
-    policy, host_mode = copilot_mode(overrides, host_mode)
+    checkout = recorded_repository(home)
+    settings = read_worker(checkout, args.worker)
+    agent, _, _, host_mode = worker_launch(home, settings, overrides)
+    _, unsafe = launch_options(home, checkout, args.worker, settings, overrides)
+    host_mode = host_mode and not unsafe
+    links = card_links(show["task"].get("body"))
+    policy, use_app, repository = worker_access(home, unsafe, links, require_app=saved["github_app_required"])
     if agent != "copilot" or (policy, host_mode) != (saved["policy"], saved["host_mode"]):
         raise WorkflowError("The Copilot worker policy changed since dispatch")
-    use_app = saved["github_app_required"]
-    links = card_links(show["task"].get("body"))
-    repository = credential_repository(links, home, use_app)
-    if repository != saved["repository"]:
+    if (use_app, repository) != (saved["github_app_required"], saved["repository"]):
         raise WorkflowError("The GitHub credential scope changed since the Copilot dispatch")
     environment = isolated_environment(codex_env(workspace, managed=True, named_worker=True), github=False)
     environment["TERM"] = os.environ.get("TERM", "dumb")
@@ -666,6 +844,65 @@ def take_copilot(args, directory, saved, lease):
                               environment=env, token=copilot_token(home, os.environ), host_mode=host_mode,
                               effort=saved["effort"], session_id=session_id, history=directory / COPILOT_HISTORY,
                               on_join=partial(record_copilot_takeover, args, saved["run_id"]))
+
+
+def resume_worker(args, directory, lease, show, links):
+    thread = saved_thread(directory)
+    if not thread:
+        raise WorkflowError("This card has no saved Codex thread")
+    if (history := open_rollout(str(UUID(thread["thread_id"])), archived_only=True)) is not None:
+        history.close()
+        raise WorkflowError("The saved Codex thread is archived. Run the same command without --take to view it.")
+    role = thread.get("role")
+    if role is None and type(thread.get("run_id")) is int:
+        run_id = thread["run_id"]
+        if any(run["id"] == run_id and run["profile"] == args.worker for run in show.get("runs", [])):
+            role = claimed_role(show, run_id)
+    if role not in ("developer", "reviewer"):
+        raise WorkflowError("The saved Codex run has no recorded worker role. View its transcript without --take.")
+    if not thread.get("cwd"):
+        raise WorkflowError("The saved Codex run has no recorded working directory. View its transcript without --take.")
+    if show["task"]["id"] != args.card:
+        raise WorkflowError("The saved Codex session does not match the selected card")
+    workspace = worker_workspace(args, show["task"], role, saved_cwd=thread["cwd"])
+    home = hermes_home()
+    card_settings = read_card_settings(args).get(role, {})
+    checkout = recorded_repository(home)
+    settings = read_worker(checkout, args.worker)
+    preset = settings.get("agent", "codex")
+    agent = card_settings.get("agent", preset)
+    unsafe = (card_settings["unsafe"] if "unsafe" in card_settings else
+              agent == preset == "codex" and approved_unsafe(home, checkout, args.worker, settings))
+    sandbox, require_app, repository = worker_access(home, unsafe, links,
+                                                    require_app=saved_app_work(thread, load(directory / "work.json", {})))
+    policy = "Unsafe" if unsafe else "managed"
+    permissions, overrides = codex_permissions(args, workspace, sandbox)
+    environment = codex_env(workspace, managed=not unsafe or require_app, named_worker=True)
+    log_path = directory / "operator-app-server.log"
+    effective = "unavailable"
+    try:
+        with (
+            codex_environment(environment, home, require_app=require_app, repository=repository) as env,
+            admit_startup() as launched,
+        ):
+            if not workspace.is_dir():
+                workspace.mkdir(parents=True, mode=0o700)
+                print(f"Recreated the empty card scratch directory at {workspace}.", file=sys.stderr)
+            with app_server(workspace, env, log_path, lease_fd=lease.fileno(),
+                            config_overrides=overrides) as (client, endpoint):
+                thread_id = client.resume_thread(thread["thread_id"], workspace, None, **permissions,
+                                                 developer_instructions=signing_instructions(args.worker, None))
+                effective = verify_codex_permissions(client, permissions)
+                launched()
+                print(f"Saved Codex permissions: {policy} ({effective})." if not unsafe else
+                      f"Saved Codex permissions: {effective}.", file=sys.stderr, flush=True)
+                # The remote terminal resumes the already loaded thread on this server.
+                command = ["codex", "--remote", f"unix://{endpoint}", "resume", thread_id]
+                result = subprocess.run(command, env=env)
+    except (WorkflowError, OSError, WebSocketException) as error:
+        raise WorkflowError(f"Unable to open saved Codex session with {policy} permissions. "
+                            f"Effective Codex permissions: {effective}. {error}") from error
+    return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 
 def connect(args):
@@ -695,6 +932,8 @@ def connect(args):
             return 130
     if not directory.is_dir():
         raise WorkflowError("This card has no saved session for the requested worker")
+    if os.environ.get("HERMES_KANBAN_TASK") or os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT"):
+        raise WorkflowError("Take control of a worker session from the Hermes host")
     deadline = time.monotonic() + 15
     while True:
         with lock(card / "run.lock", blocking=False) as lease:
@@ -704,13 +943,10 @@ def connect(args):
                     raise WorkflowError("The card already has an active worker or operator session")
                 return take_copilot(args, directory, copilot, lease)
             if lease is not None:
-                workspace = hermes_home().resolve() / "kanban" / "operator-workspaces" / args.board / args.card / args.worker
-                if workspace.resolve() != workspace:
-                    raise WorkflowError("Invalid worker operator workspace")
-                card_links(read_card_data(args)["task"].get("body"))
-                return resume_saved(directory, lease, operator_workspace=workspace,
-                                    private_paths=private_paths(args))
-        attach_live(directory)
+                show = read_card_data(args)
+                links = card_links(show["task"].get("body"))
+                return resume_worker(args, directory, lease, show, links)
+        attach_live(directory, named_worker=True)
         if time.monotonic() >= deadline:
             raise WorkflowError("The requested worker session is busy or is still starting")
         time.sleep(0.25)
@@ -738,6 +974,9 @@ def main():
     try:
         handlers = {"run": run, "recover": queue_recovery, "supersede": supersede_recovery, "connect": connect}
         return handlers[args.action](args) or 0
+    except HostResourcePressure as error:
+        emit(error.result)
+        return os.EX_TEMPFAIL
     except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error, WebSocketException) as error:
         emit({"status": "blocked", "reason": str(error)})
         return 1

@@ -1,6 +1,7 @@
 """Change named worker presets and the project cron YAML."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import shlex
@@ -28,6 +29,7 @@ def project_checkout(home):
 def check_copilot(home, checkout, model, *, host_mode=False):
     from codex_session import WorkflowError
     from copilot_runner import copilot_token, preflight_copilot
+    from host_admission import HostResourcePressure
     from project_policy import read_yaml
     from worker_sandbox import DEFAULT_POLICY, POLICY_PATH, PRIVATE_PATHS
 
@@ -37,6 +39,8 @@ def check_copilot(home, checkout, model, *, host_mode=False):
         preflight_copilot(model, policy=DEFAULT_POLICY if policy is None else policy,
                          private_paths=[home / name for name in PRIVATE_PATHS],
                          environment=env, token=copilot_token(home, env), host_mode=host_mode)
+    except HostResourcePressure as error:
+        raise ValueError(json.dumps(error.result)) from error
     except WorkflowError as error:
         raise ValueError(str(error)) from error
 
@@ -62,6 +66,8 @@ def save_workers(home, checkout, updates, *, check_only=False, host_mode=None):
                 after["agent"] = agent
                 after.pop("model", None)
                 after.pop("host_mode", None)
+                after.pop("effort", None)
+                after.pop("unsafe", None)
             if host_mode is not None:
                 after["host_mode"] = host_mode
             if model == "":
@@ -100,7 +106,7 @@ def select_initial_workers(home, checkout, ask, yes_no):
 
 
 def cron_setup(checkout, system, action):
-    from proxy_cron import CONFIG, effective_jobs, quota_settings
+    from proxy_cron import CONFIG, validate_config
 
     path = checkout / CONFIG
     with edit_lock(checkout):
@@ -128,8 +134,7 @@ def cron_setup(checkout, system, action):
             current = read_file(path)[0] if info(path) is not None else None
             if current != before:
                 raise ValueError("Project cron.yaml changed during the edit. Reopen it and retry.")
-            effective_jobs(system, checkout, project_config=staged)
-            quota_settings(system, checkout, project_config=staged)
+            validate_config(system, checkout, staged)
             mode = stat.S_IMODE(path.stat().st_mode) if current is not None else 0o600
             write_atomic(path, after, mode)
 

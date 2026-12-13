@@ -15,6 +15,8 @@ from websockets.exceptions import WebSocketException
 
 from board_settings import board_settings
 from codex_session import WorkflowError
+from comment_text import plain_comment
+from github_signature import model_id, signing_instructions
 from kanban import (CARD_PATTERN, SESSION_RESTART, board_comment, board_event, board_write, card_dir,
                     emit, hermes_home, load, lock,
                     pending_session_restart, references_db, save, saved_thread, workprompt_context,
@@ -31,6 +33,7 @@ WORKFLOW_TOOLSETS = {
     "hermes_kanban_plan": "kanban",
     "hermes_restart_codex_session": "hermes_kanban_delivery",
     "hermes_merge_reviewed_pr": "hermes_kanban_delivery",
+    "hermes_return_pr_for_rework": "hermes_kanban_delivery",
     "hermes_return_merge_conflict": "hermes_kanban_delivery",
     "hermes_archive_delivered_card": "hermes_kanban_delivery",
     "hermes_project_memory": MEMORY_TOOLSET,
@@ -174,8 +177,8 @@ def escalate(args):
             if (task["status"] not in {"triage", "todo", "ready", "scheduled", "blocked", "review"}
                     or task["claim_lock"] or task["current_run_id"] is not None):
                 raise WorkflowError("Escalation requires a settled, unfinished card")
-            message = (f"{MARKER}{args.question}\n\nRecommendation: {args.recommendation}"
-                       f"\n\nAfter your reply: {args.after_reply}")
+            message = plain_comment(f"{MARKER}{args.question}\n\nRecommendation: {args.recommendation}"
+                                    f"\n\nAfter your reply: {args.after_reply}")
             hold_card(db, args.card, task, args.question)
             updated_title = title if marked else MARKER + title
             last = db.execute(
@@ -259,7 +262,7 @@ def board_action(args):
     if action == "attachments":
         return json.loads(kanban("attachments", "--json", "--", args.card))
     if action == "comment":
-        kanban("comment", "--author", args.profile or "operator", "--", args.card, args.text)
+        kanban("comment", "--author", args.profile or "operator", "--", args.card, plain_comment(args.text))
         return show(args.card)["comments"][-1]
     if action == "link":
         kanban("link", "--", args.parent, args.card)
@@ -275,7 +278,7 @@ def board_action(args):
             raise WorkflowError("Supply the card fields to edit")
         kanban("edit", *fields, "--", args.card)
     elif action == "unblock":
-        kanban("unblock", "--reason=" + args.reason, "--", args.card)
+        kanban("unblock", "--reason=" + plain_comment(args.reason), "--", args.card)
         if show(args.card)["task"]["title"].startswith(MARKER):
             args.action = "clear-escalation"
             escalate(args)
@@ -286,13 +289,13 @@ def board_action(args):
         implementer = implementation_handoff(card).get("profile")
         if not implementer:
             raise WorkflowError("The card has no recorded implementer to resume")
-        kanban("reopen-review", "--reason=" + args.reason, "--", args.card)
+        kanban("reopen-review", "--reason=" + plain_comment(args.reason), "--", args.card)
         task = show(args.card)["task"]
         if task["status"] not in {"ready", "todo"} or task["assignee"] != implementer:
             raise WorkflowError("Hermes did not restore the card to its implementer; verify routing before dispatch")
         return task
     else:
-        kanban(action, "--", args.card, args.reason)
+        kanban(action, "--", args.card, plain_comment(args.reason))
     return show(args.card)["task"]
 
 
@@ -338,15 +341,29 @@ def restart_session(args):
 
 def private_role_directory(home):
     temporary_root = (home / "cache" / "scratch").resolve()
+    markers = (path / ".git" for path in (temporary_root, *temporary_root.parents))
     if (not temporary_root.is_relative_to(home)
-            or any((path / ".git").exists() for path in (temporary_root, *temporary_root.parents))):
+            or any(marker.is_symlink() or marker.is_file() or (marker / "HEAD").exists() for marker in markers)):
         raise WorkflowError("The scheduled role requires an isolated working directory outside Git checkouts")
     temporary_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     return tempfile.TemporaryDirectory(prefix="hermes-role-context-", dir=temporary_root)
 
 
-def fresh_role_chat(role, context, instructions, env, *, toolsets, timeout=900):
-    argv = ["hermes", "-p", role, "chat", "--in", str(context)]
+def fresh_role_chat(role, context, instructions, env, *, toolsets, timeout=900, include_model=False, scheduled_home=None):
+    if scheduled_home is not None:
+        from profile_history import reserve_schedule
+
+        try:
+            nonce = reserve_schedule(scheduled_home, role)
+        except (OSError, ValueError, sqlite3.Error):
+            print("Workflow profile history could not record the schedule origin.", file=sys.stderr)
+        else:
+            instructions = f"Workflow scheduled turn {nonce}\n\n{instructions}"
+    argv = ["hermes", "-p", role]
+    usage_file = context / "usage.json"
+    if include_model:
+        argv.extend(["--usage-file", str(usage_file)])
+    argv.extend(["chat", "--in", str(context)])
     if toolsets is not None:
         argv.extend(["--toolsets", toolsets])
     argv.extend(["--oneshot", "--format", "stream-json", "-q", instructions])
@@ -369,7 +386,15 @@ def fresh_role_chat(role, context, instructions, env, *, toolsets, timeout=900):
                 final = event
     if not final or final.get("exit_code") != 0 or not str(final.get("text") or "").strip():
         raise WorkflowError(f"The {role} session returned no completed result")
-    return final["text"].strip() + "\n"
+    text = final["text"].strip() + "\n"
+    if include_model:
+        # Hermes' result event omits the model. The one-shot usage report has the settled turn's model.
+        try:
+            usage = load(usage_file)
+        except (OSError, ValueError):
+            usage = None
+        return text, model_id(usage.get("model")) if isinstance(usage, dict) else None
+    return text
 
 
 def workflow_code():
@@ -407,15 +432,19 @@ def refresh_memory():
     return results
 
 
-def scheduled_run(role, prompt, *, toolsets=ROLE_TOOLSETS):
+def schedule_lock(home, role):
+    locks = home / "kanban-workflow" / "schedule-locks"
+    locks.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return lock(locks / f"{profile_name(role)}.lock", blocking=False)
+
+
+def scheduled_run(role, prompt, *, toolsets=ROLE_TOOLSETS, scheduled=False):
     role = profile_name(role)
     home = hermes_home()
     root = installation_root()
     from deployment import environment
 
-    locks = home / "kanban-workflow" / "schedule-locks"
-    locks.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with lock(locks / f"{role}.lock", blocking=False) as lease:
+    with schedule_lock(home, role) as lease:
         if lease is None:
             return {"status": "skipped", "summary": f"Skipped because a {role} run is already active."}
         manifest = policy()
@@ -425,7 +454,8 @@ def scheduled_run(role, prompt, *, toolsets=ROLE_TOOLSETS):
         task = (f"Kanban board: {manifest['board']}\nProject workflow: {workprompt_repository()}\n"
                 f"Project repositories: {json.dumps(manifest['repositories'])}\n\n{prompt}")
         with private_role_directory(home) as directory:
-            content = fresh_role_chat(role, Path(directory), task, env, toolsets=toolsets)
+            content = fresh_role_chat(role, Path(directory), task, env, toolsets=toolsets,
+                                      scheduled_home=home if scheduled else None)
         return {"status": "reconciled", "summary": content}
 
 
@@ -444,7 +474,8 @@ def role_document(args):
         snapshot = workprompt_snapshot(args.profile, include_logs=memory)
         if not memory:
             guidance = f"Default review target for new work: {configured_review_target()}."
-            snapshot["context"] = "\n\n".join(filter(None, (workprompt_context(snapshot), guidance)))
+            signature = signing_instructions(args.profile, args.model)
+            snapshot["context"] = "\n\n".join(filter(None, (workprompt_context(snapshot), guidance, signature)))
         if snapshot["status"] == "ready":
             stored_memory = snapshot.pop("memory")
             if memory:
@@ -508,6 +539,8 @@ def parser():
         elif action == "run":
             p.add_argument("target_profile", type=profile_name)
             p.add_argument("--prompt", help="Run this prompt instead of the first configured board prompt")
+        elif action == "workprompt-read":
+            p.add_argument("--model", help="Model reported by the active Hermes turn")
     migrate = sub.add_parser("migrate-review-contracts", allow_abbrev=False,
                              help="Move explicitly selected, settled cards to reviewer-owned acceptance")
     migrate.add_argument("cards", nargs="+", type=card_id)

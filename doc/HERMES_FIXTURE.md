@@ -46,3 +46,75 @@ jobs:
 Commit these files to the local fixture project. Run the same command with `--scheduled`. After the direct connectivity probe passes, the harness resumes the native proxy, waits for a due Architect request bearing the marker, and checks the scheduler's recorded outcome. It prints the job ID and completion time, pauses the proxy, stops the gateway, and restores the original Architect configuration. On failure, inspect `hermes-fixture-gateway.log` in the deployment directory and the native receipt under `.hermes-local/cron/output/`.
 
 The fixture is a local connectivity and scheduled-delivery check. A scratch Wiki write requires a separate publication test with the project-specific approval and an explicitly authorized GitHub credential.
+
+## Exercise the installed Cron dashboard
+
+Run this check on a fixture host with a provisioned native Hermes virtual
+environment, Node.js, Chromium, and the `playwright-core` package. Point
+`--chromium` at the browser executable and `--playwright` at the Node package
+directory. Run the entire command through your project's fixture supervisor.
+
+```bash
+python3 scripts/cron_dashboard_fixture.py \
+  --chromium /path/to/chrome \
+  --playwright /path/to/node_modules/playwright-core
+```
+
+The check installs the workflow runtime package into disposable homes, starts
+a loopback dashboard, gateway and synthetic model, and drives the Workflow UI
+in Chromium. It verifies the one-off receipt, untouched scheduler bookkeeping,
+and the next real proxy pass. The fixture uses local prompts and deletes the
+temporary deployments at exit.
+
+
+## Exercise the installed profile history dashboard
+
+Use a native Hermes launcher, Chromium, and a Python environment with the Workflow
+requirements. The test deploys the current checkout into disposable state, runs a
+local synthetic provider and gateway, and opens the installed dashboard in headless
+Chromium. It exercises native turn hooks and seeded evidence across a date boundary,
+including a Wiki receipt verified against a controlled snapshot and another turn's
+unverified receipt. The lightweight Workflow suite also reads the report from a
+real disposable Git repository through a controlled Wiki transport.
+
+```bash
+python3 scripts/tests/profile_history_browser.py \
+  --hermes /absolute/path/to/hermes \
+  --chromium /absolute/path/to/chrome
+```
+
+On managed test hosts, run that command through the project fixture supervisor so it
+holds the shared slot for the full gateway, dashboard, and browser lifecycle.
+
+## Replay a managed Codex takeover
+
+Use the native Hermes Python environment and Codex CLI on the fixture host. The
+source runtime must have a bound project with `codex-sandbox.yaml`,
+`scratch-credentials.yaml`, and the deployment GitHub App configured. The Linux
+host must allow native Unix sockets and loopback TCP. Choose an existing writable
+state directory outside Git and `/tmp` so the outside-workspace write probe runs
+outside Codex's writable temporary directories.
+
+Run from the workflow checkout. Set `expected_head` to the full commit SHA shown
+in the draft's verification and `replay_python` to the installed Hermes interpreter.
+
+```bash
+deployment=/absolute/path/to/managed/deployment
+replay_python=/absolute/path/to/hermes/python
+expected_head=TESTED_COMMIT_SHA
+python3 "$deployment/.hermes-kanban-project-workflow/scripts/heavy_fixture.py" \
+  run --owner developer --timeout 260 -- \
+  "$replay_python" scripts/codex_takeover_fixture.py \
+  --home "$deployment/.hermes-local" \
+  --state-dir "$deployment/.hermes-local" \
+  --expected-head "$expected_head"
+```
+
+The harness deploys the checkout into a private, disposable runtime and removes
+it on exit. It creates a synthetic card with one scratch repository link, uses
+the deployment App scoped to that repository, and checks GitHub with read-only
+commands. A loopback model drives the same fixed probes during dispatch and both
+takeovers. The replay verifies the original conversation, managed workspace and
+networking, `never` approvals, transcript viewing during takeover, and exclusive
+control before and after the scratch directory is removed. Each stage reports
+its results and the command exits nonzero on a failure.

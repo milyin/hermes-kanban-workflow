@@ -7,6 +7,7 @@ import time
 from websockets.exceptions import WebSocketException
 
 from codex_session import Cancelled, WorkflowError
+from host_admission import HostResourcePressure
 from references import HEADING, markdown_lines
 from repository import GITHUB_REPO
 
@@ -169,14 +170,21 @@ def reject_non_json_constant(_value):
     raise InvalidResult("Non-JSON numeric constant")
 
 
-def correct_result(raw, role, retry):
-    for attempt in range(RESULT_CORRECTIONS + 1):
-        try:
-            result = parse_result(raw, role)
-        except InvalidResult as error:
-            diagnostic = str(error)
+def correct_result(raw, role, retry, *, pending=None, on_deferred=None, on_corrected=None):
+    start = pending["attempt"] if pending is not None else 0
+    for attempt in range(start, RESULT_CORRECTIONS + 1):
+        if pending is not None:
+            diagnostic = pending["diagnostic"]
+            pending = None
         else:
-            return result, raw
+            try:
+                result = parse_result(raw, role)
+            except InvalidResult as error:
+                diagnostic = str(error)
+            else:
+                if attempt and on_corrected is not None:
+                    on_corrected(raw)
+                return result, raw
 
         if attempt == RESULT_CORRECTIONS:
             raise ResultFormatFailure(
@@ -193,6 +201,10 @@ def correct_result(raw, role, retry):
         )
         try:
             raw = retry(prompt)
+        except HostResourcePressure:
+            if on_deferred is not None:
+                on_deferred({"attempt": attempt, "diagnostic": diagnostic})
+            raise
         except Cancelled:
             raise
         except (WorkflowError, OSError, WebSocketException):

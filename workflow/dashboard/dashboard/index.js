@@ -5,10 +5,6 @@
   const { createElement: h, useEffect, useState } = SDK.React;
   const { Card, CardHeader, CardTitle, CardContent } = SDK.components;
 
-  function source(path, absent) {
-    return path ? h("code", null, path) : absent;
-  }
-
   function table(title, headers, rows, empty) {
     return h(Card, null,
       h(CardHeader, null, h(CardTitle, null, title)),
@@ -22,16 +18,74 @@
                 h("td", { key: headers[index], className: "px-3 py-2" }, cell))))))));
   }
 
-  function coreList(paths) {
-    return h("ul", null, paths.map((path) => h("li", { key: path }, h("code", null, path))));
+  const settingsURL = "/api/plugins/hermes-kanban-workflow/settings";
+
+  function SettingsEdit({ label, setting, profile = null, state, refresh }) {
+    const [draft, setDraft] = useState(null);
+    const [busy, setBusy] = useState(false);
+    const [feedback, setFeedback] = useState(null);
+    const local = setting === "hermes_model" || setting === "soul";
+    const prompt = setting === "prompt";
+    const soul = setting === "soul";
+    const review = setting === "review";
+    const multiline = prompt || soul;
+    const value = draft?.value ?? state?.value ?? "";
+    const edit = (value) => setDraft(value || local ? { value, version: draft?.version || state.version } : null);
+    const canApply = draft && (soul || value.trim()) && (!local || value !== (state?.value ?? ""));
+    if (!state?.version) return local ? h("p", null, label + " is unavailable.") : null;
+
+    async function apply(next, version) {
+      setBusy(true);
+      setFeedback(null);
+      try {
+        const saved = await request(settingsURL, "PUT", { setting, profile, value: next, version });
+        await refresh(saved);
+        setDraft(null);
+        setFeedback({ text: local ? "Saved. The next fresh profile turn reads this setting."
+          : prompt ? "Committed locally at " + saved.revision + ". New turns use this revision. Push from the host if needed."
+          : "Effective value is " + saved.effective +
+            ". New dispatches read the working file. Commit it from the host to save it in project history." });
+      } catch {
+        setFeedback({ failed: true, text: "The settings update could not be verified. Reload and check the source before retrying." });
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    return h("form", { className: "space-y-2", onSubmit: (event) => {
+      event.preventDefault();
+      if (canApply) apply(local && !soul ? value.trim() : value, draft.version);
+    } },
+      review ? select(label, value, [["", "Choose an installed profile"], ...naturalOptions(state.choices)], edit, busy) :
+        h("label", { className: "flex flex-col gap-1 text-sm" }, label,
+          h(multiline ? "textarea" : "input", { className: fieldClass, value, disabled: busy, autoComplete: "off",
+            maxLength: multiline ? 65536 : 200, rows: multiline ? 6 : undefined, spellCheck: false,
+            onChange: (event) => edit(event.target.value) })),
+      local && h("p", { className: "text-sm" }, h("code", null, state.source), soul ? "" : " · model.default"),
+      h("div", { className: "flex flex-wrap gap-2" },
+        h("button", { className: buttonClass, disabled: busy || !canApply },
+          soul ? "Save SOUL" : setting === "hermes_model" ? "Save Hermes model" :
+          prompt ? "Commit project prompt" : review ? "Save default review profile" : "Save Codex model"),
+        !local && !prompt && state.override && h("button", { type: "button", className: buttonClass, disabled: busy,
+          onClick: () => apply(null, state.version) }, review ? "Restore inherited review profile" : "Restore inherited model")),
+      feedback && h("p", { role: feedback.failed ? "alert" : "status", className: "break-all text-sm" }, feedback.text));
+  }
+
+  function inventoryValue(value) {
+    return typeof value === "object" && value !== null
+      ? h("dl", null, Object.entries(value).map(([field, detail]) =>
+          h(SDK.React.Fragment, { key: field }, h("dt", { className: "font-medium" }, field),
+            h("dd", { className: "mb-1" }, String(detail)))))
+      : String(value ?? "Unconfigured");
   }
 
   function Settings() {
     const [data, setData] = useState(null);
     const [failed, setFailed] = useState(false);
+    const refresh = async () => setData(await SDK.fetchJSON(settingsURL));
     useEffect(() => {
       let active = true;
-      SDK.fetchJSON("/api/plugins/hermes-kanban-workflow/settings").then(
+      SDK.fetchJSON(settingsURL).then(
         (result) => { if (active) setData(result); },
         () => { if (active) setFailed(true); },
       );
@@ -42,23 +96,42 @@
       failed ? h("p", { role: "alert" }, "Workflow settings are unavailable. Reload to try again.") :
         !data ? h("p", { role: "status" }, "Loading workflow settings…") :
           h(SDK.React.Fragment, null,
-            h("p", null, "Board ", h("code", null, data.board)),
-            table("Card routing", ["Assignment", "Profile", "Core worker prompts"],
-              data.assignments.map(({ name, profile, core }) =>
-                [name, name, profile || "Unconfigured", coreList(core)])),
-            table("Scheduled roles", ["Schedule element", "Profile", "Prompt sources"],
-              data.schedules.map(({ name, profile, prompts }) => [
-                name, name, profile,
-                h("ol", null, prompts.map(({ kind, path }, index) =>
-                  h("li", { key: index }, kind + " ", h("code", null, path)))),
-              ]), "No enabled schedule elements."),
-            h("p", null, data.revision ? "Project prompt commit " : "No project prompt repository is bound.",
-              data.revision && h("code", { className: "break-all" }, data.revision)),
-            table("Profile prompt sources", ["Profile", "Hermes identity", "Committed project prompt", "Worker preset prompt"],
-              data.profiles.map(({ profile, soul, project, worker }) => [
-                profile, profile, source(soul, "No profile SOUL.md"),
-                source(project, "No project override"), source(worker, "No project override"),
-              ]), "No profiles are configured.")));
+            h("p", null,
+              h("a", { href: "#cron", className: "underline" }, "Manage Cron schedules and runs"), " · ",
+              h("a", { href: "/cron", className: "underline" }, "Open native Cron for the installed proxy")),
+            !data.bound && h("p", { role: "status" }, "The project checkout is unbound or unavailable."),
+            h(Card, null, h(CardHeader, null, h(CardTitle, null, "Default review routing")),
+              h(CardContent, { className: "space-y-2" }, data.routing
+                ? h(SDK.React.Fragment, null,
+                    h("p", null, "Effective profile ", h("code", null, data.routing.effective || "Unconfigured"),
+                      " · " + (data.routing.override ? "Project override" : "Inherited")),
+                    h("p", { className: "text-sm" }, "Project/board.yaml · inherited value " + (data.routing.default || "Unconfigured")),
+                    h(SettingsEdit, { label: "Default review profile", setting: "review", state: data.routing, refresh }))
+                : h("p", null, "Review routing is unavailable. Inspect Project/board.yaml."))),
+            h(Card, null, h(CardHeader, null, h(CardTitle, null, "Profiles")),
+              h(CardContent, { className: "space-y-3" },
+                h("p", { className: "text-sm break-all" }, "Project prompt commit ", data.revision || "Unavailable"),
+                data.profiles.map(({ profile, installed, model, prompt }) => h("details",
+                  { key: profile, className: "space-y-3 rounded border p-3" },
+                  h("summary", { className: "cursor-pointer font-medium" }, profile + (installed ? "" : " · Not installed")),
+                  installed && h("a", { href: "/config?profile=" + encodeURIComponent(profile),
+                    className: "text-sm underline" }, "Open Hermes profile config"),
+                  h("p", { className: "text-sm" }, h("code", null, "Project/" + profile + "/worker.yaml"),
+                    !model ? " · Model unavailable" : model.override ? " · Model override" : " · Model inherited"),
+                  h(SettingsEdit, { label: "Codex model", profile, setting: "model", state: model, refresh }),
+                  h("p", { className: "text-sm" }, h("code", null, "Project/" + profile + "/prompt.md"),
+                    !prompt ? " · Committed state unavailable" : prompt.committed ? " · Committed text redacted" : " · No committed text"),
+                  prompt?.version && h("p", { className: "text-sm" },
+                    "Paste the complete replacement. To view or restore a previous version, use the project checkout on the host."),
+                  h(SettingsEdit, { label: "Project prompt replacement", profile, setting: "prompt", state: prompt, refresh }))))),
+            table("Settings inventory", ["Setting", "Scope and source", "Effective value", "Origin", "How to apply"],
+              data.inventory.map(({ name, scope, sources, effective, origin, apply }) => [
+                scope + "/" + name, name,
+                h("div", null, scope, h("ul", null, sources.map((path) =>
+                  h("li", { key: path }, h("code", null, path))))),
+                inventoryValue(effective), origin,
+                h("p", null, apply.split("`").map((part, index) => index % 2 ? h("code", { key: index }, part) : part)),
+              ]))));
   }
 
   const cardsURL = "/api/plugins/hermes-kanban-workflow/cards";
@@ -90,14 +163,25 @@
     });
   }
 
-  function workerFields(label, value, defaults, efforts, change, disabled) {
+  function effectiveUnsafe(value, defaults) {
+    return value.unsafe ?? ((value.agent || defaults.agent) === defaults.agent && defaults.unsafe);
+  }
+
+  function workerFields(label, value, defaults, efforts, change, disabled, profilePreset = false) {
     const agent = value.agent || defaults.agent;
-    const model = agent === defaults.agent ? defaults.model : agent === "copilot" ? "auto" : "Codex default";
+    const sameAgent = agent === defaults.agent;
+    const model = sameAgent ? defaults.model : agent === "copilot" ? "auto" : "Codex default";
     function changeAgent(nextAgent) {
       const updated = { ...value, agent: nextAgent || undefined };
+      if (profilePreset && (nextAgent || defaults.agent) !== agent) {
+        delete updated.model;
+        delete updated.effort;
+        delete updated.unsafe;
+      }
       if (!efforts[nextAgent || defaults.agent].includes(value.effort)) delete updated.effort;
       change(updated);
     }
+    const access = sameAgent && defaults.unsafe ? "Unsafe" : "Managed";
     return h("fieldset", { className: "space-y-2 rounded border p-3", disabled },
       h("legend", { className: "px-1 font-medium" }, label,
         defaults.profile && h("span", { className: "ml-2 text-sm text-muted-foreground" }, defaults.profile)),
@@ -105,16 +189,21 @@
         select("Worker", value.agent || "", [
           ["", "Inherit (" + defaults.agent + ")"], ["codex", "Codex"], ["copilot", "Copilot"],
         ], changeAgent),
-        h("label", { className: "flex flex-col gap-1 text-sm" }, "Model",
+        h("label", { className: "flex flex-col gap-1 text-sm" }, profilePreset ? "Worker model" : "Model",
           h("input", { className: fieldClass, value: value.model || "", placeholder: model || "Worker default",
-            onChange: (event) => change({ ...value, model: event.target.value }) })),
+            maxLength: 200, onChange: (event) => change({ ...value, model: event.target.value }) })),
         select("Reasoning effort", value.effort || "", [
-          ["", "Worker default"], ...naturalOptions(efforts[agent]),
-        ], (effort) => change({ ...value, effort: effort || undefined }))),
-      h("label", { className: "flex items-center gap-2 text-sm" },
-        h("input", { type: "checkbox", checked: value.unsafe === true,
-          onChange: (event) => change({ ...value, unsafe: event.target.checked || undefined }) }),
-        "Unsafe mode (Hermes host access)"));
+          ["", sameAgent && defaults.effort ? "Inherit (" + defaults.effort + ")" : "Worker default"],
+          ...naturalOptions(efforts[agent]),
+        ], (effort) => change({ ...value, effort: effort || undefined })),
+        select("Worker access", value.unsafe == null ? "" : String(value.unsafe), [
+          ["", profilePreset ? "Default (managed)" : "Inherit (" + access + ")"], ["false", "Managed"],
+          ["true", "Unsafe (Hermes host access)"],
+        ], (mode) => change({ ...value, unsafe: mode === "" ? undefined : mode === "true" }))));
+  }
+
+  function workerValues(value) {
+    return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined && field !== ""));
   }
 
   function CardConfiguration({ card, board, efforts, refresh }) {
@@ -126,7 +215,7 @@
     const changed = edit && JSON.stringify(edit.value) !== JSON.stringify(edit.expected);
 
     function change(role, settings) {
-      const cleaned = Object.fromEntries(Object.entries(settings).filter(([, value]) => value));
+      const cleaned = workerValues(settings);
       const next = { ...configuration };
       if (Object.keys(cleaned).length) next[role] = cleaned;
       else delete next[role];
@@ -136,7 +225,7 @@
 
     async function apply(event) {
       event.preventDefault();
-      const unsafe = roles.filter(([role]) => configuration[role]?.unsafe &&
+      const unsafe = roles.filter(([role]) => effectiveUnsafe(configuration[role] || {}, card.defaults[role]) &&
         JSON.stringify(configuration[role]) !== JSON.stringify(edit.expected[role]));
       const approved = unsafe.length > 0 && window.confirm(
         "Allow " + unsafe.map(([, label]) => label).join(" and ") +
@@ -147,7 +236,7 @@
         await request(url, "PUT", { board, configuration, expected: edit.expected, approve_unsafe: approved });
         await refresh();
         setEdit(null);
-        setMessage({ text: "Worker settings saved." });
+        setMessage({ text: "Worker settings apply on the next dispatch. Reopening a stopped Codex thread also uses the current Unsafe setting. Live sessions keep their current permissions." });
       } catch (error) {
         setMessage({ text: error.message, error: true });
       } finally {
@@ -254,16 +343,562 @@
         : !error && h("p", { role: "status" }, "Loading active cards…"));
   }
 
+  const cronURL = "/api/plugins/hermes-kanban-workflow/cron";
+
+  function useWorkflowAction() {
+    const [busy, setBusy] = useState(false);
+    const [message, setMessage] = useState(null);
+    const pending = SDK.React.useRef(false);
+
+    async function perform(action, success, confirm) {
+      if (pending.current || (confirm && !window.confirm(confirm))) return;
+      pending.current = true;
+      setBusy(true);
+      setMessage(null);
+      try {
+        await action();
+        setMessage({ text: success });
+      } catch (error) {
+        setMessage({ text: error.message, error: true });
+      } finally {
+        pending.current = false;
+        setBusy(false);
+      }
+    }
+
+    return { busy, perform, feedback: message && h("p", {
+      role: message.error ? "alert" : "status", className: "text-sm",
+    }, message.text) };
+  }
+
+  function actionButton(label, action, disabled = false) {
+    return h("button", { type: "button", className: buttonClass, onClick: action, disabled }, label);
+  }
+
+  function textField(label, value, change, extra = {}) {
+    return h("label", { className: "flex flex-col gap-1 text-sm" }, label,
+      h("input", { className: fieldClass, value, onChange: (event) => change(event.target.value), ...extra }));
+  }
+
+  function enabledField(value, change) {
+    return select("Enabled override", value === undefined ? "" : String(value),
+      [["", "Inherit"], ["true", "Enabled"], ["false", "Disabled"]],
+      (option) => change(option === "" ? undefined : option === "true"));
+  }
+
+  const promptFields = [
+    ["prompts", "Replacement prompts"],
+    ["integration_prompts", "Integration prompts"],
+    ["append_prompts", "Additional prompts"],
+  ];
+
+  function CronEditor({ editor, data, busy, save, cancel }) {
+    const adding = editor.kind === "add";
+    const job = editor.job;
+    const element = editor.element;
+    const [name, setName] = useState(element?.name || "");
+    const [value, setValue] = useState(editor.kind === "job" ? {
+      schedule: job.override?.schedule, enabled: job.override?.enabled,
+    } : { ...element?.override });
+
+    function change(key, next) {
+      setValue((previous) => ({ ...previous, [key]: next }));
+    }
+
+    return h("form", { className: "rounded border p-3", onSubmit: (event) => {
+      event.preventDefault();
+      save(adding ? "add" : editor.kind === "job" ? "job" : "save", job.name, name, value);
+    } }, h("fieldset", { disabled: busy, className: "space-y-3" },
+      h("legend", { className: "font-medium" }, adding ? "Add element to " + job.name :
+        "Edit " + job.name + (element ? " / " + element.name : " job")),
+      adding && textField("Element name", name, setName, {
+        required: true, pattern: "[a-z][a-z0-9_\\-]*",
+      }),
+      enabledField(value.enabled, (next) => change("enabled", next)),
+      editor.kind === "job" ?
+        textField("Schedule override", value.schedule ?? "", (next) => change("schedule", next || undefined),
+          { placeholder: job.schedule }) :
+        h(SDK.React.Fragment, null,
+          select("Profile override", value.profile || "", [
+            ["", element ? "Inherit" : "Choose a profile"],
+            ...naturalOptions([...data.profiles, ...(value.profile ? [value.profile] : [])]),
+          ], (profile) => change("profile", profile || undefined)),
+          textField("Mode override", value.mode ?? "", (mode) => change("mode", mode || undefined),
+            { placeholder: "Inherit" }),
+          h("label", { className: "flex items-center gap-2 text-sm" },
+            h("input", { type: "checkbox", checked: value.mode === null,
+              onChange: (event) => change("mode", event.target.checked ? null : undefined) }),
+            "Use the profile’s default tools"),
+          h("p", { className: "text-sm" }, "Enter one path per line, relative to the project checkout. A replacement discards inherited prompts and additions."),
+          promptFields.map(([key, label]) => h("div", { key },
+            h("label", { className: "flex items-center gap-2 text-sm" },
+              h("input", { type: "checkbox", checked: value[key] !== undefined,
+                onChange: (event) => change(key, event.target.checked ? [] : undefined) }), "Set " + label.toLowerCase()),
+            value[key] !== undefined && h("div", { className: "flex flex-col gap-1 text-sm" },
+              h("label", { htmlFor: "cron-" + key }, label),
+              h("textarea", { id: "cron-" + key, className: fieldClass, rows: 3, defaultValue: value[key].join("\n"),
+                onChange: (event) => change(key, event.target.value.split("\n").map((line) => line.trim()).filter(Boolean)) }))))),
+      h("div", { className: "flex gap-2" },
+        h("button", { className: buttonClass }, "Save Cron settings"),
+        actionButton("Cancel", cancel))));
+  }
+
+  function Cron() {
+    const [data, setData] = useState(null);
+    const [editor, setEditor] = useState(null);
+    const { busy, perform, feedback } = useWorkflowAction();
+
+    function reload() {
+      perform(async () => {
+        setData(await SDK.fetchJSON(cronURL));
+        setEditor(null);
+      }, "Cron settings loaded.");
+    }
+
+    useEffect(reload, []);
+
+    function save(operation, job, element, override, confirmation) {
+      perform(async () => {
+        setData(await request(cronURL, "PUT", { revision: data.revision, operation, job, element, override }));
+        setEditor(null);
+      }, "Cron settings saved. The proxy will read them on its next pass.", confirmation);
+    }
+
+    function run(job, element) {
+      perform(() => request(cronURL + "/run", "POST", {
+        revision: data.revision, job, element, confirm: true,
+      }), job + " / " + element + " completed.",
+      "Run " + job + " / " + element + " once with its configured profile and tools?");
+    }
+
+    function edit(kind, job, element) {
+      setEditor({ kind, job, element });
+    }
+
+    return h("div", { className: "space-y-4", "aria-busy": busy },
+      h("h2", { className: "text-xl font-semibold" }, "Cron"),
+      actionButton("Reload Cron settings", reload, busy), feedback,
+      data && h(SDK.React.Fragment, null,
+        h("p", { className: "text-sm" }, "Schedules use " + data.timezone + ". Changes apply on the next proxy pass."),
+        h("p", { className: "text-sm break-all" }, "Defaults ", h("code", null, data.system_path),
+          " · Project overrides ", h("code", null, data.project_path)),
+        data.jobs.map((job) => h(Card, { key: job.name },
+          h(CardHeader, null, h(CardTitle, null, job.name),
+            h("p", { className: "text-sm" }, job.removed ? "Removed by project configuration" :
+              job.schedule + " · " + (job.enabled ? "Enabled" : "Disabled") + " · " +
+              (job.override?.schedule ? "Project schedule" : "Inherited schedule"))),
+          !job.removed && h(CardContent, { className: "space-y-3" },
+            h("div", { className: "flex flex-wrap gap-2" },
+              actionButton("Edit job", () => edit("job", job), busy || !!editor),
+              actionButton("Add element", () => edit("add", job), busy || !!editor)),
+            table(job.name + " elements", ["Element", "State", "Profile and mode", "Prompt order", "Actions"],
+              job.elements.map((element) => {
+                const state = element.removed ? "Removed" : !element.enabled ? "Disabled" :
+                  !job.enabled ? "Job disabled" : "Enabled";
+                const source = element.removed || element.override || !element.inherited ? "Project" : "Inherited";
+                return [element.name, element.name, state + " · " + source,
+                  element.removed ? "—" : element.profile + (element.installed ? "" : " (uninstalled)") +
+                    " · " + (element.mode ?? "Profile default") + (element.check_quota ? " · Checks quota" : ""),
+                  element.prompts?.length ? h("ol", { className: "list-decimal pl-4 break-all" },
+                    element.prompts.map((path, index) => h("li", { key: index }, h("code", null, path)))) : "—",
+                  h("div", { className: "flex flex-wrap gap-2" },
+                    !element.removed && actionButton("Edit", () => edit("element", job, element), busy || !!editor),
+                    !element.removed && actionButton("Remove", () => save("remove", job.name, element.name,
+                      undefined, "Remove " + job.name + " / " + element.name + " from Cron?"), busy || !!editor),
+                    (element.removed ? element.inherited : !element.enabled) &&
+                      actionButton("Restore", () => save("restore", job.name, element.name), busy || !!editor),
+                    !element.removed && actionButton("Run once", () => run(job.name, element.name),
+                      busy || !!editor || !job.enabled || !element.enabled || !element.installed)),
+                ];
+              }), "No elements configured."),
+            editor?.job.name === job.name && h(CronEditor, {
+              editor, data, busy, save, cancel: () => setEditor(null),
+            }))))));
+  }
+
+  const historyURL = "/api/plugins/hermes-kanban-workflow";
+  const historyLabels = {
+    manual: "Manual", scheduled: "Scheduled", worker: "Named worker",
+    completed: "Completed", failed: "Failed", interrupted: "Interrupted",
+    unavailable: "Outcome unavailable", ready: "Ready for review", approved: "Approved",
+    changes_requested: "Changes requested", blocked: "Blocked",
+    operator_intervened: "Operator intervened", result_format_failure: "Result format failure",
+    host_resource_pressure: "Deferred by host resource pressure",
+  };
+  const historyLink = "underline";
+  const profileRoute = (profile) => "#profile/" + encodeURIComponent(profile);
+  const historyRoute = () => /^#profile\/([a-z0-9][a-z0-9_-]{0,63})(?:\/([0-9a-f]{32})\/(report|log))?$/
+    .exec(window.location.hash);
+
+  function HistoryArtifact({ turn, kind }) {
+    const [item, setItem] = useState(null);
+    const [failed, setFailed] = useState(false);
+    useEffect(() => {
+      let active = true;
+      SDK.fetchJSON(historyURL + "/turns/" + turn + "/" + kind).then(
+        (result) => { if (active) setItem(result); },
+        () => { if (active) setFailed(true); },
+      );
+      return () => { active = false; };
+    }, [turn, kind]);
+    const title = kind === "report" ? "Turn report" : "Local event log";
+    return h("section", { className: "space-y-2 rounded border p-3", "aria-label": title },
+      h("h3", { className: "font-medium" }, title),
+      failed ? h("p", { role: "alert" }, title + " is unavailable.") :
+        !item ? h("p", { role: "status" }, "Loading…") :
+          h(SDK.React.Fragment, null,
+            h("p", null, item.profile + " · " + historyLabels[item.kind]),
+            h("p", { className: "break-all text-sm" }, "Turn ", h("code", null, item.id)),
+            kind === "report" ? h("dl", { className: "text-sm" },
+              h("dt", null, "Outcome"), h("dd", null, historyLabels[item.outcome]),
+              h("dt", null, "Started"), h("dd", null, item.started),
+              h("dt", null, "Finished"), h("dd", null, item.finished || "No final outcome recorded")) :
+              h("pre", { className: "whitespace-pre-wrap text-sm" },
+                item.started + "  Turn started\n" +
+                (item.finished ? item.finished + "  " + historyLabels[item.outcome] : "No final event recorded"))));
+  }
+
+  function historyRows(turns, hours, profile, depth = 0) {
+    if (depth === (hours ? 4 : 3)) {
+      return h("ul", { className: "space-y-2 pl-4" }, turns.map((turn) => {
+        const route = profileRoute(profile) + "/" + turn.id;
+        return h("li", { key: turn.id, className: "flex flex-wrap gap-x-3 gap-y-1 py-1 text-sm" },
+          h("time", { dateTime: turn.started }, turn.started.slice(11, 16) + " " + turn.started.slice(19)),
+          h("span", null, historyLabels[turn.kind]),
+          h("span", null, historyLabels[turn.outcome] || "Outcome unavailable"),
+          turn.report ? h("a", { href: route + "/report", className: historyLink }, "Report") : "Report missing",
+          turn.log ? h("a", { href: route + "/log", className: historyLink }, "Local log") : "Log missing",
+          turn.project_report ? h("a", { href: turn.project_report, className: historyLink,
+            target: "_blank", rel: "noopener noreferrer" }, "Project report") :
+            turn.publication === "unavailable" && h("span", null, "Project publication unverified"));
+      }));
+    }
+    const groups = new Map();
+    for (const turn of turns) {
+      const start = turn.started;
+      const label = [start.slice(0, 4), start.slice(0, 7), start.slice(0, 10),
+        start.slice(11, 13) + ":00 " + start.slice(19)][depth];
+      if (!groups.has(label)) groups.set(label, []);
+      groups.get(label).push(turn);
+    }
+    return [...groups].map(([label, entries], index) =>
+      h("details", { key: label, open: index === 0, className: "pl-4" },
+        h("summary", { className: "cursor-pointer py-1" }, label), historyRows(entries, hours, profile, depth + 1)));
+  }
+
+  function ManualTurn({ profile, url, deployment, historyChanged }) {
+    const [prompt, setPrompt] = useState("");
+    const [requestId, setRequestId] = useState(null);
+    const [busy, setBusy] = useState(false);
+    const [result, setResult] = useState(null);
+    const [error, setError] = useState(null);
+
+    async function run(event) {
+      event.preventDefault();
+      if (busy || !prompt.trim()) return;
+      const id = requestId || Array.from(crypto.getRandomValues(new Uint8Array(16)),
+        (byte) => byte.toString(16).padStart(2, "0")).join("");
+      setRequestId(id);
+      setBusy(true);
+      setResult(null);
+      setError(null);
+      try {
+        const next = await request(url + "/run", "POST", { deployment, request: id, prompt });
+        setResult(next);
+        setRequestId(null);
+        if (next.outcome === "completed") setPrompt("");
+        await historyChanged();
+      } catch (error) {
+        setError(error.message);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    const route = result && profileRoute(profile) + "/" + result.turn;
+    return h("form", { className: "space-y-2", onSubmit: run },
+      h("label", { className: "flex flex-col gap-1 text-sm" }, "One-off prompt",
+        h("textarea", { className: fieldClass, value: prompt, disabled: busy, maxLength: 16000, rows: 4,
+          onChange: (event) => { setPrompt(event.target.value); setRequestId(null); } })),
+      h("button", { className: buttonClass, disabled: busy || !prompt.trim() }, busy ? "Running…" : "Run prompt"),
+      error && h("p", { role: "alert" }, error),
+      result && h("p", { role: "status", className: "flex flex-wrap gap-3" },
+        historyLabels[result.outcome], h("a", { className: historyLink, href: route + "/report" }, "Turn report"),
+        h("a", { className: historyLink, href: route + "/log" }, "Local event log")));
+  }
+
+  function ProfileWorker({ profile, state, refresh }) {
+    const [draft, setDraft] = useState(null);
+    const [busy, setBusy] = useState(false);
+    const [feedback, setFeedback] = useState(null);
+    const value = draft?.value || state.value;
+    const defaults = { agent: "codex", model: state.codex_default, unsafe: false };
+    const changed = draft && JSON.stringify(value) !== JSON.stringify(state.value);
+    const needsApproval = value.unsafe === true && !state.effective.unsafe;
+
+    async function apply(event) {
+      event.preventDefault();
+      if ((!changed && !needsApproval) || busy) return;
+      const approve = value.unsafe === true && window.confirm(
+        "Allow new named-worker runs for " + profile + " to use Hermes host access?");
+      if (value.unsafe === true && !approve) return;
+      setBusy(true);
+      setFeedback(null);
+      try {
+        const saved = await request(settingsURL, "PUT", {
+          setting: "worker", profile, version: draft?.version || state.version, value: { configuration: value, approve_unsafe: approve },
+        });
+        refresh(saved);
+        setDraft(null);
+        setFeedback({ text: "Saved worker defaults." });
+      } catch (error) {
+        setFeedback({ failed: true, text: error.message });
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    return h("form", { className: "space-y-2", onSubmit: apply },
+      workerFields("Named worker defaults", value, defaults, state.efforts,
+        (value) => setDraft({ value: workerValues(value), version: draft?.version || state.version }), busy, true),
+      h("p", { className: "text-sm" }, h("code", null, state.source)),
+      h("p", { className: "text-sm" }, "Effective worker " + state.effective.agent + " · " + state.effective.model +
+        " · " + (state.effective.effort || "Worker default effort") + " · " + (state.effective.unsafe ? "Unsafe" : "Managed")),
+      h("p", { className: "text-sm" }, "New dispatches and reopened Codex workers read these defaults. Explicit card values take precedence."),
+      value.unsafe === true && h("p", { className: "text-sm" },
+        needsApproval ? "Unsafe requires approval on this deployment. " : "Deployment approval ",
+        h("code", null, state.approval_source)),
+      h("button", { className: buttonClass, disabled: busy || (!changed && !needsApproval) }, "Save profile worker"),
+      feedback && h("p", { role: feedback.failed ? "alert" : "status" }, feedback.text));
+  }
+
+  function ChangedPaths({ label, data }) {
+    return h("details", null, h("summary", null, label + " (" + data.count + ")"),
+      h("ul", { className: "ml-5 list-disc" }, data.paths.map((path) => h("li", { key: path }, h("code", null, path)))),
+      data.count > data.paths.length && h("p", null, "Showing the first " + data.paths.length + " paths."));
+  }
+
+  function FieldService({ url }) {
+    const [state, setState] = useState(null);
+    const [preview, setPreview] = useState(null);
+    const [result, setResult] = useState(null);
+    const [error, setError] = useState(null);
+    const [busy, setBusy] = useState(false);
+    const target = url + "/field-service";
+
+    async function refresh() {
+      try {
+        setState(await SDK.fetchJSON(target));
+      } catch (error) {
+        setError(error.message);
+      }
+    }
+
+    useEffect(() => { refresh(); }, [url]);
+
+    async function prepare(action) {
+      setBusy(true);
+      setError(null);
+      setResult(null);
+      setPreview(null);
+      try {
+        setPreview(await SDK.fetchJSON(target + "/" + action));
+      } catch (error) {
+        setError(error.message);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function apply() {
+      setBusy(true);
+      setError(null);
+      try {
+        const receipt = await request(target + "/" + preview.action, "POST", { version: preview.version, confirmed: true });
+        setResult(receipt);
+      } catch (error) {
+        setError(error.message);
+      } finally {
+        setPreview(null);
+        await refresh();
+        setBusy(false);
+      }
+    }
+
+    return h("section", { className: "space-y-2 rounded border p-3", "aria-label": "Field Service" },
+      h("h3", { className: "font-medium" }, "Field Service"),
+      state && h(SDK.React.Fragment, null,
+        h("p", { className: "text-sm" }, h("code", null, state.source), " · ", h("code", null, state.permissions)),
+        h("p", { className: "text-sm" }, "Source ", h("code", null, state.head), " · Installed ",
+          h("code", null, state.installed || "Unknown")),
+        state.pending && h("p", { role: "status" }, "Install pending for " + state.pending),
+        state.dirty && h("p", { role: "status" }, "Resolve worktree changes in the source checkout before maintenance."),
+        h(ChangedPaths, { label: "Committed source changes", data: state.local }),
+        h(ChangedPaths, { label: "Installed runtime edits", data: state.runtime }),
+        state.conflicts.count > 0 && h(ChangedPaths, { label: "Conflicts", data: state.conflicts }),
+        h("div", { className: "flex gap-2" }, ["pull", "push"].map((action) =>
+          h("button", { key: action, type: "button", className: buttonClass, disabled: busy || !state.allowed[action],
+            onClick: () => prepare(action) }, action === "pull" ? "Pull" : "Push")),
+          h("button", { type: "button", className: buttonClass, disabled: busy, onClick: refresh }, "Refresh changes")),
+        (!state.allowed.pull || !state.allowed.push) && h("p", { className: "text-sm" },
+          [!state.allowed.pull && "Pull disabled", !state.allowed.push && "Push disabled"].filter(Boolean).join(" · "))),
+      preview && h("div", { className: "space-y-2 rounded border p-3", "aria-label": "Maintenance preview" },
+        h("p", null, preview.action === "pull" ? "Install incoming workflow revision" : "Publish a workflow draft"),
+        h("p", null, preview.target + " · " + preview.source_branch + " → " + preview.branch),
+        h("p", { className: "break-all text-sm" }, "Incoming base ", h("code", null, preview.upstream),
+          " · Remote target ", h("code", null, preview.remote_head || "New branch")),
+        h(ChangedPaths, { label: "Installed runtime edits", data: preview.runtime }),
+        h("button", { type: "button", className: buttonClass, disabled: busy, onClick: apply },
+          preview.action === "pull" ? "Confirm pull" : "Confirm push"),
+        h("button", { type: "button", className: buttonClass, disabled: busy, onClick: () => setPreview(null) }, "Cancel")),
+      error && h("p", { role: "alert" }, error),
+      result && h("p", { role: "status", className: "break-all" }, result.installed ? "Installed " + result.installed :
+        result.draft ? h(SDK.React.Fragment, null, "Verified draft head " + result.head + " · ",
+          h("a", { href: result.draft, className: historyLink }, "Open draft")) : "No new draft changes."));
+  }
+
+  function ProfileControls({ profile, historyChanged }) {
+    const [data, setData] = useState(null);
+    const [error, setError] = useState(null);
+    const [revision, setRevision] = useState(0);
+    const url = historyURL + "/profiles/" + encodeURIComponent(profile);
+
+    async function load() {
+      try {
+        setData(await SDK.fetchJSON(url + "/controls"));
+        setRevision((value) => value + 1);
+        setError(null);
+      } catch (error) {
+        setError(error.message);
+      }
+    }
+
+    useEffect(() => { load(); }, [url]);
+
+    if (error) return h("p", { role: "alert" }, error);
+    if (!data) return h("p", { role: "status" }, "Loading profile controls…");
+    if (!data.installed) return h("p", null, "Profile is unavailable for editing.");
+    const update = (key) => (saved) => setData((current) => ({ ...current, [key]: saved }));
+    return h("section", { className: "space-y-3", "aria-label": "Profile controls" },
+      h("button", { type: "button", className: buttonClass, onClick: load }, "Reload controls"),
+      h("div", { className: "space-y-3 rounded border p-3", key: revision },
+        h(SettingsEdit, { label: "Hermes model", setting: "hermes_model", profile, state: data.model, refresh: update("model") }),
+        h(SettingsEdit, { label: "SOUL prompt", setting: "soul", profile, state: data.soul, refresh: update("soul") }),
+        h(ManualTurn, { profile, url, deployment: data.deployment, historyChanged }),
+        data.worker && h(ProfileWorker, { profile, state: data.worker, refresh: update("worker") })),
+      profile === "field_service" && h(FieldService, { url }));
+  }
+
+  function ProfilePage({ profile, route }) {
+    const [data, setData] = useState(null);
+    const [error, setError] = useState(false);
+    const [busy, setBusy] = useState(false);
+    const version = SDK.React.useRef(0);
+
+    async function load(before) {
+      const active = ++version.current;
+      setBusy(true);
+      setError(false);
+      try {
+        const url = historyURL + "/profiles/" + encodeURIComponent(profile) + "/turns";
+        const result = await SDK.fetchJSON(url + (before ? "?before=" + encodeURIComponent(before) : ""));
+        if (active === version.current) {
+          setData((current) => before ? { ...result, turns: [...current.turns, ...result.turns] } : result);
+        }
+      } catch {
+        if (active === version.current) setError(true);
+      } finally {
+        if (active === version.current) setBusy(false);
+      }
+    }
+
+    useEffect(() => {
+      load();
+      return () => { version.current++; };
+    }, [profile]);
+
+    const turn = route?.[2];
+    const artifact = route?.[3];
+    return h("section", { className: "space-y-3", "aria-label": profile + " history" },
+      h("div", { className: "flex items-center gap-3" },
+        h("h2", { className: "text-lg font-medium" }, profile),
+        h("button", { type: "button", className: buttonClass, disabled: busy, onClick: () => load() }, "Refresh history")),
+      h(ProfileControls, { profile, historyChanged: () => load() }),
+      turn && h(HistoryArtifact, { key: turn + "/" + artifact, turn, kind: artifact }),
+      error && h("p", { role: "alert" }, "Profile history is unavailable."),
+      data ? h(SDK.React.Fragment, null,
+        !data.schedule_available && h("p", null, "Schedule unavailable. Showing day groups."),
+        data.turns.length ? historyRows(data.turns, data.hour_groups, profile) :
+          h("p", null, "No turns have been recorded."),
+        data.next && h("button", { type: "button", className: buttonClass, disabled: busy,
+          onClick: () => load(data.next) }, "Load older turns"))
+        : busy && h("p", { role: "status" }, "Loading profile history…"));
+  }
+
+  function Profiles({ route }) {
+    const [data, setData] = useState(null);
+    const [failed, setFailed] = useState(false);
+    useEffect(() => {
+      let active = true;
+      SDK.fetchJSON(historyURL + "/profiles").then(
+        (result) => { if (active) setData(result); },
+        () => { if (active) setFailed(true); },
+      );
+      return () => { active = false; };
+    }, []);
+    if (failed) return h("p", { role: "alert" }, "Profiles are unavailable.");
+    if (!data) return h("p", { role: "status" }, "Loading profiles…");
+    const profile = route?.[1] || data.profiles[0];
+    const names = [...new Set([...data.profiles, ...(profile ? [profile] : [])])].sort();
+    return profile ? h("div", { className: "space-y-3" },
+      select("Profile", profile, names.map((name) => [name, name]), (name) => { window.location.hash = profileRoute(name); }),
+      h(ProfilePage, { key: profile, profile, route })) : h("p", null, "No profiles are configured.");
+  }
+
+  const tabs = [["settings", "Settings", Settings], ["cards", "Cards", Cards], ["cron", "Cron", Cron],
+    ["profiles", "Profiles", Profiles]];
+
+  function currentTab(route) {
+    if (route) return "profiles";
+    const name = window.location.hash.slice(1);
+    return tabs.some(([key]) => key === name) ? name : "settings";
+  }
+
   function Workflow() {
-    const [tab, setTab] = useState("settings");
-    const tabs = [["settings", "Settings"], ["cards", "Cards"]];
+    const [route, setRoute] = useState(historyRoute);
+    const [tab, setTab] = useState(() => currentTab(historyRoute()));
+    useEffect(() => {
+      function sync() {
+        const next = historyRoute();
+        setRoute(next);
+        setTab(currentTab(next));
+      }
+      window.addEventListener("hashchange", sync);
+      return () => window.removeEventListener("hashchange", sync);
+    }, []);
+
+    function open(name) {
+      if (name !== "profiles" || !route) {
+        window.location.hash = name;
+        setRoute(null);
+      }
+      setTab(name);
+    }
+
     function activate(event, index) {
-      const target = { ArrowLeft: 1 - index, ArrowRight: 1 - index, Home: 0, End: 1 }[event.key];
+      const target = {
+        ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        ArrowRight: (index + 1) % tabs.length,
+        Home: 0, End: tabs.length - 1,
+      }[event.key];
       if (target === undefined) return;
       event.preventDefault();
-      setTab(tabs[target][0]);
-      document.getElementById("workflow-" + tabs[target][0] + "-tab").focus();
+      const name = tabs[target][0];
+      open(name);
+      document.getElementById("workflow-" + name + "-tab").focus();
     }
+
+    const Page = tabs.find(([name]) => name === tab)[2];
     return h("section", { className: "space-y-4 p-4" },
       h("h1", { className: "text-2xl font-semibold" }, "Workflow"),
       h("div", { role: "tablist", "aria-label": "Workflow", className: "flex gap-2" },
@@ -272,11 +907,10 @@
           className: buttonClass + (tab === name ? " font-semibold underline" : ""),
           "aria-selected": tab === name, tabIndex: tab === name ? 0 : -1,
           "aria-controls": "workflow-" + name + "-panel",
-          onClick: () => setTab(name), onKeyDown: (event) => activate(event, index),
+          onClick: () => open(name), onKeyDown: (event) => activate(event, index),
         }, label))),
-      tab === "cards" ? h("div", { id: "workflow-cards-panel", role: "tabpanel", "aria-labelledby": "workflow-cards-tab" }, h(Cards)) :
-        h("div", { id: "workflow-settings-panel", role: "tabpanel", "aria-labelledby": "workflow-settings-tab" },
-          h(Settings)));
+      h("div", { id: "workflow-" + tab + "-panel", role: "tabpanel", "aria-labelledby": "workflow-" + tab + "-tab" },
+        h(Page, { route })));
   }
 
   window.__HERMES_PLUGINS__.register("hermes-kanban-workflow", Workflow);

@@ -250,7 +250,7 @@ def api(path, bearer, payload=None, *, method=None):
                       data=None if payload is None else json.dumps(payload).encode(),
                       headers={
                           "Accept": "application/vnd.github+json",
-                          "Authorization": f"Bearer {bearer}",
+                          **({"Authorization": f"Bearer {bearer}"} if bearer else {}),
                           "Content-Type": "application/json",
                           "User-Agent": "hermes-kanban-app",
                           "X-GitHub-Api-Version": "2022-11-28",
