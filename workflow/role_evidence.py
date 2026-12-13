@@ -543,6 +543,65 @@ def conflict_handoff(args):
     }
 
 
+def field_service_run_receipts(run):
+    metadata = run.metadata or {}
+    candidate = metadata.get("candidate_sha")
+    receipts = metadata.get("artifact_receipts")
+    error = "The handoff and independent verdict must pin the reviewed candidate and complete attachment receipts"
+    if not isinstance(candidate, str) or not SHA.fullmatch(candidate) or not isinstance(receipts, list) or not receipts:
+        raise WorkflowError(error)
+    pinned = {}
+    for receipt in receipts:
+        if not isinstance(receipt, dict):
+            raise WorkflowError(error)
+        attachment, digest, size = (receipt.get(key) for key in ("attachment_id", "sha256", "size"))
+        if (type(attachment) is not int or attachment < 1 or attachment in pinned
+                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or type(size) is not int or size < 0):
+            raise WorkflowError(error)
+        pinned[attachment] = {"sha256": digest, "size": size}
+    ids = metadata.get("artifact_attachment_ids", list(pinned))
+    if (not isinstance(ids, list) or any(type(item) is not int for item in ids)
+            or sorted(ids) != sorted(pinned)):
+        raise WorkflowError(error)
+    return candidate, pinned
+
+
+def field_service_prior_evidence(attachments, events, request, handoff, review, home, evidence):
+    candidate, receipts = field_service_run_receipts(handoff)
+    if (candidate, receipts) != field_service_run_receipts(review):
+        raise WorkflowError("The handoff and independent verdict pin different candidates or attachment receipts")
+    expected = {attachment: receipt["sha256"] for attachment, receipt in receipts.items()}
+    supplied = {int(selector): digest for selector, digest in evidence}
+    if supplied != expected or len(supplied) != len(evidence):
+        raise WorkflowError("Supplied evidence must exactly match all reviewed attachment pins")
+
+    items = {item.id: item for item in attachments}
+    for attachment, receipt in receipts.items():
+        item = items.get(attachment)
+        if item is None or item.size != receipt["size"] or not attachment_matches(vars(item), receipt, home):
+            raise WorkflowError("A reviewed attachment is missing or changed")
+        # Native attachment events have no attachment ID. Require unique
+        # metadata on both sides and an event before the request by event ID,
+        # which also orders events recorded in the same second.
+        payload = {"filename": item.filename, "size": item.size, "by": item.uploaded_by}
+        matches = [event for event in events if event.kind == "attached" and event.payload == payload
+                   and event.created_at == item.created_at]
+        if (len(matches) != 1 or matches[0].id >= request.id
+                or sum((other.filename, other.size, other.uploaded_by, other.created_at)
+                       == (item.filename, item.size, item.uploaded_by, item.created_at)
+                       for other in attachments) != 1):
+            raise WorkflowError("A reviewed attachment has no unique pre-review board receipt")
+    paths = sorted(items[attachment].stored_path for attachment in receipts)
+    for run in (handoff, review):
+        if "artifacts" in run.metadata and run.metadata["artifacts"] != []:
+            declared = run.metadata["artifacts"]
+            if (not isinstance(declared, list) or any(not isinstance(path, str) for path in declared)
+                    or sorted(declared) != paths):
+                raise WorkflowError("The reviewed attachment receipts do not account for all declared artifacts")
+    return candidate, expected
+
+
 def archived_field_service_handoff(database, home, args):
     from hermes_cli import kanban_db as board
 
@@ -572,6 +631,8 @@ def archived_field_service_handoff(database, home, args):
         events = board.list_events(db, task.id)
         if not runs or any(run.ended_at is None for run in runs):
             raise WorkflowError("The card has no settled run history")
+        if any(run.metadata is not None and not isinstance(run.metadata, dict) for run in runs):
+            raise WorkflowError("The card has invalid run metadata")
         if any((run.metadata or {}).get(name) for run in runs
                for name in ("pr_url", "pull_requests", "approved_prs", "evidence_draft")):
             raise WorkflowError("PR release work is outside archived local-only preflight")
@@ -596,17 +657,12 @@ def archived_field_service_handoff(database, home, args):
                 or (claims[0].payload or {}).get("source_status") != "review"):
             raise WorkflowError("The original implementer or independent reviewer is ambiguous")
 
-        attachments = {item.id: item for item in board.list_attachments(db, task.id)}
-        verified = {}
-        for selector, digest in args.evidence:
-            item = attachments.get(int(selector))
-            if (item is None or item.id in verified or not re.fullmatch(r"[0-9a-f]{64}", digest)
-                    or not attachment_matches(vars(item), {"sha256": digest, "size": item.size}, home)):
-                raise WorkflowError("The pinned prior evidence is missing, changed, or ambiguous")
-            verified[item.id] = digest
+        candidate, verified = field_service_prior_evidence(
+            board.list_attachments(db, task.id), events, request, handoff, review, home, args.evidence,
+        )
     return {"card": task.id, "issue": args.issue, "local": local, "previous_upstream": previous,
             "upstream": args.upstream, "implementer": handoff.profile, "reviewer": review.profile,
-            "review_run": review.id, "evidence": verified}
+            "review_run": review.id, "candidate_sha": candidate, "evidence": verified}
 
 
 def field_service_preflight(args):
