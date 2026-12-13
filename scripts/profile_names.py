@@ -4,6 +4,7 @@
 import re
 
 
+LOCAL_SOUL = ".workflow-local-soul"
 PROFILE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 
 

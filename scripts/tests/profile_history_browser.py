@@ -132,6 +132,7 @@ def check_native_hooks(home, hermes, root, env):
     plugin.mkdir(parents=True)
     (plugin / "__init__.py").write_bytes((ROOT / "workflow/role_plugin.py").read_bytes())
     (plugin / "plugin.yaml").write_bytes((ROOT / "workflow/role-plugin.yaml").read_bytes())
+    (plugin / "comment_text.py").write_bytes((ROOT / "workflow/comment_text.py").read_bytes())
     with local_provider() as provider:
         config.write_text(yaml.safe_dump({
             "plugins": {"enabled": ["hermes-kanban-role"]},
@@ -160,7 +161,8 @@ def check_native_hooks(home, hermes, root, env):
     print("Installed Hermes hooks recorded completed manual and scheduled turns.", flush=True)
 
 
-def check_browser(endpoint, turn, previous, url):
+@contextmanager
+def browser_evaluator(endpoint):
     with connect(endpoint, proxy=None, open_timeout=25) as client:
         sequence = 0
 
@@ -168,13 +170,18 @@ def check_browser(endpoint, turn, previous, url):
             nonlocal sequence
             sequence += 1
             client.send(json.dumps({"id": sequence, "method": "Runtime.evaluate",
-                                    "params": {"expression": expression, "returnByValue": True}}))
+                                    "params": {"expression": expression, "returnByValue": True, "awaitPromise": True}}))
             while True:
                 result = json.loads(client.recv(timeout=20))
                 if result.get("id") == sequence:
                     assert "exceptionDetails" not in result["result"], result
                     return result["result"]["result"].get("value")
 
+        yield evaluate
+
+
+def check_browser(endpoint, turn, previous, url):
+    with browser_evaluator(endpoint) as evaluate:
         poll(lambda: evaluate("!!document.getElementById('workflow-profiles-tab')"))
         evaluate("document.getElementById('workflow-profiles-tab').click()")
         route = f"#profile/renamed-audit/{turn}"

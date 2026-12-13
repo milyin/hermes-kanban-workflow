@@ -2,6 +2,7 @@
 # Copyright (c) 2026
 
 import ast
+from contextlib import contextmanager
 from difflib import SequenceMatcher
 import fcntl
 from fnmatch import fnmatchcase
@@ -15,7 +16,7 @@ import sys
 import tempfile
 from urllib.parse import urlencode
 
-from deployment import deployment_home, installation_lock, source_checkout
+from deployment import UNINSTALLED, deployment_home, installation_lock, source_checkout
 from project import github_repo
 from template_guard import protect, protect_if_deployed, tracked_paths
 
@@ -86,7 +87,7 @@ def validate_upstream(repository, remote, source, tracking, kind):
         raise ValueError(f"The {kind} branch must track a branch on a configured Git remote: {repository}")
 
 
-def upstream_settings(template, current_branch, installation_name):
+def upstream_settings(template, current_branch, installation_name, *, save=True):
     saved = git(template, "config", "--local", "--get", UPSTREAM_KEY, check=False)
     if saved.returncode == 0:
         settings = json.loads(saved.stdout)
@@ -104,7 +105,7 @@ def upstream_settings(template, current_branch, installation_name):
         raise ValueError("The template repository has an invalid installation branch.")
     if current_branch != branch and revision(template, f"refs/heads/{branch}"):
         raise ValueError(f"Switch the template checkout to {branch} before updating.")
-    if saved.returncode != 0:
+    if saved.returncode != 0 and save:
         git(template, "config", "--local", UPSTREAM_KEY, json.dumps(settings))
     return settings
 
@@ -284,7 +285,37 @@ def publication_token(home, checkout, repository, head, previous, *required_perm
                          f"({', '.join(permissions)}). See doc/GITHUB_APP.md. {error}") from None
 
 
-def push_publication(checkout, repository, branch, head, token):
+UNCONFIRMED_REF = object()
+
+
+class PublicationRefChanged(ValueError):
+    """The confirmed target moved or the proposed update is not a fast-forward."""
+
+
+def push_publication_ref(checkout, send, url, branch, head, expected_head):
+    ref = f"refs/heads/{branch}"
+    if expected_head is UNCONFIRMED_REF:
+        send("push", "--no-follow-tags", "--", url, f"{head}:{ref}")
+        return
+    if expected_head is not None and not ancestor(checkout, expected_head, head):
+        raise PublicationRefChanged("The draft would not advance the confirmed branch. Reconcile it and preview again.")
+    # Git checks the explicit lease against the advertised ref and the remote verifies the
+    # advertised old value during the ref transaction. The ancestry check preserves fast-forward only.
+    try:
+        output = send("push", "--porcelain", "--no-follow-tags", f"--force-with-lease={ref}:{expected_head or ''}",
+                      "--", url, f"{head}:{ref}")
+    except (ValueError, subprocess.SubprocessError) as error:
+        advertised = send("ls-remote", "--refs", "--", url, ref)
+        if (advertised.partition("\t")[0] or None) != expected_head:
+            raise PublicationRefChanged("The confirmed remote branch changed. Preview the push again.") from error
+        raise
+    # Git can skip the lease when no ref update is needed. A concurrent writer
+    # reaching the same head still invalidates confirmation before we touch a PR.
+    if expected_head != head and any(line.startswith("=\t") for line in output.splitlines()):
+        raise PublicationRefChanged("The confirmed remote branch changed. Preview the push again.")
+
+
+def push_publication(checkout, repository, branch, head, token, *, expected_head=UNCONFIRMED_REF):
     from github_app import git_env, git_read, run
     from profile_github import git_environment
 
@@ -296,16 +327,17 @@ def push_publication(checkout, repository, branch, head, token):
         run(["git", "init", "--bare", "--template=", directory], env=env)
         env = git_environment(env, token, url)
         env.update(GIT_OBJECT_DIRECTORY=objects, GIT_ALLOW_PROTOCOL="https", GH_TOKEN=token)
-        run(["git", "-C", directory, "push", "--no-follow-tags", "--", url, f"{head}:refs/heads/{branch}"],
-            env=env)
+        push_publication_ref(checkout, lambda *args: run(["git", "-C", directory, *args], env=env, capture=True),
+                             url, branch, head, expected_head)
 
 
-def publish_pull_request(checkout, home, upstream, head, remote, source, branch, describe):
+def publish_pull_request(checkout, home, upstream, head, remote, source, branch, describe, *, draft_only=False,
+                         expected_head=UNCONFIRMED_REF):
     from github_app import GitHubError, api
 
     diff = git(checkout, "diff", "--quiet", "--no-ext-diff", "--no-textconv", upstream, head, "--", check=False)
     if diff.returncode == 0:
-        return
+        return {"head": head, "draft": None} if draft_only else None
     if diff.returncode != 1:
         diff.check_returncode()
 
@@ -328,15 +360,34 @@ def publish_pull_request(checkout, home, upstream, head, remote, source, branch,
                      if pr["head"]["ref"] == branch and pr["base"]["ref"] == base
                      and (pr["head"]["repo"] or {}).get("full_name", "").casefold() == repository), None)
 
+    def readback(pr):
+        if not pr or pr.get("draft") is not True or pr["head"]["sha"] != head or receipt not in (pr["body"] or ""):
+            raise ValueError("Field Service could not verify the draft and its published head.")
+        url = f"https://github.com/{repository}/pull/{int(pr['number'])}"
+        return {"draft": url, "head": head}
+
     pr = find_open_pr()
     receipt = f"<!-- hermes-field-service:{head} -->"
+    if draft_only and pr and pr.get("draft") is not True:
+        raise ValueError("The open Field Service pull request must be a draft before publishing revisions.")
     if pr and pr["head"]["sha"] == head and receipt in (pr["body"] or ""):
+        if expected_head is not UNCONFIRMED_REF:
+            if expected_head != head:
+                raise PublicationRefChanged("The confirmed remote branch changed. Preview the push again.")
+            push_publication(checkout, repository, branch, head, token, expected_head=expected_head)
         git(checkout, "update-ref", PUBLICATION_REF, head)
         print(f"Workflow pull request: {pr['html_url']}")
-        return
+        return readback(pr) if draft_only else None
     title, body = describe(checkout, upstream, head)
     changes = {"title": title, "body": body.rstrip() + f"\n\n{receipt}\n"}
-    push_publication(checkout, repository, branch, head, token)
+    if draft_only:
+        pr = find_open_pr()
+        if pr and pr.get("draft") is not True:
+            raise ValueError("The open Field Service pull request must be a draft before updating it.")
+    if expected_head is UNCONFIRMED_REF:
+        push_publication(checkout, repository, branch, head, token)
+    else:
+        push_publication(checkout, repository, branch, head, token, expected_head=expected_head)
     git(checkout, "update-ref", PUBLICATION_REF, head)
     if pr is None:
         try:
@@ -344,13 +395,17 @@ def publish_pull_request(checkout, home, upstream, head, remote, source, branch,
         except GitHubError as error:
             if error.status != 422 or (pr := find_open_pr()) is None:
                 raise
+            if draft_only and pr.get("draft") is not True:
+                raise ValueError("The open Field Service pull request must be a draft before updating it.")
             api(f"{endpoint}/{pr['number']}", token, changes, method="PATCH")
     else:
         api(f"{endpoint}/{pr['number']}", token, changes, method="PATCH")
     print(f"Workflow pull request: {pr['html_url']}")
+    return readback(find_open_pr()) if draft_only else None
 
 
-def run_update(template, root, home, *, downstream, describe=None, keep_local=(), approve_command=None):
+def run_update(template, root, home, *, downstream, describe=None, keep_local=(), approve_command=None,
+               expected_upstream=None, expected_tree=None, quiet=False):
     from runtime_sources import capture_runtime
     from upgrade_configuration import approval_args, reconcile_upgrade
 
@@ -366,6 +421,8 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
     settings = upstream_settings(template, checkout_branch, installation_id(home))
     remote, source, tracking, branch = (settings[key] for key in ("remote", "source", "tracking", "branch"))
     upstream = fetch_upstream(template, remote, source, tracking, head, checkout_branch)
+    if expected_upstream is not None and upstream != expected_upstream:
+        raise ValueError("The inbound revision changed. Preview the pull again.")
 
     saved = revision(template, SOURCE_REF)
     pending = revision(template, PENDING_REF)
@@ -377,6 +434,10 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
         previously_installed = baseline
         git(template, "update-ref", INSTALLED_REF, previously_installed)
     captured = capture_runtime(template, home, baseline, also_installed=pending or None)
+    if expected_tree is not None and git(template, "rev-parse", captured + "^{tree}").stdout.strip() != expected_tree:
+        raise ValueError("Managed runtime edits changed. Preview the pull again.")
+    if (home / UNINSTALLED).exists() or (home / UNINSTALLED).is_symlink():
+        raise ValueError("Workflow is uninstalled.")
     if revision(template, captured) != captured:
         raise ValueError("Could not verify the captured runtime source commit.")
     git(template, "update-ref", SOURCE_REF, captured)
@@ -415,7 +476,7 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
             raise ValueError("The updated workflow has no regular install.sh file.")
         git(template, "update-ref", PENDING_REF, installed)
         result = subprocess.run(["bash", str(installer), "update", *approval_args(approve_command)],
-                                env={**os.environ, UPDATE_ENV: installed}, cwd=root)
+                                env={**os.environ, UPDATE_ENV: installed}, cwd=root, capture_output=quiet)
         if result.returncode:
             return result.returncode
         if revision(template) != installed:
@@ -434,19 +495,32 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
     return 0
 
 
+@contextmanager
+def template_lease(template, home, *, blocking=True):
+    if template != source_checkout(home):
+        raise ValueError("Field Service requires the workflow source inside the Hermes runtime.")
+    if Path(git(template, "rev-parse", "--show-toplevel").stdout.strip()).resolve() != template:
+        raise ValueError(f"The template directory must be a Git checkout root: {template}")
+    if not home.is_dir() or home.is_symlink():
+        raise ValueError("The deployment is unavailable.")
+    lease = git_path(template, "hermes-template-update.lock")
+    fd = os.open(lease, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "a") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode) or os.fstat(file.fileno()).st_nlink != 1:
+            raise ValueError("Invalid Field Service lock file.")
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+
+
 def update(template, root, *, downstream, describe=None, keep_local=(), on_conflict=None, approve_command=None):
     template, root = Path(template).resolve(), Path(root).resolve()
     try:
-        if template != source_checkout(deployment_home(root)):
-            raise ValueError("Field Service requires the workflow source inside the Hermes runtime.")
-        if Path(git(template, "rev-parse", "--show-toplevel").stdout.strip()).resolve() != template:
-            raise ValueError(f"The template directory must be a Git checkout root: {template}")
         home = deployment_home(root)
-        if not home.is_dir() or home.is_symlink():
-            raise ValueError(f"There is no Hermes deployment bound to {root}.")
-        lock = git_path(template, "hermes-template-update.lock")
-        with lock.open("a") as lease:
-            fcntl.flock(lease, fcntl.LOCK_EX)
+        with template_lease(template, home):
             try:
                 return run_update(template, root, home, downstream=downstream, describe=describe, keep_local=keep_local,
                                   approve_command=approve_command)

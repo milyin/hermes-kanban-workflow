@@ -309,9 +309,22 @@ def run_element(element, home, env):
     return execute_element(element, home, env, scheduled=True)["summary"]
 
 
-def run_due(jobs, state_path, now, zone, run):
+def profiles_busy(home, elements):
+    for profile in {item["profile"] for item in elements if item["enabled"]}:
+        with schedule_lock(home, profile) as lease:
+            if lease is None:
+                return True
+    return False
+
+
+def run_due(jobs, state_path, now, zone, run, *, defer=None):
     state = load(state_path, {})
-    if not isinstance(state, dict) or any(type(slot) is not int for slot in state.values()):
+    if not isinstance(state, dict) or any(
+        type(slots) is not int and (
+            not isinstance(slots, list) or not slots or any(type(slot) is not int for slot in slots)
+            or slots != sorted(set(slots))
+        ) for slots in state.values()
+    ):
         raise ValueError(f"Invalid cron state at {state_path}")
     failed = False
     boundary = datetime.fromtimestamp(int(now) + 1, zone)
@@ -320,20 +333,35 @@ def run_due(jobs, state_path, now, zone, run):
             continue
         slot = int(croniter(job["schedule"], boundary).get_prev(float))
         previous = state.get(name)
-        if previous is not None and slot <= previous:
-            continue
-        state[name] = slot
-        save(state_path, state)
+        pending = list(previous) if isinstance(previous, list) else []
+        latest = pending[-1] if pending else previous
         if previous is None and now - slot >= POLL_SECONDS:
+            state[name] = slot
+            save(state_path, state)
             continue
-        for key, element in job["elements"].items():
-            if element["enabled"]:
-                label = f"{name}/{key} ({element['profile']})"
-                try:
-                    print(f"{label}\n{run(element).strip()}", flush=True)
-                except (WorkflowError, OSError, ValueError, WebSocketException) as error:
-                    print(f"{label} failed: {error}", flush=True)
-                    failed = True
+        if latest is None or slot > latest:
+            pending.append(slot)
+        if not pending or pending[0] > now:
+            continue
+        if defer is not None and defer(job["elements"].values()):
+            if pending != previous:
+                state[name] = pending
+                save(state_path, state)
+            continue
+        # Keep each admitted but deferred occurrence until its launch is checkpointed.
+        # The integer format still records a job with no pending occurrences.
+        while pending and pending[0] <= now:
+            occurrence = pending.pop(0)
+            state[name] = pending or occurrence
+            save(state_path, state)
+            for key, element in job["elements"].items():
+                if element["enabled"]:
+                    label = f"{name}/{key} ({element['profile']})"
+                    try:
+                        print(f"{label}\n{run(element).strip()}", flush=True)
+                    except (WorkflowError, OSError, ValueError, WebSocketException) as error:
+                        print(f"{label} failed: {error}", flush=True)
+                        failed = True
     return int(failed)
 
 
@@ -384,7 +412,8 @@ def main():
             jobs = effective_jobs(code, project)
             zone, _ = cron_timezone(env)
             return run_due(jobs, runtime / "proxy-cron-state.json", time.time(), zone,
-                           lambda element: run_element(element, home, env)) or int(failure)
+                           lambda element: run_element(element, home, env),
+                           defer=lambda elements: profiles_busy(home, elements)) or int(failure)
     except (OSError, KeyError, ValueError, WorkflowError, WebSocketException) as error:
         context = "Codex quota" if args.quota_text else "Kanban cron"
         parser.exit(1, f"{context}: {error}\n")

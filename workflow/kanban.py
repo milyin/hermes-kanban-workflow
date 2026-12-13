@@ -127,10 +127,10 @@ def cmd_install(args):
         raise WorkflowError("Run install.sh from the workflow template checkout")
     sys.path.insert(0, str(installer_modules))
     try:
-        from profile_names import installed_profile_names, profile_directory
+        from profile_names import LOCAL_SOUL, installed_profile_names, profile_directory
         from project_policy import read_yaml
         from runtime_packages import (DASHBOARD_PLUGIN, DASHBOARD_ROOT, SKILL_ROOTS, check_parents, deploy, distribution_yaml,
-                                      prepare, profile_distributions, write_atomic)
+                                      info, prepare, profile_distributions, read_file, write_atomic)
     finally:
         sys.path.pop(0)
     distributions = profile_distributions(home)
@@ -150,7 +150,15 @@ def cmd_install(args):
     for profile in distributions:
         directory = destination / "profiles" / profile
         write_file(directory / "distribution.yaml", distribution_yaml(profile))
-        write_atomic(directory / "SOUL.md", (SOURCE / f"{profile}.md").read_bytes(), 0o600)
+        live = profile_directory(home, profile) / "SOUL.md"
+        check_parents(home, live)
+        marker = live.with_name(LOCAL_SOUL)
+        if info(marker) is not None:
+            read_file(marker)
+            content, _ = read_file(live)
+        else:
+            content = (SOURCE / f"{profile}.md").read_bytes()
+        write_atomic(directory / "SOUL.md", content, 0o600)
         command(["hermes", "profile", "install", str(directory), "--force", "--yes"], env=env)
 
     deploy(packages)

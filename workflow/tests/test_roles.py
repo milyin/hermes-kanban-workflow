@@ -225,30 +225,54 @@ class RolesTest(unittest.TestCase):
                     role_evidence.all_reviewed_prs(card)
                 pull.assert_not_called()
 
-    def test_conflict_handoff_requires_reviewed_head_and_approved_live_base(self):
+    def test_conflict_rework_requires_reviewed_head_and_approved_live_base(self):
         card = reviewed_card()
+        card["task"]["title"] = "Test release"
         card["runs"][1]["metadata"]["pull_requests"][0].update(head_sha=HEAD, base_branch="develop")
-        args = SimpleNamespace(card="t_a", url=URL)
-        candidate = {"headRefOid": HEAD, "baseRefName": "develop", "state": "OPEN", "mergeable": "CONFLICTING"}
+        args = role_evidence.parser().parse_args(["rework-conflict", "t_a", URL])
+        candidate = {"headRefOid": HEAD, "headRefName": "feature", "baseRefName": "develop", "state": "OPEN",
+                     "mergeable": "CONFLICTING", "isDraft": True, "reviewDecision": None}
         with patch.object(role_evidence, "policy", return_value=MANIFEST), patch.object(role_evidence, "show", return_value=card), \
                 patch.object(role_evidence, "references_db", return_value=Path("/fixture/kanban.db")), \
+                patch.object(role_evidence, "record_rework"), patch.object(role_evidence, "gh_api", return_value=[]), \
                 patch.object(role_evidence, "pull_request") as pull:
+            stale = role_evidence.parser().parse_args(["rework", "--head", OLD_HEAD, "t_a", URL])
+            with self.assertRaisesRegex(WorkflowError, "differs from the current independent acceptance"):
+                stale.handler(stale)
+            pull.assert_not_called()
             for changes in ({"headRefOid": OLD_HEAD}, {"mergeable": "UNKNOWN"}, {"state": "MERGED"},
                             {"baseRefName": "main"}):
                 with self.subTest(changes=changes):
                     pull.return_value = ("example/project", "42", {**candidate, **changes})
                     with self.assertRaises(WorkflowError):
-                        role_evidence.conflict_handoff(args)
+                        args.handler(args)
             pull.return_value = ("example/project", "42", candidate)
-            result = role_evidence.conflict_handoff(args)
-            self.assertEqual(("merge_conflict", 2, "developer"),
+            result = args.handler(args)
+            self.assertEqual(("rework_prepared", 2, "developer"),
                              (result["status"], result["review_run_id"], result["implementer"]))
             self.assertIn(f"example/project#42 at {HEAD}", result["reason"])
             card["task"]["workspace_kind"] = "worktree"
             pull.reset_mock()
-            with self.assertRaisesRegex(WorkflowError, "new scratch card"):
-                role_evidence.conflict_handoff(args)
+            with self.assertRaisesRegex(WorkflowError, "needs a scratch workspace"):
+                args.handler(args)
             pull.assert_not_called()
+
+    def test_rework_pins_approval_from_a_previous_independent_acceptance(self):
+        card = reviewed_card()
+        previous = reviewed_card()
+        previous["runs"][0]["metadata"]["approved_prs"][URL] = OLD_HEAD
+        for event in card["events"]:
+            event["run_id"] += 2
+        for run in card["runs"]:
+            run["id"] += 2
+        card["runs"].extend(previous["runs"])
+        card["events"][:0] = previous["events"]
+        unrelated = review(sha="c" * 40, review_id=2)
+        self.assertEqual({"id": 1, "head": OLD_HEAD, "operator": "operator"}, role_evidence.rework_approval(
+            card, URL, HEAD, [review(sha=OLD_HEAD), unrelated], "operator"))
+        self.assertIsNone(role_evidence.rework_approval(card, URL, HEAD, [unrelated], "operator"))
+        self.assertEqual({"id": 3, "head": HEAD, "operator": "operator"}, role_evidence.rework_approval(
+            card, URL, HEAD, [review(sha=OLD_HEAD), unrelated, review("DISMISSED", review_id=3)], "operator"))
 
     def test_stacked_candidate_needs_fresh_final_base_evidence(self):
         card = reviewed_card()
