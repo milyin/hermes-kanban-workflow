@@ -15,6 +15,7 @@ import role_evidence
 import role_plugin
 import roles
 import worker
+import workprompts
 from codex_session import WorkflowError
 from repository import git
 from worker_contract import card_links
@@ -94,6 +95,107 @@ class WorkerDeadlineTest(unittest.TestCase):
                 self.assertEqual("ready", launcher.wait()["status"])
             self.assertIsNone(launcher.hooks[0]("kanban_block", {"task_id": "t_a"}))
             launcher.launch.assert_called_once()
+
+
+@unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")
+class BoardDispositionReplayTest(unittest.TestCase):
+    def test_two_passes_route_stalls_and_preserve_owned_waits(self):
+        # Script the Coordinator's decisions against disposable board and memory stores.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.dict(os.environ, {"HERMES_HOME": str(root / "home")}):
+                self.replay(root)
+
+    def replay(self, root):
+        project = workprompts.initialize(root / "project")
+        database = root / "board.db"
+        profile = "coordinator"
+        fact = "board-checkpoint-test"
+        with kanban_db_connect.connect_closing(db_path=database) as db:
+            parent = board.create_task(db, title="Completed prerequisite", workspace_kind="scratch")
+            self.assertTrue(board.complete_task(db, parent, summary="Prerequisite met", fire_lifecycle_hook=False))
+            checkout = root / "checkout"
+            checkout.mkdir()
+            saved_work = checkout / "saved.txt"
+            saved_work.write_text("unfinished synthetic change\n")
+            parked = board.create_task(db, title="Saved implementation", body=BODY,
+                                       assignee="developer", parents=[parent],
+                                       workspace_kind="dir", workspace_path=str(checkout),
+                                       completion_contract="local-only")
+            for failure in ("Synthetic keepalive error", "Synthetic deadline exhaustion"):
+                run = board.claim_task(db, parked, expect_assignee="developer")
+                self.assertTrue(board.block_task(db, parked, reason=failure, expected_run_id=run.current_run_id))
+                if failure == "Synthetic keepalive error":
+                    self.assertTrue(board.unblock_task(db, parked))
+            self.assertEqual("triage", board.get_task(db, parked).status)
+            settled_runs = [run.id for run in board.list_runs(db, parked)]
+
+            healthy = board.create_task(db, title="Scheduled validation", assignee="developer")
+            self.assertTrue(board.schedule_task(db, healthy, until="2099-01-01T10:00:00Z"))
+            healthy_event = board.list_events(db, healthy)[-1]
+            stalled = board.create_task(db, title="Awaiting dispatch", assignee="developer")
+            stalled_event = board.list_events(db, stalled)[-1]
+            operator_hold = board.create_task(db, title="Needs repository access", assignee="developer")
+
+            # First pass: route the recovered implementation and the verified operator prerequisite.
+            self.assertTrue(board.specify_triage_task(db, parked))
+            resumed = board.claim_task(db, parked, expect_assignee="developer")
+            self.assertEqual(str(checkout), resumed.workspace_path)
+            self.assertEqual("unfinished synthetic change\n", saved_work.read_text())
+            self.assertTrue(board.request_review(db, parked, summary="Synthetic checkpoint verified",
+                                                reviewer="reviewer", expected_run_id=resumed.current_run_id))
+            self.assertEqual("review", board.get_task(db, parked).status)
+            self.assertEqual("reviewer", board.get_task(db, parked).assignee)
+            self.assertEqual([parent], board.parent_ids(db, parked))
+            self.assertTrue(set(settled_runs).issubset(run.id for run in board.list_runs(db, parked)))
+            with patch.object(roles, "references_db", return_value=database), \
+                    patch.object(roles, "policy", return_value={"board": "test"}):
+                held = roles.escalate(SimpleNamespace(
+                    action="escalate", card=operator_hold, profile=profile,
+                    question="Grant the deployment App access to the required repository.",
+                    recommendation="Grant access to that repository only.",
+                    after_reply="Verify access and return this card to its implementer.",
+                ))
+            self.assertTrue(held["blocked"])
+            self.assertTrue(held["task"]["title"].startswith(roles.MARKER))
+            self.assertIn("Verify access and return this card", board.list_comments(db, operator_hold)[-1].body)
+            healthy_row = f"{healthy} | scheduled | developer | event {healthy_event.id} | wake 2099-01-01 10:00 UTC"
+            stalled_row = f"{stalled} | ready | developer | event {stalled_event.id} | claim by next pass"
+            review_row = f"{parked} | review | reviewer | run {resumed.current_run_id} | independent decision"
+            hold_row = f"{operator_hold} | blocked | operator | access required | verify grant, then unblock"
+            revision = workprompts.edit_memory(
+                project, profile, expected_commit=workprompts.prompt_commit(project),
+                facts={fact: "\n".join([healthy_row, stalled_row, review_row, hold_row])}, escalations={},
+            )
+
+        # Next pass: reopen both stores and compare the overdue claim and the deliberate wait.
+        with kanban_db_connect.connect_closing(db_path=database) as db:
+            prior = workprompts.read_memory(project, profile, revision)["facts"][fact]
+            self.assertIn(healthy_row, prior)
+            self.assertIn(stalled_row, prior)
+            self.assertEqual(healthy_event.id, board.list_events(db, healthy)[-1].id)
+            self.assertEqual("scheduled", board.get_task(db, healthy).status)
+            self.assertEqual(stalled_event.id, board.list_events(db, stalled)[-1].id)
+            self.assertEqual("ready", board.get_task(db, stalled).status)
+            self.assertIsNone(board.latest_run(db, stalled))
+            recovery_source = BODY.replace("/issues/1>", "/issues/2>")
+            recovery = board.create_task(db, title="Repair worker registration", body=recovery_source,
+                                         assignee="runtime-maintainer")
+            self.assertTrue(board.link_tasks(db, recovery, stalled))
+            self.assertEqual("todo", board.get_task(db, stalled).status)
+            self.assertEqual("ready", board.get_task(db, recovery).status)
+            self.assertEqual("runtime-maintainer", board.get_task(db, recovery).assignee)
+            self.assertFalse(board.get_task(db, stalled).title.startswith(roles.MARKER))
+            recovery_row = f"{recovery} | ready | runtime-maintainer | registration diagnosis | claim by next pass"
+            stalled_row = f"{stalled} | todo | developer | recovery {recovery} | wake after repair is verified"
+            revision = workprompts.edit_memory(
+                project, profile, expected_commit=revision,
+                facts={fact: "\n".join([healthy_row, stalled_row, review_row, hold_row, recovery_row])}, escalations={},
+            )
+            checkpoint = workprompts.read_memory(project, profile, revision)["facts"][fact]
+            self.assertIn(healthy_row, checkpoint)
+            self.assertIn(stalled_row, checkpoint)
+            self.assertIn(recovery_row, checkpoint)
 
 
 @unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")
