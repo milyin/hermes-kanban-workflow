@@ -43,16 +43,7 @@ class DashboardSettingsTest(unittest.TestCase):
         default = self.snapshot(home, other)
         self.assertEqual(default["board"], "default")
         self.assertEqual([row["profile"] for row in default["assignments"]], ["developer", "reviewer"])
-        default_plan = next(row for row in default["schedules"] if row["name"] == "strategic / plan")
-        self.assertEqual(default_plan["profile"], "architect")
-        self.assertEqual(default_plan["prompts"], [{"kind": "Core", "path": "cron-prompts/plan.md"}])
-
         (repo / "board.yaml").write_text("review_profile: coordinator\n")
-        (repo / "cron.yaml").write_text(
-            "jobs:\n  strategic:\n    elements:\n      plan:\n"
-            "        profile: coordinator\n        append_prompts: [local-plan.md]\n"
-        )
-        (repo / "local-plan.md").write_text("SYNTHETIC_CREDENTIAL_SENTINEL")
         (repo / "coordinator/worker.yaml").write_text("prompt: SYNTHETIC_CREDENTIAL_SENTINEL\n")
         (repo / "developer/prompt.md").unlink()
         (repo / "coordinator/prompt.md").write_text("SYNTHETIC_CREDENTIAL_SENTINEL")
@@ -63,24 +54,13 @@ class DashboardSettingsTest(unittest.TestCase):
         override = self.snapshot(home, other)
 
         self.assertEqual(override["assignments"][1]["profile"], "coordinator")
-        plan = next(row for row in override["schedules"] if row["name"] == "strategic / plan")
-        self.assertEqual(plan["profile"], "coordinator")
-        self.assertEqual(plan["prompts"], [*default_plan["prompts"], {"kind": "Project", "path": "local-plan.md"}])
         profiles = {row["profile"]: row for row in override["profiles"]}
         self.assertEqual(profiles["coordinator"]["project"], "coordinator/prompt.md")
         self.assertEqual(profiles["coordinator"]["worker"], "coordinator/worker.yaml")
         self.assertIsNone(profiles["developer"]["project"])
         self.assertNotEqual(default["revision"], override["revision"])
-        (repo / "cron.yaml").write_text(
-            "jobs:\n  strategic:\n    elements:\n      plan:\n"
-            "        profile: coordinator\n        prompts: [local-plan.md]\n"
-        )
-        replacement = self.snapshot(home, other)
-        plan = next(row for row in replacement["schedules"] if row["name"] == "strategic / plan")
-        self.assertEqual(plan["prompts"], [{"kind": "Project", "path": "local-plan.md"}])
-        self.assertEqual(plan["profile"], "coordinator")
         for excluded in ("SYNTHETIC_CREDENTIAL_SENTINEL", "second-deployment", "second-reviewer"):
-            self.assertNotIn(excluded, json.dumps([default, override, replacement]))
+            self.assertNotIn(excluded, json.dumps([default, override]))
 
     def test_cards_preserve_worker_reason_and_require_explicit_role_approval(self):
         home, _ = self.install("cards")

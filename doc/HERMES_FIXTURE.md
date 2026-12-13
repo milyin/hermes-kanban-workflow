@@ -46,3 +46,22 @@ jobs:
 Commit these files to the local fixture project. Run the same command with `--scheduled`. After the direct connectivity probe passes, the harness resumes the native proxy, waits for a due Architect request bearing the marker, and checks the scheduler's recorded outcome. It prints the job ID and completion time, pauses the proxy, stops the gateway, and restores the original Architect configuration. On failure, inspect `hermes-fixture-gateway.log` in the deployment directory and the native receipt under `.hermes-local/cron/output/`.
 
 The fixture is a local connectivity and scheduled-delivery check. A scratch Wiki write requires a separate publication test with the project-specific approval and an explicitly authorized GitHub credential.
+
+## Exercise the installed Cron dashboard
+
+Run this check on a fixture host with a provisioned native Hermes virtual
+environment, Node.js, Chromium, and the `playwright-core` package. Point
+`--chromium` at the browser executable and `--playwright` at the Node package
+directory. Run the entire command through your project's fixture supervisor.
+
+```bash
+python3 scripts/cron_dashboard_fixture.py \
+  --chromium /path/to/chrome \
+  --playwright /path/to/node_modules/playwright-core
+```
+
+The check installs the workflow runtime package into disposable homes, starts
+a loopback dashboard, gateway and synthetic model, and drives the Workflow UI
+in Chromium. It verifies the one-off receipt, untouched scheduler bookkeeping,
+and the next real proxy pass. The fixture uses local prompts and deletes the
+temporary deployments at exit.

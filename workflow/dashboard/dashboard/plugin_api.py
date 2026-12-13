@@ -14,15 +14,19 @@ router = APIRouter()
 HOME = Path(__file__).resolve().parents[3]
 
 
-def run_helper(script, *args, data=None):
-    if (HOME / "kanban-workflow/uninstalled").exists():
+def run_helper(script, *args, data=None, timeout=15):
+    marker = HOME / "kanban-workflow/uninstalled"
+    if marker.exists() or marker.is_symlink():
         raise HTTPException(404, "The workflow is uninstalled.")
     try:
+        env = {"PATH": os.environ.get("PATH", os.defpath)}
+        if script == "dashboard_cron.py" and "HERMES_TIMEZONE" in os.environ:
+            env["HERMES_TIMEZONE"] = os.environ["HERMES_TIMEZONE"]
         process = subprocess.run(
             [str(HOME / "workflow-venv/bin/python"), "-E", "-s", "-B",
              str(HOME / "kanban-workflow/code" / script), *args],
-            cwd=HOME, env={"PATH": os.environ.get("PATH", os.defpath)},
-            input=json.dumps(data).encode(), capture_output=True, check=True, timeout=15,
+            cwd=HOME, env=env,
+            input=json.dumps(data).encode(), capture_output=True, check=True, timeout=timeout,
         )
         result = json.loads(process.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -59,3 +63,21 @@ def save_card(card: str, data: dict, request: Request):
 def relaunch_card(card: str, data: dict, request: Request):
     require_operator(request)
     return run_helper("dashboard_cards.py", "relaunch", card, data=data)
+
+
+@router.get("/cron")
+def cron(request: Request):
+    require_operator(request)
+    return run_helper("dashboard_cron.py", timeout=110)
+
+
+@router.put("/cron")
+def save_cron(data: dict, request: Request):
+    require_operator(request)
+    return run_helper("dashboard_cron.py", "save", data=data, timeout=110)
+
+
+@router.post("/cron/run")
+def run_cron(data: dict, request: Request):
+    require_operator(request)
+    return run_helper("dashboard_cron.py", "run", data=data, timeout=960)

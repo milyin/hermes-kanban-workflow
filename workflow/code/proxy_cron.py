@@ -23,7 +23,7 @@ from profile_names import profile_name
 from deployment import UNINSTALLED, environment
 from project_policy import read_yaml
 from roles import (WORKFLOW_TOOLSETS, command, fresh_role_chat, hermes_home, installation_root, load, lock,
-                   private_role_directory, save, scheduled_run, workprompt_repository)
+                   private_role_directory, save, schedule_lock, scheduled_run, workprompt_repository)
 
 
 CONFIG = "cron.yaml"
@@ -270,14 +270,41 @@ def read_quota():
     return quota_windows(result, limit, time.time(), policy)
 
 
-def run_element(element, home, env):
+def validate_config(system, project, staged):
+    jobs = effective_jobs(system, project, project_config=staged)
+    quota_settings(system, project, project_config=staged)
+    return jobs
+
+
+def cron_environment(home):
+    env = {**environment(home.parent, home=home), "HERMES_ENABLE_PROJECT_PLUGINS": "0"}
+    for name in ("HERMES_PROFILE", "HERMES_PROFILE_NAME"):
+        env.pop(name, None)
+    return env
+
+
+def cron_timezone(env):
+    name = env.get("HERMES_TIMEZONE") or json.loads(
+        command(["hermes", "-p", "default", "config", "get", "timezone", "--json"], env=env))
+    return (ZoneInfo(name), name) if name else (tzlocal(), "System local time")
+
+
+def execute_element(element, home, env):
     profile, prompt, toolsets = (element[key] for key in ("profile", "prompt", "toolsets"))
     if element["check_quota"] and not read_quota()["admitted"]:
-        return "Codex quota paused this scheduled run. The proxy will check again on the next scheduled pass."
+        return {"status": "quota", "summary": "Codex quota paused this run."}
     if toolsets is None or BOARD_TOOLSET in toolsets.split(","):
-        return scheduled_run(profile, prompt, toolsets=toolsets)["summary"]
-    with private_role_directory(home) as folder:
-        return fresh_role_chat(profile, Path(folder), prompt, env, toolsets=toolsets, timeout=300)
+        return scheduled_run(profile, prompt, toolsets=toolsets)
+    with schedule_lock(home, profile) as lease:
+        if lease is None:
+            return {"status": "skipped", "summary": f"Skipped because a {profile} run is already active."}
+        with private_role_directory(home) as folder:
+            summary = fresh_role_chat(profile, Path(folder), prompt, env, toolsets=toolsets, timeout=300)
+    return {"status": "reconciled", "summary": summary}
+
+
+def run_element(element, home, env):
+    return execute_element(element, home, env)["summary"]
 
 
 def run_due(jobs, state_path, now, zone, run):
@@ -339,9 +366,7 @@ def main():
                 else:
                     print(f"{name}: disabled")
             return 0
-        env = {**environment(root, home=home), "HERMES_ENABLE_PROJECT_PLUGINS": "0"}
-        for name in ("HERMES_PROFILE", "HERMES_PROFILE_NAME"):
-            env.pop(name, None)
+        env = cron_environment(home)
         runtime = home / "kanban-workflow"
         with lock(runtime / "proxy-cron.lock", blocking=False) as lease:
             if lease is None:
@@ -355,9 +380,7 @@ def main():
                 print(f"Workflow maintenance failed: {error}", flush=True)
                 failure = True
             jobs = effective_jobs(code, project)
-            timezone_name = env.get("HERMES_TIMEZONE") or json.loads(
-                command(["hermes", "-p", "default", "config", "get", "timezone", "--json"], env=env))
-            zone = ZoneInfo(timezone_name) if timezone_name else tzlocal()
+            zone, _ = cron_timezone(env)
             return run_due(jobs, runtime / "proxy-cron-state.json", time.time(), zone,
                            lambda element: run_element(element, home, env)) or int(failure)
     except (OSError, KeyError, ValueError, WorkflowError, WebSocketException) as error:

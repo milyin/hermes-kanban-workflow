@@ -418,9 +418,9 @@ jobs:
                 ]) as quota:
             self.assertEqual("Planned work", proxy_cron.run_element(plan, None, {}))
             quota.assert_not_called()
-            self.assertIn("paused", proxy_cron.run_element(notes, None, {}))
+            self.assertIn("paused", proxy_cron.run_element(notes, self.project.parent / "home", {}))
             chat.assert_not_called()
-            self.assertEqual("Reviewed notes", proxy_cron.run_element(notes, None, {}))
+            self.assertEqual("Reviewed notes", proxy_cron.run_element(notes, self.project.parent / "home", {}))
             self.assertIn("paused", proxy_cron.run_element(flow, None, {}))
             self.assertEqual("Planned work", proxy_cron.run_element(flow, None, {}))
             with self.assertRaisesRegex(proxy_cron.WorkflowError, "Quota unavailable"):
