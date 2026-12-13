@@ -80,7 +80,8 @@ if Path(script).name == "dashboard_profiles.py" and (root / "synthetic-app-remot
     github_app.installation_token = verify_app
     github_app.api = api
     update.push_publication = push
-    def describe(checkout, base, candidate):
+    def describe(deployment, checkout, base, candidate):
+        assert deployment == home and checkout == source
         race = root / "create-branch-during-description"
         if race.exists():
             race.unlink()
