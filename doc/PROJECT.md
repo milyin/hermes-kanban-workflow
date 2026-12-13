@@ -122,7 +122,7 @@ Setup and upgrade inputs are grouped alongside the runtime readers they affect.
 The inventory groups native Hermes options and credential sources. It redacts prompt contents,
 credentials, repository identities, approval lists, and private configuration values. Deployment
 and session receipts, logs, project memory, and card data are runtime records. The per-card
-controls are in **Cards**. Workflow schedule settings are tracked in [#140](https://github.com/milyin/hermes-kanban-workflow/issues/140).
+controls are in **Cards**. Workflow schedule settings are in **Cron**.
 
 ### Configure workers for an active card
 
@@ -139,6 +139,36 @@ Unsafe mode is a separate opt-in for each role and requires confirmation when sa
 It gives that worker access as the Hermes host user, including host files and the inherited
 environment. For Copilot, the card's Unsafe option takes precedence over the profile's host
 mode. Copilot still respects administrator device policies that require its sandbox.
+
+### Manage Cron in the dashboard
+
+Open **Workflow → Cron**. On Hermes versions that require plugin opt-in, enable
+`hermes-kanban-workflow` in the dashboard's Plugins page and reload Workflow.
+Each job shows its five-field schedule and whether that
+schedule is inherited or set by the project. The page shows the time zone used by
+the proxy, the effective profile and mode, and prompt paths in execution order.
+Use the paths at the top of the page to find the installed defaults and the
+project's `cron.yaml`.
+
+Use **Edit job** to override cadence or enablement. Use **Edit** or **Add element**
+to configure a profile, mode, enablement, and project prompt paths. Fields set to
+inherit use the lower-level value. Enter prompt paths relative to the project
+workflow checkout, one per line. A replacement discards inherited prompts and
+their additions. Open the saved file to commit or share the changes through your
+normal project workflow.
+
+Disabling an element keeps its configuration. **Restore** enables a disabled
+element with its existing settings or brings back a removed inherited element
+with its defaults. Removing a project-only element deletes its entry. Disabling a
+job stops all its elements until you enable the job again. Jobs removed by a
+project-wide override can be restored by editing the project file with `setup.sh cron edit`.
+
+Dashboard edits are validated before they are saved and apply the next time the
+proxy reads the schedule. Reload after a stale-edit refusal. Use **Run once** and
+confirm to run one enabled element through its normal profile and tools. The
+dashboard reports completion, failure, or refusal. The one-off leaves scheduled
+slots, native pause state, and card holds in place. The proxy uses its usual
+cadence after the run. The deployment gateway's logs provide details on failures.
 
 ### Configure a GitHub App
 

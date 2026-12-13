@@ -47,6 +47,26 @@ Commit these files to the local fixture project. Run the same command with `--sc
 
 The fixture is a local connectivity and scheduled-delivery check. A scratch Wiki write requires a separate publication test with the project-specific approval and an explicitly authorized GitHub credential.
 
+## Exercise the installed Cron dashboard
+
+Run this check on a fixture host with a provisioned native Hermes virtual
+environment, Node.js, Chromium, and the `playwright-core` package. Point
+`--chromium` at the browser executable and `--playwright` at the Node package
+directory. Run the entire command through your project's fixture supervisor.
+
+```bash
+python3 scripts/cron_dashboard_fixture.py \
+  --chromium /path/to/chrome \
+  --playwright /path/to/node_modules/playwright-core
+```
+
+The check installs the workflow runtime package into disposable homes, starts
+a loopback dashboard, gateway and synthetic model, and drives the Workflow UI
+in Chromium. It verifies the one-off receipt, untouched scheduler bookkeeping,
+and the next real proxy pass. The fixture uses local prompts and deletes the
+temporary deployments at exit.
+
+
 ## Exercise the installed profile history dashboard
 
 Use a native Hermes launcher, Chromium, and a Python environment with the Workflow
