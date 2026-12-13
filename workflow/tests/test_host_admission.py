@@ -31,6 +31,7 @@ class HostAdmissionTest(unittest.TestCase):
         self.clock = stack.enter_context(patch.object(host_admission, "time", Mock()))
         stack.enter_context(patch.object(worker_contract, "time", self.clock))
         self.clock.monotonic.return_value = 100
+        self.clock.time.side_effect = self.clock.monotonic
         self.clock.sleep.side_effect = self.advance_clock
         self.metrics_original = host_admission.memory_metrics
         self.metrics = stack.enter_context(patch.object(host_admission, "memory_metrics", return_value=(4096, 0)))
@@ -295,7 +296,7 @@ class HostAdmissionTest(unittest.TestCase):
                 args.run_id = 2
                 self.metrics.return_value = (4096, 0)
                 self.assertEqual("corrected", execute()[0]["reason"])
-                self.assertFalse(checkpoint.exists())
+                self.assertEqual(response, kanban.load(checkpoint)["response"])
                 if provider == "copilot":
                     _, correction = spawn.call_args_list
                     argv = correction.args[0]
@@ -312,6 +313,80 @@ class HostAdmissionTest(unittest.TestCase):
                     prompt = client.start_turn.call_args.args[2]
                 self.assertIn("Re-emit only", prompt)
                 self.assertNotIn("Original task", prompt)
+
+    def test_corrected_review_reuses_saved_response_after_verification_and_routing_failures(self):
+        response = '{"status":"approved","links":null,"reason":null}'
+        pr = "https://github.com/example/project/pull/1"
+        links = {"repositories": [], "issues": [], "pull_requests": [pr], "wiki_pages": []}
+        heads = {pr: "a" * 40}
+        args = SimpleNamespace(run_id=1, worker="reviewer", board="test", card="t_abc")
+        card = self.root / "card"
+        workspace = self.root / "workspace"
+        workspace.mkdir()
+        directory = worker.worker_directory(card, args.worker)
+        checkpoint = directory / "reviewer-correction.json"
+        initial, corrected = Mock(returncode=0), Mock(returncode=0)
+
+        def malformed(*_, **__):
+            self.metrics.return_value = (64, 89)
+            return b"malformed", b""
+
+        initial.communicate.side_effect = malformed
+        corrected.communicate.return_value = (response.encode(), b"")
+        lookup = Mock(side_effect=[
+            heads, heads, WorkflowError("Transient PR head lookup failure"), heads, heads, heads, heads,
+        ])
+        board_command = Mock()
+        board_command.side_effect = [
+            None, WorkflowError("Transient board write failure"), None,
+        ]
+        with ExitStack() as stack:
+            stack.enter_context(patch.multiple(
+                worker, require_dispatch=Mock(), card_dir=Mock(return_value=card), signal=Mock(),
+                active_card=Mock(return_value=({"task": {}, "runs": []}, "reviewer")),
+                card_links=Mock(return_value=links), card_scratch_workspace=Mock(return_value=workspace),
+                implementation_handoff=Mock(return_value={"profile": "developer"}),
+                review_receipt=Mock(return_value=heads), candidate_heads=lookup, board_command=board_command,
+                restore_implementer=Mock(), update_links=Mock(), defer_worker_start=Mock(),
+                begin=Mock(), finish=Mock(), emit=Mock(),
+                read_card_settings=Mock(return_value={}),
+                worker_preset=Mock(return_value=("copilot", "model", "Original task", False)),
+                worker_sandbox_policy=Mock(return_value=DEFAULT_POLICY), private_paths=Mock(return_value=()),
+                configured=Mock(return_value=False), codex_env=Mock(return_value={}),
+                copilot_token=Mock(return_value="synthetic-token"),
+                codex_environment=Mock(return_value=nullcontext({})), time=self.clock,
+            ))
+            stack.enter_context(patch.multiple(copilot_runner, time=self.clock,
+                                               check_cli=Mock(return_value="copilot"),
+                                               require_managed_sandbox=Mock(), signal_group=Mock()))
+            spawn = stack.enter_context(patch.object(copilot_runner.subprocess, "Popen", side_effect=[
+                nullcontext(initial), nullcontext(corrected),
+            ]))
+            worker.run(args)
+            self.assertEqual("host_resource_pressure", worker.emit.call_args.args[0]["status"])
+            session = Path(spawn.call_args.kwargs["env"]["COPILOT_HOME"])
+            self.assertTrue(session.exists())
+
+            args.run_id = 2
+            self.metrics.return_value = (4096, 0)
+            worker.run(args)
+            self.assertEqual("Transient PR head lookup failure", worker.emit.call_args.args[0]["reason"])
+            self.assertFalse(session.exists())
+            self.assertEqual(response, kanban.load(checkpoint)["response"])
+
+            args.run_id = 3
+            worker.run(args)
+            self.assertEqual("Transient board write failure", worker.emit.call_args.args[0]["reason"])
+            self.assertEqual(response, kanban.load(checkpoint)["response"])
+
+            args.run_id = 4
+            worker.run(args)
+            self.assertEqual("approved", worker.emit.call_args.args[0]["status"])
+            self.assertFalse(checkpoint.exists())
+            self.assertEqual(2, spawn.call_count)
+            self.assertEqual(2, worker.copilot_token.call_count)
+            self.assertEqual(7, lookup.call_count)
+            worker.restore_implementer.assert_called_once_with(args, "developer", completed=True)
 
 
 @unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")

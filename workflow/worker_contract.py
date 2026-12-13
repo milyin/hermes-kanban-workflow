@@ -170,7 +170,7 @@ def reject_non_json_constant(_value):
     raise InvalidResult("Non-JSON numeric constant")
 
 
-def correct_result(raw, role, retry, *, pending=None, on_deferred=None):
+def correct_result(raw, role, retry, *, pending=None, on_deferred=None, on_corrected=None):
     start = pending["attempt"] if pending is not None else 0
     for attempt in range(start, RESULT_CORRECTIONS + 1):
         if pending is not None:
@@ -182,6 +182,8 @@ def correct_result(raw, role, retry, *, pending=None, on_deferred=None):
             except InvalidResult as error:
                 diagnostic = str(error)
             else:
+                if attempt and on_corrected is not None:
+                    on_corrected(raw)
                 return result, raw
 
         if attempt == RESULT_CORRECTIONS:

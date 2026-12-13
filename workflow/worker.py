@@ -37,13 +37,15 @@ from profile_names import profile_name
 from references import reference_url, remove_legacy_pr_entries
 from repository import PR_PATTERN, command, head_repository, read_pr, verify_draft, verify_worker_checkout
 from roles import implementation_handoff, review_target
-from worker_contract import (WORKER_TIMEOUT, ResultFormatFailure, card_links, correct_result, remaining_worker_time,
+from worker_contract import (WORKER_TIMEOUT, ResultFormatFailure, card_links, correct_result, parse_result, remaining_worker_time,
                              replace_card_links, result_schema)
 from worker_sandbox import DEFAULT_POLICY, PRIVATE_PATHS, launch_configuration
 from worker_settings import resolve_worker
 
 
 OPERATOR_HOLD = "Operator joined the worker session. Return the card to Ready after updating the linked scope."
+HANDOFF_OUTCOMES = {"ready": "review_requested", "approved": "completed",
+                    "changes_requested": "changes_requested", "blocked": "blocked"}
 
 
 class OperatorIntervened(Exception):
@@ -147,7 +149,7 @@ def verify_codex_permissions(client, permissions):
 
 
 def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox, thread,
-               use_app, restarting, *, effort=None, continuation=None, save_correction=None):
+               use_app, restarting, *, effort=None, continuation=None, save_correction=None, save_corrected_response=None):
     permissions, overrides = codex_permissions(args, workspace, sandbox)
     if continuation is not None and (not thread or thread["thread_id"] != continuation["session_id"]):
         raise WorkflowError("The original Codex thread is required to resume its pending result correction")
@@ -212,7 +214,7 @@ def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruct
         try:
             return correct_result(response(turn) if turn is not None else None, role, retry,
                                   pending=continuation["pending"] if continuation is not None else None,
-                                  on_deferred=preserve_correction)
+                                  on_deferred=preserve_correction, on_corrected=save_corrected_response)
         except OperatorIntervened:
             return {"status": "operator_intervened", "reason": OPERATOR_HOLD}, None
 
@@ -223,7 +225,6 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
     effort = overrides.get("effort")
     if effort is not None and effort not in EFFORTS[agent]:
         raise WorkflowError(f"Reasoning effort {effort!r} is unavailable for {agent}")
-    instruction = f"{prompt}\n\nCurrent named links:\n{json.dumps(links, indent=2)}"
     thread = saved_thread(directory) if agent == "codex" and not restarting else None
     unsafe = overrides.get("unsafe", False)
     host_mode = host_mode and not unsafe
@@ -234,10 +235,8 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
     environment.pop(LOGIN_TOKEN, None)
     if unsafe and agent == "codex":
         environment.setdefault("CODEX_HOME", str(home / "codex"))
-    if agent == "copilot":
-        model_token = copilot_token(home, os.environ)
-        if not unsafe:
-            environment = isolated_environment(environment, github=False)
+    if agent == "copilot" and not unsafe:
+        environment = isolated_environment(environment, github=False)
     scratch = scratch_repository(home) if use_app else None
     repositories = {repository_for_url(url) for url in links["repositories"]}
     if scratch and scratch in repositories and repositories != {scratch}:
@@ -248,30 +247,48 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         if any(reviewed.get(url) != head for url, head in (expected_review or {}).items()):
             raise WorkflowError("A PR head changed after the Developer handoff. Request a fresh review.")
         correction_path = directory / f"{role}-correction.json"
+        continuation = load(correction_path)
+        completed = continuation is not None and "response" in continuation
+        original_links = links
+        if completed:
+            raw = continuation["response"]
+            result = parse_result(raw, role)
+            original_links = continuation["links"]
+            if links != original_links and links != result["links"]:
+                raise WorkflowError("Task links changed while a corrected result was awaiting handoff")
+        instruction = f"{prompt}\n\nCurrent named links:\n{json.dumps(original_links, indent=2)}"
         context = sha256(json.dumps([agent, model, effort, host_mode, sandbox, str(workspace), instruction, reviewed],
                                     sort_keys=True).encode()).hexdigest()
-        continuation = load(correction_path)
         if continuation is not None and (continuation["context"] != context or restarting):
             raise WorkflowError("Worker settings or task inputs changed while a result correction was pending")
 
         def save_correction(state):
             save(correction_path, {**state, "context": context})
 
-        if agent == "copilot":
-            def record_launch():
-                save(directory / "copilot-run.json", {"run_id": args.run_id, "host_mode": host_mode})
+        def save_corrected_response(response):
+            save_correction({"response": response.decode("utf-8") if isinstance(response, bytes) else response,
+                             "links": original_links})
 
+        def record_copilot_run():
+            save(directory / "copilot-run.json", {"run_id": args.run_id, "host_mode": host_mode})
+
+        if completed:
+            if agent == "copilot":
+                record_copilot_run()
+        elif agent == "copilot":
             instruction += "\n\n" + signing_instructions(args.worker, model, effort)
             result, raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
                                      private_paths=() if unsafe else (*private_paths(args),
                                                                       *(home / name for name in PRIVATE_PATHS)),
-                                     environment=env, token=model_token, role=role, host_mode=host_mode, effort=effort,
-                                     on_launch=record_launch, continuation=continuation,
-                                     save_correction=save_correction, session_root=directory)
+                                     environment=env, token=copilot_token(home, os.environ),
+                                     role=role, host_mode=host_mode, effort=effort,
+                                     on_launch=record_copilot_run, continuation=continuation,
+                                     save_correction=save_correction, save_corrected_response=save_corrected_response,
+                                     session_root=directory)
         else:
             result, raw = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
                                      thread, use_app, restarting, effort=effort, continuation=continuation,
-                                     save_correction=save_correction)
+                                     save_correction=save_correction, save_corrected_response=save_corrected_response)
             if result["status"] == "operator_intervened":
                 return result, {}
         (run_dir / "worker-response.json").write_bytes(raw if isinstance(raw, bytes) else raw.encode("utf-8"))
@@ -294,7 +311,6 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             if (set(current["pull_requests"]) != set(reviewed) or candidate_heads(current, env) != reviewed):
                 raise WorkflowError("The review candidates changed during review. Request a fresh review.")
             metadata["approved_prs"] = reviewed
-        correction_path.unlink(missing_ok=True)
         return result, metadata
 
 
@@ -518,6 +534,7 @@ def run(args):
                 return emit(saved)
             raise WorkflowError("The named worker exited without a routing receipt. Inspect the saved run before retrying.")
         show, role = active_card(args)
+        correction_path = directory / f"{role}-correction.json"
         if result_path.exists():
             raise WorkflowError("The worker already returned a result for this dispatch. Check the card routing.")
         started = {"worker": args.worker, "started": int(time.time())}
@@ -529,7 +546,14 @@ def run(args):
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         signal.signal(signal.SIGTERM, cancel_run)
         signal.signal(signal.SIGINT, cancel_run)
+        executed = False
         try:
+            checkpoint = load(correction_path, {})
+            handoff = checkpoint.get("handoff")
+            # A process can exit after the board commits routing but before local cleanup.
+            if handoff and any(run["id"] == handoff["run_id"] and run.get("outcome") == handoff["outcome"]
+                               for run in show["runs"]):
+                correction_path.unlink()
             links = card_links(show["task"].get("body"))
             if role == "reviewer" and implementation_handoff(show).get("profile") in (None, args.worker):
                 raise WorkflowError("The review requires a separate recorded Developer")
@@ -540,7 +564,7 @@ def run(args):
                     raise WorkflowError("The review workspace must be inside the card workspace")
                 workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
             candidate = None
-            if role == "developer" and not (directory / f"{role}-correction.json").exists():
+            if role == "developer" and not correction_path.exists():
                 candidate = pending_candidate(card, show)
             if candidate:
                 result, metadata = recover_candidate(args, show, workspace, links, candidate, run_dir)
@@ -549,6 +573,7 @@ def run(args):
                 expected_review = review_receipt(show) if role == "reviewer" else None
                 result, metadata = execute(args, role, directory, run_dir, workspace, links, lease,
                                            restarting=restarting, expected_review=expected_review)
+                executed = True
         except HostResourcePressure as error:
             result, metadata = error.result, {}
         except ResultFormatFailure as error:
@@ -558,6 +583,7 @@ def run(args):
         finally:
             with lock(directory / "join.lock"):
                 (directory / "live.json").unlink(missing_ok=True)
+        clear_correction = False
         try:
             if result["status"] in ("ready", "approved", "changes_requested"):
                 update_links(args, links, result["links"] or links,
@@ -565,7 +591,14 @@ def run(args):
                              work=load(run_dir / "worker-work.json") if result["status"] == "ready" else None)
             else:
                 active_card(args)
+            checkpoint = load(correction_path, {}) if executed else {}
+            if "response" in checkpoint:
+                # Bind checkpoint retirement to the native transition for this attempt.
+                save(correction_path, {**checkpoint, "handoff": {
+                    "run_id": args.run_id, "outcome": HANDOFF_OUTCOMES[result["status"]],
+                }})
             route(args, show, role, result, metadata)
+            clear_correction = "response" in checkpoint
         except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error) as error:
             reason = str(error)
             if (candidate := load(run_dir / "worker-candidate.json")) is not None:
@@ -576,6 +609,11 @@ def run(args):
             else:
                 result = {"status": "blocked", "reason": reason}
         save(result_path, result)
+        if clear_correction:
+            try:
+                correction_path.unlink(missing_ok=True)
+            except OSError:
+                print("Workflow could not retire the routed correction checkpoint.", file=sys.stderr)
         record_outcome(started, result)
         emit(result)
 

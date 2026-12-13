@@ -67,6 +67,8 @@ A refusal returns `host_resource_pressure` with the measurements and the failed 
 
 Result corrections and Copilot preflight wait up to 15 seconds for admission, within their existing timeout. If a correction is deferred, the launcher records the pending format correction and keeps the original provider session available for the automatic retry. On redispatch it resumes that session with the correction prompt. For Copilot, the resumed prompt has shell access denied and uses the model credential without publication credentials.
 
+The launcher saves valid corrected output before handoff verification. If verification or routing fails, a requeued worker uses that output and checks the current handoff evidence again. The saved output is retired after the native board accepts the handoff.
+
 ## Operator sessions
 
 Run `./session.sh WORKER CARD_ID` from the installation directory. The launcher selects the named worker on the bound board or the board passed with `--board BOARD`.

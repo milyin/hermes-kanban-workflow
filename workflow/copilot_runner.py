@@ -244,16 +244,17 @@ def require_unsafe_host_mode():
 
 def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
                 role, host_mode=False, effort=None, on_launch=None, continuation=None, save_correction=None,
-                session_root=None):
+                save_corrected_response=None, session_root=None):
     return _run_copilot(workspace, instruction, model, run_dir, lease, policy=policy, private_paths=private_paths,
                         environment=environment, token=token, schema=result_schema(role), timeout=WORKER_TIMEOUT,
                         host_mode=host_mode, role=role, effort=effort, on_launch=on_launch,
-                        continuation=continuation, save_correction=save_correction, session_root=session_root)
+                        continuation=continuation, save_correction=save_correction,
+                        save_corrected_response=save_corrected_response, session_root=session_root)
 
 
 def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
                  schema, timeout, host_mode, role=None, effort=None, on_launch=None, wait_for_startup=False,
-                 continuation=None, save_correction=None, session_root=None):
+                 continuation=None, save_correction=None, save_corrected_response=None, session_root=None):
     unsafe = policy is None
     native_sandbox = not unsafe and not host_mode
     if unsafe:
@@ -394,7 +395,7 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
             return raw
         result = correct_result(raw, role, lambda message: turn(message, correction=True),
                                 pending=continuation["pending"] if continuation is not None else None,
-                                on_deferred=preserve_correction)
+                                on_deferred=preserve_correction, on_corrected=save_corrected_response)
         retained = False
         return result
 
