@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from urllib.parse import quote
 
 from project import github_repo
 from template_update import MERGE_IDENTITY
@@ -41,16 +42,23 @@ def verify_review(repository, branch, pr, review, reviewed, landed):
     # GitHub lists reviews in chronological order. Ignore comments and pending reviews.
     approval = next((entry for entry in reviews if entry["id"] == review), None)
     if (approval is None or approval["state"] != "APPROVED" or approval["commit_id"] != reviewed
-            or approval["author_association"] not in {"OWNER", "MEMBER", "COLLABORATOR"}
             or approval["user"]["id"] == pull["user"]["id"]
             or timestamp(approval["submitted_at"]) > merged_at):
-        raise ValueError("GitHub does not record an independent maintainer approval for this exact head before landing.")
+        raise ValueError("GitHub does not record an independent approval for this exact head before landing.")
 
+    reviewer = approval["user"]
     for entry in reviews[reviews.index(approval) + 1:]:
         if (entry["state"] in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"} and entry.get("user")
-                and entry["user"]["id"] == approval["user"]["id"]
+                and entry["user"]["id"] == reviewer["id"]
                 and timestamp(entry["submitted_at"]) <= merged_at):
             raise ValueError("The specified approval was superseded before landing.")
+
+    login = quote(reviewer["login"], safe="")
+    access = github_json(f"repos/{repository}/collaborators/{login}/permission")
+    # GitHub reports Maintain as Write and Triage as Read in the effective base permission.
+    if (access.get("permission") not in {"write", "admin"}
+            or (access.get("user") or {}).get("id") != reviewer["id"]):
+        raise ValueError("GitHub does not verify Write or higher repository access for the approving account.")
     return approval["html_url"]
 
 

@@ -43,9 +43,10 @@ class ReconciliationTest(unittest.TestCase):
                      "head": {"sha": reviewed}, "merge_commit_sha": landed,
                      "merged_at": "2026-01-02T00:00:00Z", "user": {"id": 1}}
         self.approval = {"id": 123, "state": "APPROVED", "commit_id": reviewed, "author_association": "OWNER",
-                         "user": {"id": 2}, "submitted_at": "2026-01-01T00:00:00Z",
+                         "user": {"id": 2, "login": "reviewer"}, "submitted_at": "2026-01-01T00:00:00Z",
                          "html_url": "https://github.com/example/workflow/pull/42#pullrequestreview-123"}
         self.reviews = [self.approval]
+        self.access = {"permission": "admin", "role_name": "admin", "user": self.approval["user"]}
         self.assertEqual(self.git("merge-base", installed, landed), base)
 
     def git(self, *args):
@@ -70,8 +71,12 @@ class ReconciliationTest(unittest.TestCase):
             if command[:2] == ["gh", "api"]:
                 self.assertEqual(command[2:4], ["--hostname", "github.com"])
                 responses = {"repos/example/workflow/pulls/42": self.pull,
-                             "repos/example/workflow/pulls/42/reviews": [self.reviews]}
-                return subprocess.CompletedProcess(command, 0, stdout=json.dumps(responses[command[-1]]))
+                             "repos/example/workflow/pulls/42/reviews": [self.reviews],
+                             "repos/example/workflow/collaborators/reviewer/permission": self.access}
+                response = responses[command[-1]]
+                if response is None:
+                    raise subprocess.CalledProcessError(1, command, stderr="gh: Resource not accessible (HTTP 403)")
+                return subprocess.CompletedProcess(command, 0, stdout=json.dumps(response))
             upstream = "https://github.com/example/workflow.git"
             if upstream in command:
                 command = [str(self.source) if part == upstream else part for part in command]
@@ -117,12 +122,33 @@ class ReconciliationTest(unittest.TestCase):
 
     def test_refuses_unverified_review_evidence(self):
         for changes in ({"id": 456}, {"state": "DISMISSED"}, {"commit_id": self.args.landed},
-                        {"user": self.pull["user"]}, {"author_association": "NONE"},
-                        {"submitted_at": "2026-01-03T00:00:00Z"}):
+                        {"user": self.pull["user"]}, {"submitted_at": "2026-01-03T00:00:00Z"}):
             with self.subTest(changes=changes), patch.dict(self.approval, changes):
-                self.assert_rejected("does not record an independent maintainer approval")
+                self.assert_rejected("does not record an independent approval")
         self.reviews.append(dict(self.approval, id=456, state="CHANGES_REQUESTED"))
         self.assert_rejected("approval was superseded")
+
+    def test_refuses_read_and_triage_approvals_for_exact_head(self):
+        for affiliation in ("MEMBER", "COLLABORATOR"):
+            for role in ("read", "triage"):
+                with self.subTest(affiliation=affiliation, role=role), \
+                        patch.dict(self.approval, author_association=affiliation), \
+                        patch.dict(self.access, permission="read", role_name=role):
+                    self.assert_rejected("does not verify Write or higher repository access")
+
+    def test_accepts_maintain_approval_from_effective_write_permission(self):
+        self.access.update(permission="write", role_name="maintain")
+        status, stdout, stderr = self.prepare()
+        self.assertEqual(0, status, stderr)
+        self.assertEqual(self.approval["html_url"], json.loads(stdout)["approval"])
+
+    def test_refuses_permission_evidence_for_a_different_account(self):
+        self.access["user"] = {"id": 3, "login": "reviewer"}
+        self.assert_rejected("does not verify Write or higher repository access")
+
+    def test_refuses_when_permission_lookup_is_unavailable(self):
+        self.access = None
+        self.assert_rejected("HTTP 403")
 
     def test_refuses_landing_mismatch_in_github_record(self):
         self.pull["merge_commit_sha"] = self.upstream
