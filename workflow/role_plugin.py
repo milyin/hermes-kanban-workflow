@@ -146,8 +146,10 @@ def register(context):
     def load_project_context(model=None, session_id=None, turn_id=None, platform=None, user_message=None, **_):
         marker = re.match(r"Workflow scheduled turn ([0-9a-f]{32})\n\n", user_message or "") if isinstance(
             user_message, str) else None
+        manual = re.match(r"Workflow dashboard turn ([0-9a-f]{32})\n\n", user_message or "") if isinstance(
+            user_message, str) else None
         entry = record_turn("begin", session_id, turn_id, kind="scheduled" if platform == "cron" else "manual",
-                            nonce=marker[1] if marker else "")
+                            nonce=marker[1] if marker else "", dashboard_request=manual[1] if manual else "")
         result = invoke("workprompt-read", (f"--model={model}",) if model else ())
         if not isinstance(result, dict):
             result = {"status": "blocked", "reason": "The workflow did not return valid project context"}

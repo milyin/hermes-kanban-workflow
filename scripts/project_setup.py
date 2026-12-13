@@ -62,6 +62,8 @@ def save_workers(home, checkout, updates, *, check_only=False, host_mode=None):
                 after["agent"] = agent
                 after.pop("model", None)
                 after.pop("host_mode", None)
+                after.pop("effort", None)
+                after.pop("unsafe", None)
             if host_mode is not None:
                 after["host_mode"] = host_mode
             if model == "":

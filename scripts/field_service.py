@@ -178,9 +178,16 @@ def maintain(root, approve_command=None):
         return project_status
     if PROFILE not in installed_profile_names(home):
         raise ValueError("Run setup with Field Service enabled to install the field_service profile.")
-    describe = (lambda checkout, base, head: describe_changes(home, checkout, base, head)) if enabled["upstream"] else None
+    def describe(checkout, base, head):
+        from roles import profile_run_lock
+
+        with profile_run_lock(home, PROFILE) as lease:
+            if lease is None:
+                raise ValueError("A Field Service profile turn is already active. Retry after it settles.")
+            return describe_changes(home, checkout, base, head)
+
     downstream = enabled["downstream"]
-    status = update(source_checkout(home), root, downstream=downstream, describe=describe,
+    status = update(source_checkout(home), root, downstream=downstream, describe=describe if enabled["upstream"] else None,
                     keep_local=merge_rules(project), approve_command=approve_command,
                     on_conflict=lambda conflict: report_conflict(root, home, conflict))
     if status == 0 and publish_project is not None:

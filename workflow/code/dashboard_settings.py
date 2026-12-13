@@ -9,15 +9,17 @@ import sys
 import yaml
 
 from board_settings import board_defaults_path, board_settings
-from deployment import installation_lock
+from deployment import UNINSTALLED, installation_lock
 from kanban import hermes_home, workprompt_repository
-from profile_names import installed_profile_names, profile_name
+from profile_names import LOCAL_SOUL, installed_profile_names, profile_directory, profile_name
 from project_branches import INSTALLATION_ID, project_branch, require_branch
 from project_policy import read_yaml
 from roles import DEFAULT_IMPLEMENTER
-from runtime_packages import info, profile_distributions, read_file, write_atomic
+from project_setup import check_copilot
+from runtime_packages import check_parents, info, profile_distributions, read_file, write_atomic
 from settings_inventory import inventory
-from worker_settings import CODEX_MODEL_FILE, read_worker, resolve_worker, validate_worker, worker_path
+from worker_settings import (CODEX_MODEL_FILE, EFFORTS, launch_options, read_worker, resolve_worker,
+                             validate_worker, worker_launch, worker_path)
 from workprompts import StalePrompt, binding_lock, edit_lock, prompt_commit, read_prompt, update_prompt_locked
 
 
@@ -101,7 +103,7 @@ def workflow_settings(home):
 
 
 def check_version(state, expected):
-    if not state["version"] or state["version"] != expected:
+    if not state or not state["version"] or state["version"] != expected:
         raise Conflict
 
 
@@ -149,12 +151,140 @@ def save_model(home, checkout, profile, value, expected):
     return {**model(home, checkout, profile), "effective": effective}
 
 
+def native_setting(home, profile, setting):
+    if profile not in installed_profile_names(home):
+        raise ValueError("Select an installed Hermes profile")
+    path = profile_directory(home, profile) / ("SOUL.md" if setting == "soul" else "config.yaml")
+    check_parents(home, path)
+    return path
+
+
+def model_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:/@+~-]{0,199}", value):
+        raise ValueError("Enter a model ID for the configured provider")
+    return value
+
+
+def native_state(home, profile, setting):
+    path = native_setting(home, profile, setting)
+    before = file_identity(path)
+    text = read_file(path)[0].decode() if before else ""
+    if setting == "soul":
+        value = text
+        if len(value) > 65536 or "\0" in value:
+            raise ValueError("SOUL is too large to edit in the dashboard")
+    else:
+        config = read_yaml(path)
+        model = config.get("model") if config else None
+        value = model.get("default") if isinstance(model, dict) else model
+        if value is not None:
+            model_id(value)
+    if file_identity(path) != before:
+        raise Conflict
+    return {"value": value, "source": "Runtime/" + path.relative_to(home).as_posix(),
+            "version": version(home, None, setting, profile, before)}
+
+
+def save_native(home, profile, setting, value, expected):
+    path = native_setting(home, profile, setting)
+    before = native_state(home, profile, setting)
+    check_version(before, expected)
+    if setting == "hermes_model":
+        value = model_id(value)
+        cfg = read_yaml(path)
+        stored = cfg.get("model")
+        cfg["model"] = {**stored, "default": value} if isinstance(stored, dict) else {"default": value}
+        content = yaml.safe_dump(cfg, sort_keys=False).encode()
+    else:
+        if not isinstance(value, str):
+            raise ValueError("Provide SOUL text")
+        content = value.encode()
+    check_version(native_state(home, profile, setting), expected)
+    if before["value"] != value:
+        if setting == "soul":
+            # Keep operator-entered SOUL text out of Field Service capture and publication.
+            marker = path.with_name(LOCAL_SOUL)
+            if info(marker):
+                read_file(marker)
+            else:
+                write_atomic(marker, b"local\n", 0o600)
+        details = info(path)
+        write_atomic(path, content, stat.S_IMODE(details.st_mode) if details else 0o600)
+    return native_state(home, profile, setting)
+
+
+def worker_editor(home, checkout, profile):
+    review_profile = board_settings(checkout).get("review_profile")
+    if profile not in {DEFAULT_IMPLEMENTER, "reviewer", review_profile} or checkout is None:
+        return None
+    path = worker_path(checkout, profile)
+    token = version(home, checkout, "worker", profile, file_identity(path),
+                    file_identity(home / "kanban-workflow" / CODEX_MODEL_FILE))
+    settings = read_worker(checkout, profile)
+    if info(path) is not None:
+        read_file(path)
+    default_model = available(lambda: read_file(home / "kanban-workflow" / CODEX_MODEL_FILE)[0].decode().strip())
+    agent, model, _, host_mode = worker_launch(home, settings)
+    effort, unsafe = launch_options(settings, {})
+    return {"version": token, "source": f"Project/{profile}/worker.yaml", "efforts": EFFORTS,
+            "codex_default": default_model,
+            "value": {key: settings[key] for key in ("agent", "model", "effort", "unsafe") if key in settings},
+            "effective": {"agent": agent, "model": model, "effort": effort, "unsafe": unsafe, "host_mode": host_mode}}
+
+
+class PreflightFailed(ValueError):
+    """The selected Copilot configuration did not pass the existing managed preflight."""
+
+
+def save_worker(home, checkout, profile, value, expected):
+    if not isinstance(value, dict) or set(value) != {"configuration", "approve_unsafe"}:
+        raise ValueError("Send worker values and access confirmation")
+    fields = value["configuration"]
+    if not isinstance(fields, dict) or set(fields) - {"agent", "model", "effort", "unsafe"}:
+        raise ValueError("Invalid worker settings")
+    state = worker_editor(home, checkout, profile)
+    check_version(state, expected)
+    path = worker_path(checkout, profile)
+    before = read_worker(checkout, profile)
+    after = {key: before[key] for key in ("prompt", "host_mode") if key in before}
+    after.update(fields)
+    if after.get("agent", "codex") != before.get("agent", "codex"):
+        after.pop("host_mode", None)
+    validate_worker(after, path)
+    if after == before:
+        return state
+    agent, model, _, host_mode = worker_launch(home, after)
+    if after.get("unsafe", False) and value["approve_unsafe"] is not True:
+        raise ValueError("Explicit confirmation is required for Unsafe profile defaults")
+    if agent == "copilot":
+        try:
+            check_copilot(home, checkout, model, host_mode=host_mode)
+        except (OSError, ValueError) as error:
+            raise PreflightFailed from error
+    check_version(worker_editor(home, checkout, profile), expected)
+    write_yaml_override(path, after)
+    return worker_editor(home, checkout, profile)
+
+
+def profile_controls(home, profile):
+    profile_name(profile)
+    if profile not in installed_profile_names(home):
+        return {"installed": False}
+    checkout = available(workprompt_repository)
+    return {"installed": True, "deployment": version(home, None, "profile-actions"),
+            "model": available(lambda: native_state(home, profile, "hermes_model")),
+            "soul": available(lambda: native_state(home, profile, "soul")),
+            "worker": available(lambda: worker_editor(home, checkout, profile))}
+
+
 def save(home, data):
     if not isinstance(data, dict) or set(data) != {"setting", "profile", "value", "version"}:
         raise ValueError("Send one setting, profile, value and version")
     setting, profile, value, expected = (data[key] for key in ("setting", "profile", "value", "version"))
-    if (setting not in ("review", "model", "prompt") or not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected)
-            or value is not None and (not isinstance(value, str) or len(value) > 65536 or "\0" in value)
+    if (setting not in ("review", "model", "prompt", "hermes_model", "soul", "worker")
+            or not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected)
+            or setting != "worker" and value is not None
+            and (not isinstance(value, str) or len(value) > 65536 or "\0" in value)
             or setting == "model" and value is not None and len(value) > 200):
         raise ValueError("Invalid settings edit")
     if setting == "review":
@@ -162,33 +292,42 @@ def save(home, data):
             raise ValueError("Default review routing is a project setting")
     else:
         profile = profile_name(profile)
-    with installation_lock(home.parent) as locked_home, binding_lock(home):
-        if locked_home != home or (home / "kanban-workflow/uninstalled").exists():
+    with installation_lock(home.parent) as locked_home:
+        if locked_home != home or (home / UNINSTALLED).exists() or (home / UNINSTALLED).is_symlink():
             raise Conflict
-        checkout = workprompt_repository()
-        if checkout is None:
-            raise Conflict
-        with edit_lock(checkout):
-            # Installer-managed checkouts are assigned to a single installation branch.
-            identity_path = home / INSTALLATION_ID
-            branch = project_branch(checkout)
-            if info(identity_path) is not None or branch is not None:
-                if branch is None or info(identity_path) is None:
-                    raise Conflict
-                identity = read_file(identity_path)[0].decode().strip()
-                if branch != f"hermes-project/{identity}":
-                    raise Conflict
-                require_branch(checkout, branch)
-            if setting == "review":
-                return save_routing(home, checkout, value, expected)
-            if profile not in set(installed_profile_names(home)) | profile_distributions(home).keys():
-                raise ValueError("Select a configured Hermes profile")
-            if setting == "model":
-                return save_model(home, checkout, profile, value, expected)
-            revision = prompt_commit(checkout)
-            check_version(prompt(home, checkout, profile, revision), expected)
-            revision = update_prompt_locked(checkout, profile, expected_commit=revision, text=value)
-            return {**prompt(home, checkout, profile, revision), "revision": revision}
+        if setting in ("hermes_model", "soul"):
+            return save_native(home, profile, setting, value, expected)
+        with binding_lock(home):
+            return save_project(home, setting, profile, value, expected)
+
+
+def save_project(home, setting, profile, value, expected):
+    checkout = workprompt_repository()
+    if checkout is None:
+        raise Conflict
+    with edit_lock(checkout):
+        # Installer-managed checkouts are assigned to a single installation branch.
+        identity_path = home / INSTALLATION_ID
+        branch = project_branch(checkout)
+        if info(identity_path) is not None or branch is not None:
+            if branch is None or info(identity_path) is None:
+                raise Conflict
+            identity = read_file(identity_path)[0].decode().strip()
+            if branch != f"hermes-project/{identity}":
+                raise Conflict
+            require_branch(checkout, branch)
+        if setting == "review":
+            return save_routing(home, checkout, value, expected)
+        if profile not in set(installed_profile_names(home)) | profile_distributions(home).keys():
+            raise ValueError("Select a configured Hermes profile")
+        if setting == "worker":
+            return save_worker(home, checkout, profile, value, expected)
+        if setting == "model":
+            return save_model(home, checkout, profile, value, expected)
+        revision = prompt_commit(checkout)
+        check_version(prompt(home, checkout, profile, revision), expected)
+        revision = update_prompt_locked(checkout, profile, expected_commit=revision, text=value)
+        return {**prompt(home, checkout, profile, revision), "revision": revision}
 
 
 def main():
@@ -197,6 +336,8 @@ def main():
         result = save(home, json.load(sys.stdin)) if sys.argv[1:] == ["save"] else workflow_settings(home)
     except (Conflict, StalePrompt):
         result = {"status_code": 409, "error": "Settings changed or belong to another installation. Reload and retry."}
+    except PreflightFailed:
+        result = {"status_code": 422, "error": "Copilot preflight failed. Check setup and deployment credentials on the host."}
     except (OSError, ValueError, RecursionError):
         # Validation and Git errors can contain private values or host paths.
         result = {"status_code": 400, "error": "Settings could not be applied. Check the input and source files, then reload."}

@@ -230,7 +230,8 @@ class DashboardSettingsTest(unittest.TestCase):
         self.assertEqual(409, cards("save", "t_1", fields=fields)["status_code"])
         configured, = cards()["cards"]
         self.assertEqual(updates, configured["configuration"])
-        self.assertEqual({"profile": "developer", "agent": "copilot", "model": "fixture"},
+        self.assertEqual({"profile": "developer", "agent": "copilot", "model": "fixture",
+                          "effort": "max", "unsafe": True},
                          configured["effective"]["developer"])
         self.assertEqual({"profile": "developer", "agent": "codex", "model": "fixture-default"},
                          configured["defaults"]["developer"])

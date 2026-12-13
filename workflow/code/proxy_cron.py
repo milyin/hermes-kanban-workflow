@@ -23,7 +23,7 @@ from profile_names import profile_name
 from deployment import UNINSTALLED, environment
 from project_policy import read_yaml
 from roles import (WORKFLOW_TOOLSETS, command, fresh_role_chat, hermes_home, installation_root, load, lock,
-                   private_role_directory, save, scheduled_run, workprompt_repository)
+                   private_role_directory, profile_run_lock, save, scheduled_run, workprompt_repository)
 
 
 CONFIG = "cron.yaml"
@@ -277,12 +277,23 @@ def run_element(element, home, env):
         return "Codex quota paused this scheduled run. The proxy will check again on the next scheduled pass."
     if toolsets is None or BOARD_TOOLSET in toolsets.split(","):
         return scheduled_run(profile, prompt, toolsets=toolsets, scheduled=True)["summary"]
-    with private_role_directory(home) as folder:
-        return fresh_role_chat(profile, Path(folder), prompt, env, toolsets=toolsets, timeout=300,
-                               scheduled_home=home)
+    with profile_run_lock(home, profile) as lease:
+        if lease is None:
+            return f"Skipped because a {profile} run is already active."
+        with private_role_directory(home) as folder:
+            return fresh_role_chat(profile, Path(folder), prompt, env, toolsets=toolsets, timeout=300,
+                                   scheduled_home=home)
 
 
-def run_due(jobs, state_path, now, zone, run):
+def profiles_busy(home, elements):
+    for profile in {item["profile"] for item in elements if item["enabled"]}:
+        with profile_run_lock(home, profile) as lease:
+            if lease is None:
+                return True
+    return False
+
+
+def run_due(jobs, state_path, now, zone, run, *, defer=None):
     state = load(state_path, {})
     if not isinstance(state, dict) or any(type(slot) is not int for slot in state.values()):
         raise ValueError(f"Invalid cron state at {state_path}")
@@ -295,10 +306,18 @@ def run_due(jobs, state_path, now, zone, run):
         previous = state.get(name)
         if previous is not None and slot <= previous:
             continue
+        if previous is None and now - slot >= POLL_SECONDS:
+            state[name] = slot
+            save(state_path, state)
+            continue
+        if defer is not None and defer(job["elements"].values()):
+            if previous is None:
+                # A first pass admitted this slot. Leave it due after the next poll.
+                state[name] = slot - 1
+                save(state_path, state)
+            continue
         state[name] = slot
         save(state_path, state)
-        if previous is None and now - slot >= POLL_SECONDS:
-            continue
         for key, element in job["elements"].items():
             if element["enabled"]:
                 label = f"{name}/{key} ({element['profile']})"
@@ -361,7 +380,8 @@ def main():
                 command(["hermes", "-p", "default", "config", "get", "timezone", "--json"], env=env))
             zone = ZoneInfo(timezone_name) if timezone_name else tzlocal()
             return run_due(jobs, runtime / "proxy-cron-state.json", time.time(), zone,
-                           lambda element: run_element(element, home, env)) or int(failure)
+                           lambda element: run_element(element, home, env),
+                           defer=lambda elements: profiles_busy(home, elements)) or int(failure)
     except (OSError, KeyError, ValueError, WorkflowError, WebSocketException) as error:
         context = "Codex quota" if args.quota_text else "Kanban cron"
         parser.exit(1, f"{context}: {error}\n")

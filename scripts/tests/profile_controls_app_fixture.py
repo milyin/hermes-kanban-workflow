@@ -1,0 +1,69 @@
+"""Adapter invoked only inside the disposable profile-controls browser fixture."""
+
+import json
+from pathlib import Path
+import runpy
+import sys
+from types import SimpleNamespace
+
+
+root = Path(__file__).resolve().parent
+home = root / ".hermes-local"
+source = home / "kanban-workflow/source"
+code = home / "kanban-workflow/code"
+script, *arguments = sys.argv[1:]
+sys.argv = [script, *arguments]
+sys.path.insert(0, str(code))
+
+if Path(script).name == "dashboard_profiles.py" and (root / "synthetic-app-remote").exists():
+    import dashboard_field_service
+    import github_app
+    import template_update as update
+
+    repo = update.PUBLICATION_REPOSITORY
+    git = update.git
+    remote = root / "synthetic-remote.git"
+    pr = root / "synthetic-pr.json"
+
+    def fake_url(path, *args, **kwargs):
+        if path == source and args[:2] == ("remote", "get-url"):
+            return SimpleNamespace(stdout=f"https://github.com/{repo}.git\n")
+        return git(path, *args, **kwargs)
+
+    def verify_app(config, repository, *, required_permissions):
+        assert config == "synthetic-config" and repository == repo
+        assert {"contents", "pull_requests"} <= set(required_permissions)
+        if not (root / "allow-synthetic-app").exists():
+            raise ValueError("Synthetic App grant denied")
+        return "synthetic-token"
+
+    def push(checkout, repository, branch, head, token):
+        assert checkout == source and repository == repo and branch == "hermes-local/fixture"
+        assert token == "synthetic-token"
+        git(checkout, "push", "--", str(remote), f"{head}:refs/heads/{branch}")
+
+    def api(endpoint, token, body=None, method=None):
+        assert token == "synthetic-token" and endpoint.startswith(f"/repos/{repo}/pulls")
+        state = json.loads(pr.read_text()) if pr.exists() else None
+        if body is None:
+            return [state] if state else []
+        if state is None:
+            assert body["draft"] is True and body["base"] == "main"
+            branch = body["head"]
+            state = {"number": 123, "html_url": f"https://github.com/{repo}/pull/123", "draft": True,
+                     "base": {"ref": body["base"]}, "head": {"ref": branch, "repo": {"full_name": repo}}}
+        else:
+            assert method == "PATCH" and state["draft"] is True
+        state["body"] = body["body"]
+        state["head"]["sha"] = git(remote, "rev-parse", f"""refs/heads/{state["head"]["ref"]}""")
+        pr.write_text(json.dumps(state))
+        return state
+
+    update.git = dashboard_field_service.git = fake_url
+    github_app.load_config = lambda _: "synthetic-config"
+    github_app.installation_token = verify_app
+    github_app.api = api
+    update.push_publication = push
+    dashboard_field_service.describe_changes = lambda *_: ("Synthetic changes", "Synthetic draft body.\n")
+
+runpy.run_path(script, run_name="__main__")
