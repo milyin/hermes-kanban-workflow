@@ -349,15 +349,28 @@ the local fallback when work begins and update it when they observe a terminal r
 History begins when the hooks or launcher first record a turn. Back up
 `.hermes-local/kanban-workflow/profile-history` with the deployment's private state.
 
-For projects with an existing report destination, keep using its approved publication
-procedure. Use a distinct page or dated section for each report, retain previous
-reports, and check for the same turn's report before republishing after a retry.
-Exclude logs and credentials. After verifying the publication, end the profile's turn
-with a plain final line in the form `Workflow report: https://github.com/OWNER/REPO/wiki/PAGE`.
-The index accepts a Wiki page, issue, or pull request in a repository configured in
-`repositories.yaml`. A reported project URL is shown alongside the local report.
-Projects without an external destination already have the local receipt. If
-publication fails, report that failure in the turn response and omit the URL.
+For projects with an existing report destination, use its approved publication
+procedure. Use the reference supplied in the turn context to check for an existing
+copy before republishing. Preserve earlier reports and exclude logs and credentials.
+Publish Markdown with the exact heading `## Workflow turn TURN_ID` followed by the
+report text. After publication, end the turn with a plain line in this form.
+
+```text
+Workflow report: https://github.com/OWNER/REPO/wiki/PAGE#workflow-turn-TURN_ID
+```
+
+The index reads the Wiki's default Git branch and checks the named section against
+the indexed turn. For GitHub issue or pull request bodies, comments, and reviews,
+it reads the corresponding item and checks its URL and report heading. GitHub
+destinations must be in `repositories.yaml`. The index stores the verified link,
+readback time, and Wiki revision or content digest. An unsuccessful readback shows
+**Project publication unverified** and keeps the local report available. Links
+recorded before readback was required also display as unverified. A replay of a
+verified receipt keeps its original evidence. Projects without an external
+destination already have the local receipt.
+
+If a named-worker start could not be indexed, finalization or replay of the saved
+result restores the entry from the run's saved profile and timestamps.
 
 Future role controls can be mounted in the shared `ProfilePage` component in
 `workflow/dashboard/dashboard/index.js`. It receives the selected configured profile

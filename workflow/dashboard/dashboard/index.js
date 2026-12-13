@@ -305,8 +305,9 @@
           h("span", null, historyLabels[turn.outcome] || "Outcome unavailable"),
           turn.report ? h("a", { href: route + "/report", className: historyLink }, "Report") : "Report missing",
           turn.log ? h("a", { href: route + "/log", className: historyLink }, "Local log") : "Log missing",
-          turn.project_report && h("a", { href: turn.project_report, className: historyLink,
-            target: "_blank", rel: "noopener noreferrer" }, "Project report"));
+          turn.project_report ? h("a", { href: turn.project_report, className: historyLink,
+            target: "_blank", rel: "noopener noreferrer" }, "Project report") :
+            turn.publication === "unavailable" && h("span", null, "Project publication unverified"));
       }));
     }
     const groups = new Map();

@@ -10,7 +10,8 @@ from croniter import CroniterBadDateError, croniter
 from dateutil.tz import tzlocal
 
 from kanban import hermes_home, workprompt_repository
-from profile_history import ID, REPORT, history
+from profile_history import ID, history
+from profile_report import REPORT
 from profile_names import installed_profile_names, profile_name
 from project_policy import read_yaml
 from proxy_cron import POLL_SECONDS, effective_jobs
@@ -69,15 +70,27 @@ def stamp(seconds, zone):
     return datetime.fromtimestamp(seconds, zone).isoformat()
 
 
+def verified_url(row):
+    url = row["verified_url"]
+    return url if url and REPORT.fullmatch(url) else None
+
+
 def turns(db, profile, cursor, zone, jobs):
     profile_name(profile)
     if cursor and not re.fullmatch(r"[1-9][0-9]{0,17}", cursor):
         raise ValueError("Invalid history cursor")
     rows = []
     if db is not None:
-        rows = db.execute("""
-            SELECT seq, id, kind, started, r.outcome, r.url, l.turn AS log
+        has_publications = db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'report_publications'"
+        ).fetchone()
+        publication_fields = ("p.url AS verified_url, p.turn AS attempted" if has_publications
+                              else "NULL AS verified_url, NULL AS attempted")
+        publication_join = "LEFT JOIN report_publications p ON p.turn = t.id" if has_publications else ""
+        rows = db.execute(f"""
+            SELECT seq, id, kind, started, r.outcome, r.url AS old_url, l.turn AS log, {publication_fields}
             FROM turns t LEFT JOIN reports r ON r.turn = t.id LEFT JOIN logs l ON l.turn = t.id
+            {publication_join}
             WHERE t.profile = ? AND t.seq < ? ORDER BY t.seq DESC LIMIT ?
         """, (profile, int(cursor) if cursor else 2**63 - 1, PAGE_SIZE + 1)).fetchall()
     return {
@@ -87,7 +100,10 @@ def turns(db, profile, cursor, zone, jobs):
         "next": str(rows[PAGE_SIZE - 1]["seq"]) if len(rows) > PAGE_SIZE else None,
         "turns": [{"id": row["id"], "kind": row["kind"], "started": stamp(row["started"], zone),
                    "outcome": row["outcome"], "report": row["outcome"] is not None,
-                   "project_report": row["url"] if row["url"] and REPORT.fullmatch(row["url"]) else None, "log": row["log"] is not None} for row in rows[:PAGE_SIZE]],
+                   "project_report": verified_url(row),
+                   "publication": "verified" if verified_url(row) else
+                   "unavailable" if row["attempted"] or row["old_url"] else "not_requested",
+                   "log": row["log"] is not None} for row in rows[:PAGE_SIZE]],
     }
 
 

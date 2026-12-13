@@ -126,7 +126,8 @@ def register(context):
         try:
             event = {"action": action, "profile": profile, "key": json.dumps([session_id, turn_id]), **fields}
             result = subprocess.run(history_command, cwd=home, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                    input=json.dumps(event), text=True, timeout=8, check=True)
+                                    input=json.dumps(event), text=True,
+                                    timeout=30 if action == "report" else 8, check=True)
             return result.stdout.strip()
         except (OSError, subprocess.SubprocessError):
             logging.getLogger(__name__).warning("Workflow profile history could not record %s", action)
@@ -156,8 +157,10 @@ def register(context):
         if entry and re.fullmatch(r"[0-9a-f]{32}", entry):
             context_text += (f"\n\nWorkflow turn reference {entry}. If project instructions call for an external "
                              "turn report, use this reference to check for a prior copy, preserve earlier reports, "
-                             "exclude credentials and logs, verify publication, and end with "
-                             "'Workflow report: URL' on its own line.")
+                             "exclude credentials and logs, and publish Markdown with the exact heading "
+                             f"'## Workflow turn {entry}' followed by the report. Verify publication and end "
+                             "with 'Workflow report: URL' on its own line. For a shared Wiki page, use "
+                             f"the '#workflow-turn-{entry}' link.")
         return {"context": context_text} if context_text else None
 
     memory_fields = {"expected_revision": {"type": "string"}, "facts": {"type": "object"},

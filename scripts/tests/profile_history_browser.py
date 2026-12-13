@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -102,8 +103,12 @@ jobs:
     second = begin(home, "renamed-audit", "manual", "after", nonce=nonce, now=after)
     assert begin(home, "renamed-audit", "manual", "after", nonce=nonce, now=after + 1) == second
     url = "https://github.com/example/project/wiki/Planning-Report"
-    record_reference(home, "renamed-audit", "after", "Workflow report: " + url)
-    record_reference(home, "renamed-audit", "after", "Workflow report: " + url + "-retry")
+    with patch("profile_report.wiki_snapshot",
+               return_value=(f"## Workflow turn {second}\n\nSynthetic planning report", "a" * 40)):
+        record_reference(home, "renamed-audit", "before", "Workflow report: " + url)
+        record_reference(home, "renamed-audit", "after", "Workflow report: " + url)
+        record_reference(home, "renamed-audit", "after", "Workflow report: " + url + "-retry")
+    url += f"#workflow-turn-{second}"
     finish(home, "renamed-audit", "native", "after", "completed", now=after + 1)
     finish(home, "renamed-audit", "native", "after", "failed", now=after + 2)
 
@@ -179,6 +184,7 @@ def check_browser(endpoint, turn, previous, url):
         assert evaluate("[...document.querySelectorAll('summary')].some(s => s.textContent === '2027-01-01')")
         assert evaluate("[...document.querySelectorAll('summary')].every(s => !s.textContent.includes(':00'))")
         assert evaluate(f"!!document.querySelector('a[href=\"{url}\"]')")
+        assert evaluate("document.querySelector('[aria-label=\"renamed-audit history\"]').textContent.includes('Project publication unverified')")
         evaluate(f"document.querySelector('a[href=\"{route}/report\"]').click()")
         poll(lambda: evaluate(f"document.querySelector('[aria-label=\"Turn report\"]')?.innerText.includes('{turn}')"))
         evaluate(f"document.querySelector('a[href=\"{route}/log\"]').click()")
@@ -234,6 +240,9 @@ def run(hermes, chromium):
             sparse = api("/profiles/renamed-audit/turns")
             assert [entry["kind"] for entry in sparse["turns"]] == ["scheduled", "manual"]
             assert sparse["turns"][0]["project_report"] == url
+            assert sparse["turns"][0]["publication"] == "verified"
+            assert sparse["turns"][1]["project_report"] is None
+            assert sparse["turns"][1]["publication"] == "unavailable"
             assert [entry["outcome"] for entry in sparse["turns"]] == ["completed", "interrupted"]
             assert api("/profiles/old-audit/turns")["turns"][0]["outcome"] == "unavailable"
             api(f"/turns/{turn}/log", 401, authenticated=False)
