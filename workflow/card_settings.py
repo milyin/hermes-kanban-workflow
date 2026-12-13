@@ -1,14 +1,10 @@
 """Per-card worker overrides stored outside the card's editable description."""
 
 from kanban import card_dir, load
-from worker_settings import validate_worker
+from worker_settings import EFFORTS, validate_worker
 
 
 ROLES = ("developer", "reviewer")
-EFFORTS = {
-    "codex": ("none", "minimal", "low", "medium", "high", "xhigh"),
-    "copilot": ("none", "minimal", "low", "medium", "high", "xhigh", "max"),
-}
 
 
 def validate_card_settings(value):

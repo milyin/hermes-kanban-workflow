@@ -136,6 +136,18 @@ def insert_turn(db, profile, kind, key, started):
     return db.execute("SELECT id FROM turns WHERE identity = ?", (key,)).fetchone()["id"]
 
 
+def dashboard_turn(home, profile, request):
+    with history(home) as db:
+        if db is not None:
+            row = db.execute(
+                "SELECT id, outcome, finished FROM turns JOIN reports ON id = turn WHERE identity = ?",
+                (identity(profile, "native", f"dashboard:{request}"),),
+            ).fetchone()
+            if row:
+                return dict(row)
+    return None
+
+
 def report_reference(home, response):
     if not isinstance(response, str):
         return None
@@ -198,6 +210,11 @@ def native_event(home, event):
     if not isinstance(key, str) or not key or len(key) > 1024:
         return
     if action == "begin":
+        manual = event.get("dashboard_request")
+        if isinstance(manual, str) and ID.fullmatch(manual):
+            receipt = dashboard_turn(home, profile, manual)
+            if receipt and receipt["finished"] is None:
+                return
         return begin(home, profile, event["kind"], key, nonce=event["nonce"])
     elif action == "report":
         record_reference(home, profile, key, event["receipt"])

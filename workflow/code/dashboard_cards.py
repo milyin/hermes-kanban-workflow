@@ -14,7 +14,7 @@ from deployment import board_database, configured_board
 from kanban import CARD_PATTERN, board_event, board_write, emit, hermes_home, load, lock, save, workprompt_repository
 from roles import MARKER, board_action
 from worker_contract import LINK_NAMES, card_links, normalize_links
-from worker_settings import resolve_worker
+from worker_settings import launch_options, read_worker, worker_launch
 
 
 ACTIVE = "t.status NOT IN ('done', 'archived')"
@@ -104,12 +104,16 @@ def worker_profiles(row):
 
 def resolved_settings(home, row, configuration):
     result = {}
+    checkout = workprompt_repository()
     for role, profile in worker_profiles(row).items():
+        override = configuration.get(role, {})
+        settings = read_worker(checkout, profile) if profile else {}
         if profile:
-            agent, model, _, _ = resolve_worker(home, profile, configuration.get(role))
+            agent, model, _, _ = worker_launch(home, settings, override)
         else:
-            agent, model = configuration.get(role, {}).get("agent", "codex"), configuration.get(role, {}).get("model")
-        result[role] = {"profile": profile, "agent": agent, "model": model}
+            agent, model = override.get("agent", "codex"), override.get("model")
+        effort, unsafe = launch_options(home, checkout, profile, settings, override)
+        result[role] = {"profile": profile, "agent": agent, "model": model, "effort": effort, "unsafe": unsafe}
     return result
 
 
@@ -152,11 +156,8 @@ def update_settings(home, scope, database, request):
         effective = resolved_settings(home, row, settings)
         for role in ROLES:
             override = settings.get(role, {})
-            effort = override.get("effort")
-            agent = effective[role]["agent"]
-            if effort is not None and effort not in EFFORTS[agent]:
-                raise ValueError(f"{role} reasoning effort {effort!r} is unavailable for {agent}")
-            if override.get("unsafe") and override != expected.get(role) and request.get("approve_unsafe") is not True:
+            if (effective[role]["unsafe"] and override != expected.get(role, {})
+                    and request.get("approve_unsafe") is not True):
                 raise ValueError(f"Explicit approval is required for unsafe {role} worker configuration")
         save(settings_path(scope), settings)
         return card_data(home, scope.board, row)

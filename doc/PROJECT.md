@@ -428,6 +428,54 @@ TEST_HERMES_APPROVALS_CLI=1 PYTHONPATH=workflow:scripts \
   python3 -m unittest discover -s workflow/tests -p test_command_approvals.py -v
 ```
 
+## Profile controls
+
+Open **Workflow → Profiles** in the authenticated dashboard and select an installed
+profile. **Hermes model** edits `model.default` in the profile's native
+`config.yaml`. Use a model ID supported by the configured provider. The **SOUL
+prompt** editor writes the adjacent `SOUL.md`. These settings take effect on a
+fresh profile turn. Saved SOUL edits stay local to the installation and are
+retained through Workflow updates. Use **Reload controls** before retrying an
+edit made against an older copy of a source file.
+
+Enter a **One-off prompt** and choose **Run prompt** to start a fresh turn under
+the selected Hermes profile's model and configuration. This prompt surface
+grants zero model tools. It has no board assignment, review authority, or
+scheduled reservation. A concurrent Workflow run can defer the request. If a
+scheduled occurrence encounters the manual turn's lease, Cron keeps that
+occurrence pending even when another occurrence becomes due. The result links to a report and a local event log under the same turn ID. These
+artifacts record the outcome and timestamps. Prompt and response text stay in
+native Hermes history. A retried request after a lost response retrieves the
+existing receipt.
+
+The Developer and Reviewer profile pages also edit named worker defaults in
+the bound project's `<profile>/worker.yaml`. Existing presets without `effort`
+or `unsafe` continue with the worker's default effort and managed permissions.
+Explicit card values take precedence. Switching agents uses the chosen agent's
+defaults for omitted model, effort, and access settings. Confirm Unsafe on each
+deployment to grant Hermes host access. A Git-synced Unsafe request uses Managed
+access until approved for that preset on the deployment. The local approval lives
+in `kanban-workflow/worker-access/<profile>.grant`. Editing the approved preset
+or changing its inherited model requires confirmation again. An explicit Managed
+card setting overrides profile Unsafe. Live workers retain the permissions of their running process.
+New dispatches and reopened Codex workers read the saved configuration.
+Copilot presets must pass the managed preflight using the deployment's
+credential file. Other worker guidance in `worker.yaml` stays in place.
+
+On the **Field Service** profile, inspect the source and installed revisions,
+managed runtime edits, and any source conflicts. Each action requires its
+direction in `kanban-workflow/field-service.yaml` and confirmation of a fresh
+preview.
+
+- **Pull** fetches and reconciles the configured inbound revision and reads
+  back the installed commit. Resolve any reported conflict in the source
+  checkout, then get a new preview.
+- **Push** uses the deployment GitHub App to publish the managed changes to
+  the installation branch and verify a draft pull request. If another writer
+  changes the branch after preview, get a fresh preview and confirm again. The draft stays
+  subject to normal independent review and release checks. If the local
+  source is behind the base, reconcile it before previewing another push.
+
 ## Profile turn history
 
 Open **Workflow → Profiles** in the installed dashboard. Select any installed or scheduled
