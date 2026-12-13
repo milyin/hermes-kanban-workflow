@@ -383,7 +383,7 @@ def board_rows(path):
                 for table in ("tasks", "task_runs", "task_events")]
 
 
-def run(hermes, chromium):
+def run(hermes, chromium, *, field_service_only=False):
     original_request = Provider.do_POST
     Provider.overlap = Event()
     Provider.release = Event()
@@ -426,8 +426,9 @@ def run(hermes, chromium):
                "HERMES_PROJECT_HEAVY_FIXTURE_ID": os.environ["HERMES_PROJECT_HEAVY_FIXTURE_ID"]}
         subprocess.run([hermes, "-p", "default", "kanban", "list", "--json"], env=env, cwd=root,
                        stdin=subprocess.DEVNULL, check=True, timeout=30)
-        stack.enter_context(process([hermes, "-p", "default", "gateway", "run"], root, env, "gateway"))
-        poll(lambda: "Cron scheduler will tick" in (home / "logs/gateway.log").read_text())
+        if not field_service_only:
+            stack.enter_context(process([hermes, "-p", "default", "gateway", "run"], root, env, "gateway"))
+            poll(lambda: "Cron scheduler will tick" in (home / "logs/gateway.log").read_text())
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -454,7 +455,8 @@ def run(hermes, chromium):
             poll(lambda: evaluate("!!document.getElementById('workflow-profiles-tab')"))
             browser = Browser(evaluate)
             try:
-                common_checks(browser, base, token, home, project)
+                if not field_service_only:
+                    common_checks(browser, base, token, home, project)
                 field_checks(browser, base, token, home, field)
             except Exception:
                 print(f"Synthetic provider requests: {len(Provider.requests)}", file=sys.stderr)
@@ -464,20 +466,23 @@ def run(hermes, chromium):
                     if log.is_file():
                         print(log.read_text().replace(SECRET, "[redacted]")[-6000:], file=sys.stderr)
                 raise
-        assert all(not data.get("tools") for data in Provider.requests), "manual prompt offered native tools"
-        assert len(Provider.requests) == len(PROFILES) + 1, len(Provider.requests)
-        assert any(data["model"] == "fixture-updated-model" and "Synthetic updated custom SOUL" in str(data["messages"])
-                   for data in Provider.requests)
+        if not field_service_only:
+            assert all(not data.get("tools") for data in Provider.requests), "manual prompt offered native tools"
+            assert len(Provider.requests) == len(PROFILES) + 1, len(Provider.requests)
+            assert any(data["model"] == "fixture-updated-model" and "Synthetic updated custom SOUL" in str(data["messages"])
+                       for data in Provider.requests)
         assert board_rows(board) == before_board, "a dashboard action changed board tasks, claims, or events"
         assert yaml.safe_load((home / "config.yaml").read_text())["model"] == before_model
         for path, digest in watched.items():
             assert (sha256(path.read_bytes()).digest() if path.exists() else None) == digest, path.name
-    print("Installed Chromium profile-model, SOUL, manual run and worker control checks passed.")
+    print("Installed Chromium Field Service checks passed." if field_service_only else
+          "Installed Chromium profile and Field Service checks passed.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hermes", required=True)
     parser.add_argument("--chromium", required=True)
+    parser.add_argument("--field-service-only", action="store_true")
     args = parser.parse_args()
-    run(args.hermes, args.chromium)
+    run(args.hermes, args.chromium, field_service_only=args.field_service_only)
