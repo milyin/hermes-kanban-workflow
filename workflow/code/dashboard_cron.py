@@ -20,7 +20,7 @@ from project_policy import read_yaml
 from proxy_cron import (CONFIG, ELEMENT_FIELDS, cron_environment, cron_timezone, effective_jobs,
                         execute_element, mapping, validate_config)
 from runtime_packages import info, read_file, write_atomic
-from workprompts import edit_lock
+from workprompts import binding_lock, edit_lock
 
 
 NAME = re.compile(r"[a-z][a-z0-9_-]*")
@@ -194,7 +194,7 @@ def main():
                 (action == "run" or request.get("operation") != "job") and not NAME.fullmatch(request["element"])):
             raise ValueError("Use lowercase Cron names with letters, digits, hyphens or underscores.")
     # Board roles resolve the binding when constructing their context.
-    with lock(home / "kanban-workflow/workprompts-root.lock", blocking=False) as binding:
+    with binding_lock(home, blocking=False) as binding:
         if binding is None:
             raise Refusal(409, "Cron or a project binding update is already active.")
         verify_deployment(home, project)

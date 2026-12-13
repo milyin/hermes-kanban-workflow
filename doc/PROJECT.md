@@ -72,6 +72,58 @@ Network-enabled Codex workers can create and connect to Unix-domain sockets by d
 
 For tasks that need direct networking, such as multicast tests, set `network.enabled: true` and `network.direct: true`. Direct networking bypasses the proxy and its hostname rules. The filesystem profile still applies. [Codex network proxy](https://github.com/openai/codex/tree/main/codex-rs/network-proxy)
 
+### Use Workflow Settings
+
+Open **Workflow → Settings** in the installed dashboard. The inventory labels each source by root.
+**Project** is the checkout identified by `.hermes-local/kanban-workflow/workprompts-root`.
+**Runtime** is the deployment's `.hermes-local` directory. **Installed code** is
+`.hermes-local/kanban-workflow/code`. The table shows which layer supplies the current value,
+what it controls, and how to apply changes. Shell overrides can change the dashboard's launch
+settings. The inventory shows the saved `HERMES_DASHBOARD_AUTOSTART` state and marks launch
+environment overrides unknown. Autostart defaults to on when a port is configured. Run
+`printenv HERMES_DASHBOARD_AUTOSTART` in the launching shell before it loads the saved settings
+to check for an override. The value `0` disables autostart.
+
+- **Default review profile** changes `review_profile` in the working `board.yaml`. Choose an
+  installed profile for new review requests. **Restore inherited review profile** removes that
+  key so the installed default applies. Existing requests keep their recorded reviewer.
+- **Profiles** offers a model override for Codex-backed named workers. Save sets the model in
+  the working `PROFILE/worker.yaml`. **Restore inherited model** clears that key, so new
+  dispatches use the installed Codex model. For agent selection, Copilot preflight, and
+  execution mode, use [Configure named workers](#configure-named-workers).
+- **Commit project prompt** saves a complete replacement for `PROFILE/prompt.md` in a local
+  Git commit. The profile section shows the committed revision and redacts prompt text. A
+  dirty or staged version of that path needs to be resolved on the host first. To inspect or
+  recover a previous prompt, run `git show COMMIT:PROFILE/prompt.md` in the project checkout.
+  Paste that version as the replacement, or restore and commit the file on the host. A
+  profile with no committed prompt uses its other instruction sources. To return to that
+  state, remove the file and commit the deletion on the host.
+
+Routing and model changes take effect from the working files. The Settings request itself
+does not commit those YAML edits. Normal project synchronization can commit and push them
+later. Prompt edits take effect from the committed revision. Push from the host if the
+project needs the commit remotely before normal synchronization. Reload after a conflict,
+then check the current source before trying again. Already running turns keep the settings
+and instructions loaded when they started.
+
+Setup and upgrade inputs are grouped alongside the runtime readers they affect.
+
+| Sources | Readers and how they apply |
+| --- | --- |
+| `dashboard.env`, launch variables, deployment binding and profile configuration | Installer, shell launcher, and native Hermes. Apply port or access changes by restarting the dashboard. Apply gateway or profile environment changes after active turns finish. |
+| `board.yaml`, shipped board defaults, native `kanban.*` options | Setup and upgrade prepare board bindings and reconcile native dispatch. The role and worker readers resolve routing and legacy comment model authorization at runtime. |
+| `repositories.yaml`, `github-app.yaml`, `scratch-credentials.yaml`, host credential files | Setup checks configuration. Checkout, release, and publication read project rules and credentials. The inventory reports App configuration and local PEM presence separately. Use the host and GitHub administrator steps for key validation and grants. |
+| Workflow host environment `HERMES_INSTALLATION_NAME` | Publishers use this value for the attribution line and fall back to the system hostname when it is unset or blank. The dashboard marks the publisher's environment override unknown. Export the name in the publishing shell or set it in the gateway service environment, then relaunch the affected processes after active turns finish. |
+| `codex-sandbox.yaml`, named worker files, `default-codex-model`, managed Copilot settings | Worker dispatch and resumed sessions resolve worker defaults and the applicable permission policy. Review live card overrides in **Cards**. |
+| `command-approvals.yaml`, native profile allowlists, local approval records, `upgrade-prerequisites.yaml` | Setup and upgrade compare declarations, consent, native rules, and executables. The inventory reports native entry counts and declared-command coverage by profile. Check the exact native entries from the host and use the terminal command in the inventory for an approved opt-in. |
+| Field Service directions and installed upstream binding | Setup and template update read local publication and refresh settings. Follow the terminal steps under [Maintain the installed workflow](#maintain-the-installed-workflow). |
+| `SOUL.md`, committed project prompt, named worker prompt, shared worker prompts | Native profile, project workprompt resolver, and named worker dispatch load their respective instruction sources. Inspect contents on the host. |
+
+The inventory groups native Hermes options and credential sources. It redacts prompt contents,
+credentials, repository identities, approval lists, and private configuration values. Deployment
+and session receipts, logs, project memory, and card data are runtime records. The per-card
+controls are in **Cards**. Workflow schedule settings are in **Cron**.
+
 ### Configure workers for an active card
 
 Open **Workflow → Cards** in the workspace dashboard. Filter the active board by status,
@@ -333,6 +385,25 @@ executables:
   rsync: Install rsync on the Hermes host using the project runbook.
 ```
 
+## Verify the installed Settings page
+
+Use a runner with a built Hermes dashboard, Node.js, a locally available `playwright-core`
+package, Chromium, and Python with PyYAML. Set `NODE_PATH` to the directory containing
+`playwright-core` and `WORKFLOW_CHROMIUM` to the Chromium executable. If the Hermes launcher
+cannot use its dependency environment from a disposable home, set `WORKFLOW_HERMES_PYTHON`
+to a provisioned Hermes Python and `WORKFLOW_HERMES_SOURCE` to its source checkout.
+
+Run the fixture under the deployment's shared heavy-fixture supervisor.
+
+```bash
+PYTHONPATH=workflow:scripts python3 /path/to/heavy_fixture.py \
+  run --owner developer --timeout 180 -- python3 workflow/tests/dashboard_settings_browser.py
+```
+
+The test creates two synthetic installations, starts one native dashboard without a gateway,
+and exercises browser edits, reloads, runtime readback, and restoration. Its synthetic running
+card acts as a marker for active-turn state.
+
 ## Verify template changes
 
 Run the regression suites from the template checkout with Python from the workflow virtual environment, or another Python environment with `workflow/requirements.txt` installed. These commands create disposable Git checkouts. The second command also exercises registration and card inheritance using the installed Hermes CLI.
@@ -348,3 +419,60 @@ To exercise the native approval guard, put a provisioned Hermes CLI on `PATH` an
 TEST_HERMES_APPROVALS_CLI=1 PYTHONPATH=workflow:scripts \
   python3 -m unittest discover -s workflow/tests -p test_command_approvals.py -v
 ```
+
+## Profile turn history
+
+Open **Workflow → Profiles** in the installed dashboard. Select any installed or scheduled
+profile, including custom profiles. History stays under the profile name recorded at
+execution time. After a rename, select the old name to see its earlier turns.
+
+Expand a year, month, or day to browse the index. Profiles expected to run more than
+24 times a day get hour groups. The estimate uses the effective project and system
+schedules and the proxy's five-minute polling limit. Day and hour labels use the
+deployment's configured timezone or the server's local timezone. Repeated hours on a
+clock change display their UTC offsets. Use **Load older turns** for another 50 entries.
+Manual turns without a schedule use day groups.
+
+**Report** opens the local turn outcome. **Local log** opens its separate, authenticated
+event log. Both views show the same turn ID. The log contains lifecycle timestamps and
+outcome codes. Conversation text, command output, raw logs, and credentials are excluded
+at collection. A missing artifact is labeled separately. An unavailable outcome means
+the turn started but no terminal result was recorded, as can happen after process loss.
+A schedule slot, skipped launch, or quota pause does not record a turn. Native chat
+turns and named-worker attempts have separate identities. Named-worker retries of the
+same board/card/run reuse its entry, including result-format corrections. A new board
+run gets a new entry.
+
+The installed role plugin owns native chat receipts. Keep it enabled on the profiles
+you want to track. Run the normal Workflow update after adding or renaming a profile
+so it receives the hook. The worker launcher owns named-worker receipts. Both write
+the local fallback when work begins and update it when they observe a terminal result.
+History begins when the hooks or launcher first record a turn. Back up
+`.hermes-local/kanban-workflow/profile-history` with the deployment's private state.
+
+For projects with an existing report destination, use its approved publication
+procedure. Use the reference supplied in the turn context to check for an existing
+copy before republishing. Preserve earlier reports and exclude logs and credentials.
+Publish Markdown with the exact heading `## Workflow turn TURN_ID` followed by the
+report text. After publication, end the turn with a plain line in this form.
+
+```text
+Workflow report: https://github.com/OWNER/REPO/wiki/PAGE#workflow-turn-TURN_ID
+```
+
+The index reads the Wiki's default Git branch and checks the named section against
+the indexed turn. For GitHub issue or pull request bodies, comments, and reviews,
+it reads the corresponding item and checks its URL and report heading. GitHub
+destinations must be in `repositories.yaml`. The index stores the verified link,
+readback time, and Wiki revision or content digest. An unsuccessful readback shows
+**Project publication unverified** and keeps the local report available. Links
+recorded before readback was required also display as unverified. A replay of a
+verified receipt keeps its original evidence. Projects without an external
+destination already have the local receipt.
+
+If a named-worker start could not be indexed, finalization or replay of the saved
+result restores the entry from the run's saved profile and timestamps.
+
+Future role controls can be mounted in the shared `ProfilePage` component in
+`workflow/dashboard/dashboard/index.js`. It receives the selected configured profile
+name and is shared by built-in and custom profiles.

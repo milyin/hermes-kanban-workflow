@@ -76,7 +76,7 @@ def mode_toolsets(tools, where):
     return ",".join(dict.fromkeys(toolsets))
 
 
-def effective_jobs(system, project, *, project_config=None):
+def effective_jobs(system, project, *, project_config=None, read_prompt_text=True):
     check_quota = False
     modes = {}
     jobs = {}
@@ -168,8 +168,9 @@ def effective_jobs(system, project, *, project_config=None):
                 if mode is not None and mode not in modes:
                     raise ValueError(f"{where}.mode refers to an undefined mode: {mode}")
                 element["toolsets"] = modes.get(mode)
-                element["prompt"] = "\n\n".join(path.read_text(encoding="utf-8").strip() for path in element["prompts"])
-                if not element["prompt"].strip():
+                if read_prompt_text:
+                    element["prompt"] = "\n\n".join(path.read_text(encoding="utf-8").strip() for path in element["prompts"])
+                if not paths or (read_prompt_text and not element["prompt"].strip()):
                     raise ValueError(f"{where} must have a nonempty prompt")
     return jobs
 
@@ -289,22 +290,23 @@ def cron_timezone(env):
     return (ZoneInfo(name), name) if name else (tzlocal(), "System local time")
 
 
-def execute_element(element, home, env):
+def execute_element(element, home, env, *, scheduled=False):
     profile, prompt, toolsets = (element[key] for key in ("profile", "prompt", "toolsets"))
     if element["check_quota"] and not read_quota()["admitted"]:
         return {"status": "quota", "summary": "Codex quota paused this run."}
     if toolsets is None or BOARD_TOOLSET in toolsets.split(","):
-        return scheduled_run(profile, prompt, toolsets=toolsets)
+        return scheduled_run(profile, prompt, toolsets=toolsets, scheduled=scheduled)
     with schedule_lock(home, profile) as lease:
         if lease is None:
             return {"status": "skipped", "summary": f"Skipped because a {profile} run is already active."}
         with private_role_directory(home) as folder:
-            summary = fresh_role_chat(profile, Path(folder), prompt, env, toolsets=toolsets, timeout=300)
+            summary = fresh_role_chat(profile, Path(folder), prompt, env, toolsets=toolsets, timeout=300,
+                                      scheduled_home=home if scheduled else None)
     return {"status": "reconciled", "summary": summary}
 
 
 def run_element(element, home, env):
-    return execute_element(element, home, env)["summary"]
+    return execute_element(element, home, env, scheduled=True)["summary"]
 
 
 def run_due(jobs, state_path, now, zone, run):

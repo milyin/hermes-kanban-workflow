@@ -151,7 +151,15 @@ async function main() {
     }
     await page.getByRole("tab", { name: "Cards" }).click();
     await page.getByRole("searchbox", { name: "Find a card" }).waitFor();
-    console.log("Installed Workflow browser journey passed, including validation, stale save, authorization, overlap and failed run.");
+    await page.getByRole("tab", { name: "Profiles" }).click();
+    await page.getByLabel("Profile", { exact: true }).waitFor();
+    await page.evaluate(() => { window.location.hash = "profile/architect"; });
+    await page.getByRole("region", { name: "architect history" }).waitFor();
+    await page.getByRole("tab", { name: "Cron" }).click();
+    await page.getByRole("heading", { name: "Cron", exact: true }).waitFor();
+    await page.evaluate(() => window.history.back());
+    await page.getByRole("region", { name: "architect history" }).waitFor();
+    console.log("Installed Workflow browser journey passed, including validation, stale save, authorization, overlap, failed run and Profiles navigation.");
   } finally {
     await browser.close();
   }

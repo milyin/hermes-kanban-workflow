@@ -65,3 +65,23 @@ a loopback dashboard, gateway and synthetic model, and drives the Workflow UI
 in Chromium. It verifies the one-off receipt, untouched scheduler bookkeeping,
 and the next real proxy pass. The fixture uses local prompts and deletes the
 temporary deployments at exit.
+
+
+## Exercise the installed profile history dashboard
+
+Use a native Hermes launcher, Chromium, and a Python environment with the Workflow
+requirements. The test deploys the current checkout into disposable state, runs a
+local synthetic provider and gateway, and opens the installed dashboard in headless
+Chromium. It exercises native turn hooks and seeded evidence across a date boundary,
+including a Wiki receipt verified against a controlled snapshot and another turn's
+unverified receipt. The lightweight Workflow suite also reads the report from a
+real disposable Git repository through a controlled Wiki transport.
+
+```bash
+python3 scripts/tests/profile_history_browser.py \
+  --hermes /absolute/path/to/hermes \
+  --chromium /absolute/path/to/chrome
+```
+
+On managed test hosts, run that command through the project fixture supervisor so it
+holds the shared slot for the full gateway, dashboard, and browser lifecycle.

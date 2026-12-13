@@ -4,6 +4,9 @@ import os
 import socket
 
 
+INSTALLATION_NAME_ENV = "HERMES_INSTALLATION_NAME"
+
+
 def model_id(value):
     if isinstance(value, str) and len((value := value.strip()).splitlines()) == 1:
         return value
@@ -11,7 +14,7 @@ def model_id(value):
 
 
 def signature_line(profile, model, effort=None):
-    installation = os.environ.get("HERMES_INSTALLATION_NAME", "").strip() or socket.gethostname()
+    installation = os.environ.get(INSTALLATION_NAME_ENV, "").strip() or socket.gethostname()
     model = model_id(model) or "unknown"
     effort = model_id(effort)
     if effort:

@@ -197,7 +197,7 @@ jobs:
         try:
             subprocess.run(["node", str(ROOT / "scripts/cron_dashboard_fixture.cjs"),
                             str(args.playwright), str(args.chromium), url, str(runtime), isolated["revision"]],
-                           env=env, cwd=root, check=True, timeout=180)
+                           env=env, cwd=root, check=True, timeout=230)
         except subprocess.SubprocessError:
             cli_log = home.parent / "hermes-cli.log"
             if cli_log.exists():

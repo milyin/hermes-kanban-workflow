@@ -260,8 +260,8 @@ jobs:
             self.assertEqual("Planned work", proxy_cron.run_element(plan, None, {}))
             self.assertEqual("Planned work", proxy_cron.run_element(extra, None, {}))
         self.assertEqual([
-            call("architect", "Review the project plan.", toolsets=plan["toolsets"]),
-            call("5_ops-audit", "Review the project plan.", toolsets=plan["toolsets"]),
+            call("architect", "Review the project plan.", toolsets=plan["toolsets"], scheduled=True),
+            call("5_ops-audit", "Review the project plan.", toolsets=plan["toolsets"], scheduled=True),
         ], run.call_args_list)
 
     def test_overlapping_coordinator_pass_skips_and_preserves_active_directory(self):
@@ -426,8 +426,8 @@ jobs:
             with self.assertRaisesRegex(proxy_cron.WorkflowError, "Quota unavailable"):
                 proxy_cron.run_element(flow, None, {})
         self.assertEqual([
-            call("architect", plan["prompt"], toolsets="kanban"),
-            call("coordinator", flow["prompt"], toolsets=flow["toolsets"]),
+            call("architect", plan["prompt"], toolsets="kanban", scheduled=True),
+            call("coordinator", flow["prompt"], toolsets=flow["toolsets"], scheduled=True),
         ], run.call_args_list)
         self.assertEqual(5, quota.call_count)
         chat.assert_called_once()
