@@ -581,22 +581,26 @@ def prepare_reported_workspace(args, workspace, manifest, previous):
     return {**work, "card": args.card, "run_id": args.run_id, "reported_prs": reports}
 
 
-def card_scratch_workspace(args, card):
+def card_scratch_workspace(args, card, *, allow_missing=False):
     if card["workspace_kind"] != "scratch":
         raise WorkflowError("This workflow uses Hermes scratch directories. Create a scratch card.")
     home = hermes_home()
     configured = os.environ.get("HERMES_KANBAN_WORKSPACES_ROOT")
     if configured:
-        root = Path(configured)
+        root = Path(configured).expanduser()
     elif args.board == "default":
         root = home / "kanban" / "workspaces"
     else:
         root = home / "kanban" / "boards" / args.board / "workspaces"
     expected = root.resolve() / args.card
-    workspace = Path(card["workspace_path"]).resolve(strict=True)
-    if workspace != expected or not workspace.is_dir():
+    recorded = card.get("workspace_path")
+    if not recorded and not allow_missing:
+        raise WorkflowError("The dispatcher has not prepared the card workspace")
+    workspace = Path(recorded).expanduser() if recorded else expected
+    if (not workspace.is_absolute() or expected.is_symlink() or workspace.resolve() != expected
+            or (not expected.is_dir() and (not allow_missing or expected.exists()))):
         raise WorkflowError("The card workspace must be its Hermes-managed scratch directory")
-    return workspace
+    return expected
 
 
 def cmd_run(args):

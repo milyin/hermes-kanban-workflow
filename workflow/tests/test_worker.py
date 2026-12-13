@@ -154,7 +154,7 @@ class WorkerRunTest(unittest.TestCase):
                 root = Path(temporary)
                 args = SimpleNamespace(card="t_1", board="project", worker="reviewer", run_id=3)
                 show = {"task": {"body": BODY}}
-                client = Mock(permission_profile="profile")
+                client = Mock(permission_profile="profile", approval_policy="never")
                 client.open_thread.return_value = "thread"
                 client.start_turn.side_effect = [str(index) for index in range(len(responses))]
                 client.completed = {str(index): {"status": "completed"} for index in range(len(responses))}
@@ -217,7 +217,7 @@ class WorkerRunTest(unittest.TestCase):
                 root = Path(temporary)
                 marker = root / "live.json"
                 args = SimpleNamespace(card="t_1", board="project", worker="reviewer", run_id=3)
-                client = Mock(permission_profile="profile", active=set())
+                client = Mock(permission_profile="profile", approval_policy="never", active=set())
                 turns = list(range(len(responses)))
                 client.start_turn.side_effect = turns
                 client.open_thread.return_value = "thread"
