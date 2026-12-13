@@ -1,6 +1,7 @@
 """Named-worker deadline and recovery regressions using a disposable native board."""
 
 from contextlib import ExitStack, nullcontext
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -111,6 +112,10 @@ class BoardDispositionReplayTest(unittest.TestCase):
         database = root / "board.db"
         profile = "coordinator"
         fact = "board-checkpoint-test"
+        claim_by = "2099-01-01T09:10:00Z"
+        before_deadline = datetime.fromisoformat("2099-01-01T09:05:00Z")
+        second_pass = datetime.fromisoformat("2099-01-01T09:15:00Z")
+        wake_at = "2099-01-01T10:00:00Z"
         with kanban_db_connect.connect_closing(db_path=database) as db:
             parent = board.create_task(db, title="Completed prerequisite", workspace_kind="scratch")
             self.assertTrue(board.complete_task(db, parent, summary="Prerequisite met", fire_lifecycle_hook=False))
@@ -131,10 +136,13 @@ class BoardDispositionReplayTest(unittest.TestCase):
             settled_runs = [run.id for run in board.list_runs(db, parked)]
 
             healthy = board.create_task(db, title="Scheduled validation", assignee="developer")
-            self.assertTrue(board.schedule_task(db, healthy, until="2099-01-01T10:00:00Z"))
+            self.assertTrue(board.schedule_task(db, healthy, until=wake_at))
             healthy_event = board.list_events(db, healthy)[-1]
+            healthy_task = board.get_task(db, healthy)
             stalled = board.create_task(db, title="Awaiting dispatch", assignee="developer")
             stalled_event = board.list_events(db, stalled)[-1]
+            claimed = board.create_task(db, title="Dispatches within the window", assignee="developer")
+            claimed_event = board.list_events(db, claimed)[-1]
             operator_hold = board.create_task(db, title="Needs repository access", assignee="developer")
 
             # First pass: route the recovered implementation and the verified operator prerequisite.
@@ -159,43 +167,71 @@ class BoardDispositionReplayTest(unittest.TestCase):
             self.assertTrue(held["blocked"])
             self.assertTrue(held["task"]["title"].startswith(roles.MARKER))
             self.assertIn("Verify access and return this card", board.list_comments(db, operator_hold)[-1].body)
-            healthy_row = f"{healthy} | scheduled | developer | event {healthy_event.id} | wake 2099-01-01 10:00 UTC"
-            stalled_row = f"{stalled} | ready | developer | event {stalled_event.id} | claim by next pass"
+            healthy_row = f"{healthy} | scheduled | developer | event {healthy_event.id} | wake {wake_at}"
+            stalled_row = f"{stalled} | ready | developer | event {stalled_event.id} | claim by {claim_by}"
+            claimed_row = f"{claimed} | ready | developer | event {claimed_event.id} | claim by {claim_by}"
             review_row = f"{parked} | review | reviewer | run {resumed.current_run_id} | independent decision"
             hold_row = f"{operator_hold} | blocked | operator | access required | verify grant, then unblock"
             revision = workprompts.edit_memory(
                 project, profile, expected_commit=workprompts.prompt_commit(project),
-                facts={fact: "\n".join([healthy_row, stalled_row, review_row, hold_row])}, escalations={},
+                facts={fact: "\n".join([healthy_row, stalled_row, claimed_row, review_row, hold_row])}, escalations={},
             )
 
-        # Next pass: reopen both stores and compare the overdue claim and the deliberate wait.
+        # One Ready card claims between passes. The other card misses the same recorded deadline.
         with kanban_db_connect.connect_closing(db_path=database) as db:
             prior = workprompts.read_memory(project, profile, revision)["facts"][fact]
-            self.assertIn(healthy_row, prior)
-            self.assertIn(stalled_row, prior)
+            self.assertIn(healthy_row, prior.splitlines())
+            self.assertEqual([], self.missed_claims(db, prior, before_deadline))
+            worker_claim = board.claim_task(db, claimed, expect_assignee="developer")
+            self.assertIsNotNone(worker_claim)
+            overdue = self.missed_claims(db, prior, second_pass)
+            self.assertEqual([stalled], overdue)
+
+            recovery_rows = []
+            for card in overdue:
+                recovery_source = BODY.replace("/issues/1>", "/issues/2>")
+                recovery = board.create_task(db, title="Repair worker registration", body=recovery_source,
+                                             assignee="runtime-maintainer")
+                self.assertTrue(board.link_tasks(db, recovery, card))
+                self.assertEqual("todo", board.get_task(db, card).status)
+                self.assertEqual("ready", board.get_task(db, recovery).status)
+                self.assertEqual("runtime-maintainer", board.get_task(db, recovery).assignee)
+                self.assertFalse(board.get_task(db, card).title.startswith(roles.MARKER))
+                recovery_rows.extend([
+                    f"{card} | todo | developer | recovery {recovery} | wake after repair is verified",
+                    f"{recovery} | ready | runtime-maintainer | registration diagnosis | await recovery claim",
+                ])
+
+            self.assertLess(second_pass.timestamp(), healthy_task.scheduled_until)
             self.assertEqual(healthy_event.id, board.list_events(db, healthy)[-1].id)
-            self.assertEqual("scheduled", board.get_task(db, healthy).status)
-            self.assertEqual(stalled_event.id, board.list_events(db, stalled)[-1].id)
-            self.assertEqual("ready", board.get_task(db, stalled).status)
-            self.assertIsNone(board.latest_run(db, stalled))
-            recovery_source = BODY.replace("/issues/1>", "/issues/2>")
-            recovery = board.create_task(db, title="Repair worker registration", body=recovery_source,
-                                         assignee="runtime-maintainer")
-            self.assertTrue(board.link_tasks(db, recovery, stalled))
-            self.assertEqual("todo", board.get_task(db, stalled).status)
-            self.assertEqual("ready", board.get_task(db, recovery).status)
-            self.assertEqual("runtime-maintainer", board.get_task(db, recovery).assignee)
-            self.assertFalse(board.get_task(db, stalled).title.startswith(roles.MARKER))
-            recovery_row = f"{recovery} | ready | runtime-maintainer | registration diagnosis | claim by next pass"
-            stalled_row = f"{stalled} | todo | developer | recovery {recovery} | wake after repair is verified"
+            self.assertEqual(healthy_task, board.get_task(db, healthy))
+            self.assertEqual(worker_claim.current_run_id, board.get_task(db, claimed).current_run_id)
+            claimed_row = f"{claimed} | running | developer | run {worker_claim.current_run_id} | wait for handoff"
+            rows = [healthy_row, claimed_row, review_row, hold_row, *recovery_rows]
             revision = workprompts.edit_memory(
                 project, profile, expected_commit=revision,
-                facts={fact: "\n".join([healthy_row, stalled_row, review_row, hold_row, recovery_row])}, escalations={},
+                facts={fact: "\n".join(rows)}, escalations={},
             )
             checkpoint = workprompts.read_memory(project, profile, revision)["facts"][fact]
-            self.assertIn(healthy_row, checkpoint)
-            self.assertIn(stalled_row, checkpoint)
-            self.assertIn(recovery_row, checkpoint)
+            self.assertEqual(rows, checkpoint.splitlines())
+
+    @staticmethod
+    def missed_claims(db, checkpoint, now):
+        """Apply the replay's Ready-card rule to the saved expectation and live board evidence."""
+        overdue = []
+        for row in checkpoint.splitlines():
+            card, status, owner, evidence, next_action = row.split(" | ")
+            if status != "ready" or not next_action.startswith("claim by "):
+                continue
+            claim_by = datetime.fromisoformat(next_action.removeprefix("claim by "))
+            if now < claim_by:
+                continue
+            current = board.get_task(db, card)
+            latest_event = board.list_events(db, card)[-1]
+            if ((current.status, current.assignee) == (status, owner)
+                    and f"event {latest_event.id}" == evidence and board.latest_run(db, card) is None):
+                overdue.append(card)
+        return overdue
 
 
 @unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")
