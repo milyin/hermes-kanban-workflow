@@ -2,19 +2,21 @@
 # Copyright (c) 2026
 
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import sys
 import time
 from types import SimpleNamespace
 from urllib.parse import quote
 
 from codex_session import WorkflowError
+from comment_text import plain_comment
 from kanban import (board_comment, board_event, board_write, card_dir, emit, hermes_home, load, lock,
                     read_intake, references_db, save, workprompt_repository)
 from references import add_references
@@ -30,8 +32,9 @@ AUTOMATION_SIGNATURE = re.compile(
     r"(?:Codex|Hermes(?: Agent)?|Automation|Automated Reviewer)(?:\s*\([^\r\n]+\))?",
     re.IGNORECASE,
 )
-PR_FIELDS = ("author,baseRefName,headRefOid,isDraft,mergeable,mergeStateStatus,"
-             "mergeCommit,mergedAt,state,statusCheckRollup,url")
+PR_FIELDS = ("author,baseRefName,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,"
+             "mergeCommit,mergedAt,reviewDecision,state,statusCheckRollup,url")
+REWORK_PENDING = "pr_rework_pending"
 
 
 def fingerprint(path):
@@ -103,14 +106,22 @@ def archive_done(db_path, home, card, reviewed_body, reviewer_run, receipts, evi
                    (card, "archived", int(time.time())))
 
 
-def merge_pr(repository, number, method, head):
-    from github_app import command_env, installation_token, load_config, run
+@contextmanager
+def app_github(repository, **token_options):
+    from github_app import command_env, installation_token, load_config
     from profile_github import command_path, gh_environment
 
     home = hermes_home()
     config = load_config(home / "kanban-workflow/github-app.yaml")
-    token = installation_token(config, repository)
+    token = installation_token(config, repository, **token_options)
     with gh_environment(command_path(command_env(), home, enabled=False), token) as env:
+        yield env
+
+
+def merge_pr(repository, number, method, head):
+    from github_app import run
+
+    with app_github(repository) as env:
         run(["gh", "pr", "merge", number, f"--{method}", "--match-head-commit", head,
              "--repo", repository], cwd=env["GH_CONFIG_DIR"], env=env)
 
@@ -158,6 +169,9 @@ def latest_review(card, *, require_done=True):
     completion = completion_event(card)
     if not completion or completion.get("run_id") is None:
         raise WorkflowError("The card has no recorded reviewer completion")
+    reopened = last_event(card, "review_reopened").get("payload") or {}
+    if reopened.get("review_run_id") == completion["run_id"]:
+        raise WorkflowError("The PR was returned for rework and needs a fresh independent reviewer completion")
     run = next((run for run in card["runs"] if run["id"] == completion["run_id"]), {})
     handoff = implementation_handoff(card)
     claim = next((event for event in card.get("events", []) if event["kind"] == "claimed"
@@ -334,14 +348,20 @@ def require_approved_base(manifest, repository, pr):
         raise WorkflowError("The live pull request targets an unapproved project base")
 
 
-def exact_approval(reviews, operator, head):
+def latest_operator_review(reviews, operator):
+    if not operator:
+        return {}
     decisive = [review for review in reviews
                 if (review.get("user") or {}).get("type") == "User"
                 and (review["user"].get("login") or "").casefold() == operator.casefold()
                 and review.get("state") in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
                 and not (review["state"] == "APPROVED" and automation_approval(review))
                 and review.get("submitted_at")]
-    latest = max(decisive, key=lambda review: (review["submitted_at"], review["id"]), default={})
+    return max(decisive, key=lambda review: (review["submitted_at"], review["id"]), default={})
+
+
+def exact_approval(reviews, operator, head):
+    latest = latest_operator_review(reviews, operator)
     return latest.get("state") == "APPROVED" and latest.get("commit_id") == head
 
 
@@ -465,13 +485,17 @@ def notify_merges(args):
 def merge(args):
     manifest = policy()
     with lock(hermes_home() / "kanban-workflow" / "release.lock"):
-        targets = all_reviewed_prs(show(args.card))
+        card = show(args.card)
+        if pending_rework(card):
+            raise WorkflowError("Retry the pending PR rework before release")
+        targets = all_reviewed_prs(card)
         target = targets.get(args.url.rstrip("/").lower())
         if target is None:
             raise WorkflowError("The latest reviewer completion did not accept this PR")
         url, head = target
         repository, number, _ = inspect_release(manifest, url, head, merged=False)
-        if all_reviewed_prs(show(args.card)) != targets:
+        latest = show(args.card)
+        if pending_rework(latest) or all_reviewed_prs(latest) != targets:
             raise WorkflowError("The latest review changed during merge verification")
         merge_pr(repository, number, args.method, head)
         _, _, pr = inspect_release(manifest, url, head, merged=True)
@@ -515,28 +539,166 @@ def archive(args):
         return archived
 
 
-def conflict_handoff(args):
+def pending_rework(card):
+    pending = last_event(card, REWORK_PENDING).get("payload") or {}
+    reopened = last_event(card, "review_reopened").get("payload") or {}
+    review_run = (completion_event(card) or {}).get("run_id")
+    if pending.get("review_run_id") == review_run and reopened.get("review_run_id") != review_run:
+        return pending
+    return {}
+
+
+def rework_approval(card, url, head, reviews, operator):
+    # Prefer the release decision for the accepted head. GitHub may still show an
+    # earlier decision after a new head was accepted. Require independent acceptance
+    # in this card's history before treating an older approval as a release decision.
+    if not operator:
+        return None
+    decision = latest_operator_review([review for review in reviews if review.get("commit_id") == head], operator)
+    if not decision:
+        earlier_heads = set()
+        completion = completion_event(card)
+        for index, event in enumerate(card["events"]):
+            if event["kind"] != "completed" or event is completion:
+                continue
+            try:
+                accepted = latest_review({**card, "events": card["events"][:index + 1]})
+            except WorkflowError:
+                continue
+            if url in accepted:
+                earlier_heads.add(accepted[url][1])
+        decision = latest_operator_review([review for review in reviews if review.get("commit_id") in earlier_heads],
+                                          operator)
+    if decision.get("state") in {"APPROVED", "DISMISSED"}:
+        return {"id": decision["id"], "head": decision["commit_id"], "operator": operator}
+    return None
+
+
+def pinned_review_state(reviews, approval):
+    if approval is None:
+        return None
+    review = next((review for review in reviews if review["id"] == approval["id"]), {})
+    decision = latest_operator_review([review], approval["operator"])
+    if decision.get("state") not in {"APPROVED", "DISMISSED"} or decision["commit_id"] != approval["head"]:
+        raise WorkflowError(f"GitHub did not confirm the identity or state of review {approval['id']}")
+    return decision["state"]
+
+
+def record_rework(database, card_id, card, kind, payload, *, actor, message=None):
+    with board_write(database) as db:
+        task = db.execute("SELECT status, body, title, claim_lock, current_run_id, worker_pid FROM tasks WHERE id = ?",
+                          (card_id,)).fetchone()
+        completion = db.execute(
+            "SELECT run_id FROM task_events WHERE task_id = ? AND kind = 'completed' ORDER BY id DESC LIMIT 1",
+            (card_id,),
+        ).fetchone()
+        if (not task or tuple(task) != ("done", card["task"]["body"], card["task"]["title"], None, None, None)
+                or not completion or completion["run_id"] != completion_event(card)["run_id"]):
+            raise WorkflowError("The card or its independent review changed during PR rework")
+        if last_event(card, kind).get("payload") != payload:
+            board_event(db, card_id, kind, payload)
+            if message:
+                board_comment(db, card_id, actor, message)
+
+
+def prepare_rework(args, *, require_conflict=False):
     manifest = policy()
     card = show(args.card)
-    if card["task"].get("workspace_kind") not in (None, "scratch"):
-        raise WorkflowError("Continue this historical card's PR in a new scratch card")
+    task = card["task"]
+    if task.get("workspace_kind") not in (None, "scratch"):
+        raise WorkflowError("The historical card needs a scratch workspace before it can return to managed rework")
+    if (task["title"].startswith(MARKER) or task.get("claim_lock") or task.get("current_run_id")
+            or task.get("worker_pid")):
+        raise WorkflowError("Resolve the card hold or wait for its current claim before returning it to rework")
     targets = all_reviewed_prs(card)
-    target = targets.get(args.url.rstrip("/").lower())
+    key = args.url.rstrip("/").lower()
+    target = targets.get(key)
     if target is None:
-        raise WorkflowError("The conflicted PR must be part of the current Done review")
+        raise WorkflowError("The rework PR must be part of the current Done review")
     url, head = target
-    repository, number, pr = pull_request(url)
-    require_approved_base(manifest, repository, pr)
-    if pr["state"] != "OPEN" or pr["headRefOid"] != head or pr["mergeable"] != "CONFLICTING":
-        raise WorkflowError("GitHub must confirm conflicts on the exact accepted, open PR")
+    if args.head is not None and args.head != head:
+        raise WorkflowError(f"The requested head {args.head} differs from the current independent acceptance at {head}")
+    match = PR_PATTERN.fullmatch(url)
+    repository, number = match[1].lower(), match[2]
+    label = f"{repository}#{number}"
+    endpoint = f"repos/{repository}/pulls/{number}/reviews"
+    database = references_db(SimpleNamespace(board=manifest["board"], card=args.card))
+    review_run = completion_event(card)["run_id"]
+    pin = pending_rework(card)
+    if pin and (pin["pr"], pin["head"]) != (label, head):
+        raise WorkflowError(f"Retry the pending rework for {pin['pr']} at {pin['head']} on this card first")
+
+    def read_live():
+        _, _, pr = pull_request(url)
+        require_approved_base(manifest, repository, pr)
+        if pr["state"] != "OPEN" or pr["headRefOid"] != head:
+            raise WorkflowError(f"GitHub shows {label} as {pr['state']} at {pr['headRefOid']}. "
+                                f"Rework requires an open PR at the independently accepted head {head}")
+        if pin and (pr["baseRefName"], pr["headRefName"]) != (pin["base"], pin["branch"]):
+            raise WorkflowError(f"The base or source branch of {label} changed during rework")
+        return pr
+
+    step = "verify the accepted PR"
+    try:
+        pr = read_live()
+        if require_conflict and not pin and pr["mergeable"] != "CONFLICTING":
+            raise WorkflowError("GitHub must confirm a merge conflict on the accepted PR")
+        if not pin:
+            pin = {"pr": label, "head": head, "base": pr["baseRefName"], "branch": pr["headRefName"],
+                   "review_run_id": review_run}
+            record_rework(database, args.card, card, REWORK_PENDING, pin, actor=args.actor)
+        step = "read the operator's release review"
+        operator = manifest.get("operator")
+        reviews = gh_api(endpoint, paginate=True)
+        if "approval" not in pin:
+            pin["approval"] = rework_approval(card, key, head, reviews, operator)
+            record_rework(database, args.card, card, REWORK_PENDING, pin, actor=args.actor)
+        approval = pin["approval"]
+        state = pinned_review_state(reviews, approval)
+        if state == "APPROVED" or pr["isDraft"] is not True:
+            step = "authorize the GitHub App to prepare the PR"
+            with app_github(repository, required_permissions=("pull_requests",)) as env:
+                if state == "APPROVED":
+                    step = f"dismiss release review {approval['id']}"
+                    pr = read_live()
+                    message = (f"Release approval for {approval['head']} superseded by rework of {label} "
+                               f"at {head} on Kanban card {args.card} (independent review run {review_run}).")
+                    command(["gh", "api", "--hostname", "github.com", "--method", "PUT",
+                             f"{endpoint}/{approval['id']}/dismissals", "-f", "event=DISMISS",
+                             "-f", f"message={message}"], cwd=env["GH_CONFIG_DIR"], env=env)
+                if pr["isDraft"] is not True:
+                    step = "convert the PR to draft"
+                    if read_live()["isDraft"] is not True:
+                        command(["gh", "pr", "ready", number, "--repo", repository, "--undo"],
+                                cwd=env["GH_CONFIG_DIR"], env=env)
+        step = "verify the dismissal and draft state"
+        reviews = gh_api(endpoint, paginate=True)
+        if pinned_review_state(reviews, approval) == "APPROVED":
+            raise WorkflowError(f"GitHub still shows release review {approval['id']} as approved")
+        if exact_approval(reviews, operator, head):
+            raise WorkflowError("GitHub shows a new operator approval on the accepted head. Resolve it before retrying")
+        pr = read_live()
+        if pr["isDraft"] is not True:
+            raise WorkflowError("GitHub has not confirmed the draft state")
+        if pr["reviewDecision"] == "APPROVED" and not any(review["state"] == "APPROVED" for review in reviews):
+            raise WorkflowError("GitHub still reports an Approved review decision without a remaining approval")
+    except (WorkflowError, ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
+        diagnostic = plain_comment(f"Rework for {label} is waiting. Could not {step}. {error}. Retry the managed rework action.")
+        record_rework(database, args.card, card, "pr_rework_blocked",
+                      {"pr": label, "review_run_id": review_run, "reason": diagnostic},
+                      actor=args.actor, message=diagnostic)
+        raise WorkflowError(diagnostic) from error
+
     return {
-        "status": "merge_conflict",
+        "status": "rework_prepared",
         "card": args.card,
-        "review_run_id": completion_event(card)["run_id"],
+        "review_run_id": review_run,
         "implementer": implementation_handoff(card)["profile"],
-        "database": str(references_db(SimpleNamespace(board=manifest["board"], card=args.card))),
-        "reason": (f"Resolve the merge conflict in {repository}#{number} at {head} against {pr['baseRefName']}. "
-                   "Merge the current base into the card branch, retest the affected components, and request fresh review."),
+        "database": str(database),
+        "body": task["body"],
+        "pin": pin,
+        "reason": f"Return {label} at {head} to its recorded implementer for fresh review.",
+        "review_decision": pr["reviewDecision"],
     }
 
 
@@ -664,13 +826,18 @@ def queue_evidence(args):
 def parser():
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     actions = cli.add_subparsers(dest="action", required=True)
-    for name, handler in (("merge", merge), ("archive", archive), ("rework-conflict", conflict_handoff),
+    for name, handler in (("merge", merge), ("archive", archive),
+                          ("rework", prepare_rework),
+                          ("rework-conflict", lambda args: prepare_rework(args, require_conflict=True)),
                           ("notify-merges", notify_merges), ("resume-stack", resume_stack),
                           ("evidence-only", queue_evidence)):
         action = actions.add_parser(name, allow_abbrev=False)
         action.add_argument("card", type=card_id)
-        if name in {"merge", "rework-conflict", "evidence-only"}:
+        if name in {"merge", "rework", "rework-conflict", "evidence-only"}:
             action.add_argument("url")
+        if name in {"rework", "rework-conflict"}:
+            action.add_argument("--actor", default="workflow")
+            action.add_argument("--head", required=name == "rework")
         if name == "merge":
             action.add_argument("--method", choices=("merge", "squash", "rebase"), required=True)
         if name == "evidence-only":

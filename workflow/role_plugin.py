@@ -2,6 +2,7 @@
 # Copyright (c) 2026
 
 from concurrent.futures import Future
+import fcntl
 import json
 import logging
 import os
@@ -28,7 +29,7 @@ MEMORY_TOOLSET = "hermes_kanban_memory"
 MEMORY = "hermes_project_memory"
 
 
-def reopen_conflicted_card(verification, *, actor="workflow"):
+def reopen_reviewed_card(verification, *, actor="workflow"):
     from hermes_cli import kanban_db as board, kanban_db_connect
 
     card = verification["card"]
@@ -43,9 +44,15 @@ def reopen_conflicted_card(verification, *, actor="workflow"):
                 "SELECT run_id FROM task_events WHERE task_id = ? AND kind = 'completed' ORDER BY id DESC LIMIT 1",
                 (card,),
             ).fetchone()
-            if (task is None or task.status != "done" or task.claim_lock or completion is None
-                    or completion["run_id"] != reviewer_run):
-                raise ValueError("The Done card or its review changed while checking the conflict")
+            pending = conn.execute(
+                "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'pr_rework_pending' ORDER BY id DESC LIMIT 1",
+                (card,),
+            ).fetchone()
+            if (task is None or task.status != "done" or task.claim_lock or task.current_run_id or task.worker_pid
+                    or task.title.startswith("NEEDS YOU: ") or task.body != verification["body"]
+                    or not completion or completion["run_id"] != reviewer_run
+                    or not pending or json.loads(pending["payload"]) != verification["pin"]):
+                raise ValueError("The Done card or its review changed during PR rework. Retry the managed rework action.")
             status = board._landing_status_after_parents(conn, card)
             conn.execute(
                 "UPDATE tasks SET status = ?, assignee = ?, current_run_id = NULL, completed_at = NULL "
@@ -55,11 +62,13 @@ def reopen_conflicted_card(verification, *, actor="workflow"):
             reason = verification["reason"]
             board.add_comment(conn, card, actor, plain_comment(reason))
             board._append_event(conn, card, "status", {"status": status, "reason": reason})
-            board._append_event(conn, card, "review_reopened", {"status": status, "implementer": implementer})
+            decision = verification["review_decision"]
+            board._append_event(conn, card, "review_reopened", {"status": status, "implementer": implementer,
+                                **verification["pin"], "draft": True, "review_decision": decision})
             changes = board.invalidate_descendants_for_parent_reopen(conn, card, author=actor)
         for pid, claim_lock, started_at in changes["terminations"]:
             board._terminate_reclaimed_worker(pid, claim_lock, started_at=started_at)
-    return {"status": status, "card": card, "assignee": implementer, "reason": reason}
+    return {"status": status, "card": card, "assignee": implementer, "reason": reason, "review_decision": decision}
 
 
 def requeue_session_restart(verification, *, actor="workflow"):
@@ -331,7 +340,7 @@ def register(context):
                 return json.dumps({"status": "blocked", "reason": "Supply the required string fields for this tool"})
             try:
                 result = handler(args)
-            except (KeyError, ValueError, sqlite3.Error) as error:
+            except (KeyError, ValueError, OSError, sqlite3.Error) as error:
                 result = {"status": "blocked", "reason": str(error)}
             return json.dumps(result, ensure_ascii=False)
 
@@ -354,9 +363,16 @@ def register(context):
     def merge_reviewed_pr(args):
         return run_json([*delivery, "merge", "--method", args["method"], "--", args["task_id"], args["pr_url"]])
 
-    def return_merge_conflict(args):
-        result = run_json([*delivery, "rework-conflict", "--", args["task_id"], args["pr_url"]])
-        return reopen_conflicted_card(result, actor=profile) if result.get("status") == "merge_conflict" else result
+    def return_for_rework(args, action):
+        # Serialize GitHub preparation and the board transition with managed merge.
+        with (home / "kanban-workflow" / "release.lock").open("a") as release:
+            try:
+                fcntl.flock(release, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return {"status": "blocked", "reason": "A release action is active. Retry the managed rework action."}
+            head = ("--head=" + args["head_sha"],) if "head_sha" in args else ()
+            result = run_json([*delivery, action, "--actor", profile, *head, "--", args["task_id"], args["pr_url"]])
+            return reopen_reviewed_card(result, actor=profile) if result.get("status") == "rework_prepared" else result
 
     def archive_delivered_card(args):
         return run_json([*delivery, "archive", "--", args["task_id"]])
@@ -379,9 +395,14 @@ def register(context):
                        "Merge a PR on a Done card after verifying its reviewed head, approval, final branch, and checks.",
                        {"pr_url": url, "method": {"type": "string", "enum": ["merge", "squash", "rebase"]}},
                        merge_reviewed_pr)
+    register_card_tool("hermes_return_pr_for_rework",
+                       "Prepare the accepted PR for authorized rework, then return the Done card to its recorded implementer.",
+                       {"pr_url": url, "head_sha": {"type": "string", "pattern": "^[0-9a-f]{40}$",
+                                                  "description": "Full head SHA accepted by the independent reviewer."}},
+                       lambda args: return_for_rework(args, "rework"))
     register_card_tool("hermes_return_merge_conflict",
-                       "Return a Done card to its recorded implementer when GitHub confirms a conflict on the exact accepted PR.",
-                       {"pr_url": url}, return_merge_conflict)
+                       "Prepare a conflicted accepted PR for rework, then return the Done card to its recorded implementer.",
+                       {"pr_url": url}, lambda args: return_for_rework(args, "rework-conflict"))
     register_card_tool("hermes_archive_delivered_card",
                        "Archive a Done card after verifying that all its accepted PRs landed and preserving its evidence.",
                        {}, archive_delivered_card)
