@@ -293,6 +293,32 @@ def board_write(database):
         yield db
 
 
+def defer_worker_start(args, profile, lane, result):
+    """Release this claim through Hermes' infrastructure retry cooldown."""
+    if os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT"):
+        raise WorkflowError("Releasing a worker claim requires the card launcher or project host")
+    now = int(time.time())
+    metadata = json.dumps({**result, "infrastructure": True, "retry_status": lane})
+    with board_write(references_db(args)) as db:
+        updated = db.execute(
+            "UPDATE tasks SET status = ?, current_run_id = NULL, claim_lock = NULL, claim_expires = NULL, "
+            "worker_pid = NULL, worker_started_at = NULL "
+            "WHERE id = ? AND current_run_id = ? AND status = 'running' AND assignee = ?",
+            (lane, args.card, args.run_id, profile),
+        )
+        if updated.rowcount != 1 or db.execute(
+            "UPDATE task_runs SET status = 'spawn_failed', outcome = 'spawn_failed', ended_at = ?, "
+            "error = ?, metadata = ?, claim_expires = NULL "
+            "WHERE id = ? AND task_id = ? AND profile = ? AND status = 'running' AND ended_at IS NULL",
+            (now, result["status"], metadata, args.run_id, args.card, profile),
+        ).rowcount != 1:
+            raise WorkflowError("The card claim changed before the host pressure deferral")
+        db.execute(
+            "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, ?, ?, ?, ?)",
+            (args.card, args.run_id, result["status"], metadata, now),
+        )
+
+
 def board_event(db, card, kind, payload):
     db.execute("INSERT INTO task_events (task_id, kind, payload, created_at) VALUES (?, ?, ?, ?)",
                (card, kind, json.dumps(payload), int(time.time())))

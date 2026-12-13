@@ -12,6 +12,7 @@ import worker
 import kanban
 import worker_contract
 from codex_session import WorkflowError
+from host_admission import HostResourcePressure
 from profile_history import database_path, history
 from worker_contract import card_links, parse_result, replace_card_links
 
@@ -94,7 +95,29 @@ class WorkerContractTest(unittest.TestCase):
                 parse_result(raw, "reviewer")
 
 
+@patch("worker.admit_startup", lambda **_: nullcontext(lambda: None))
 class WorkerRunTest(unittest.TestCase):
+    def test_host_pressure_deferral_finishes_history_and_replays_its_receipt(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            args = SimpleNamespace(card="t_1", board="project", worker="developer", run_id=3)
+            show = {"task": {"body": BODY}}
+            error = HostResourcePressure({"metric": "available_mib", "minimum": 1024}, {"available_mib": 128})
+            with patch.multiple(worker, require_dispatch=Mock(), card_dir=Mock(return_value=root),
+                                hermes_home=Mock(return_value=root), files_for_run=Mock(return_value=root),
+                                active_card=Mock(return_value=(show, "developer")), signal=Mock(),
+                                card_scratch_workspace=Mock(return_value=root), pending_candidate=Mock(return_value=None),
+                                execute=Mock(side_effect=error), defer_worker_start=Mock(), emit=Mock()):
+                worker.run(args)
+                worker.run(args)
+                worker.execute.assert_called_once()
+                worker.defer_worker_start.assert_called_once_with(args, "developer", "ready", error.result)
+                self.assertEqual([error.result, error.result], [call.args[0] for call in worker.emit.call_args_list])
+            with history(root) as db:
+                row = db.execute("SELECT outcome, finished FROM logs").fetchone()
+                self.assertEqual("host_resource_pressure", row["outcome"])
+                self.assertIsNotNone(row["finished"])
+
     def test_saved_dispatch_restores_history_after_start_write_failure(self):
         for fail_finalize in (False, True):
             with self.subTest(fail_finalize=fail_finalize), TemporaryDirectory() as temporary:

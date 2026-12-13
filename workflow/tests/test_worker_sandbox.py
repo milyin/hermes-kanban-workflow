@@ -18,6 +18,7 @@ from codex_session import WorkflowError, server_command
 from worker_sandbox import DEFAULT_POLICY, launch_configuration, toml_table, validate_policy
 
 
+@patch("codex_runner.admit_startup", lambda: nullcontext(lambda: None))
 class WorkerSandboxTest(unittest.TestCase):
     def test_dot_git_write_rule_applies_only_to_writable_workspace_root(self):
         with TemporaryDirectory() as folder:
