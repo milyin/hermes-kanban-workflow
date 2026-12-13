@@ -253,6 +253,14 @@ Host mode gives Copilot shell tools the gateway Unix user's filesystem and netwo
 
 Host mode uses the same deployment credential and preflight. Preflight checks that the shell runs without the model token in its environment, as a non-root user, and without access to process environment files.
 
+#### Select policies for a deployment
+
+Use deployment-selected policies when deployments on one gateway need different Copilot settings and the administrator needs to keep the machine-wide policy for other callers. The optional selector is `.hermes-local/kanban-workflow/copilot-policy-root` under the deployment directory. It contains one canonical absolute directory path. The deployment operator keeps the runtime path and selector under trusted control. The runner requires the selector to be a regular, single-link file owned by root or the gateway user, and requires the selector and its containing directory to be protected from group and other writes.
+
+The host administrator provisions `host/managed-settings.json` and `sandbox/managed-settings.json` under the selected root. Each mode directory contains only its policy file. Use the host policy and native sandbox settings described above. Keep the files, their ancestor directories, and the `/etc/github-copilot` mount point root-owned and protected from group and other writes. The administrator controls changes to these paths and coordinates policy replacements between active turns so the file checked by the runner is the one Copilot reads. Keep the selector, policy files, and privilege configuration outside Git.
+
+The selected directory is mounted over `/etc/github-copilot` in the turn's private mount namespace. A missing selector uses the fixed policy locations described above. The administrator is responsible for approving and provisioning the launch permissions, including restricting elevated operations to the required mounts and unprivileged Copilot execution. Validate both configured modes on the target gateway before enabling the selector.
+
 Copilot runs one unattended turn per dispatch and saves its final response for `session.sh`. Live viewing and interactive control are available on Codex.
 
 Use the card’s Worker links section to point the worker at the current task. Put project-wide worker instructions in the worker preset and requirements for a single task in the linked issue or PR. [Card links and worker results](WORKFLOW.md#card-links-and-worker-results)
