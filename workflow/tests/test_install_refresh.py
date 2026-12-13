@@ -10,7 +10,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
@@ -25,6 +25,24 @@ from proxy_cron import effective_jobs
 
 
 class InstallRefreshTest(unittest.TestCase):
+    def test_refresh_provisions_the_comment_parser_before_running_workflow_code(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            home = install.deployment_home(root)
+            python = home / "workflow-venv/bin/python"
+            python.parent.mkdir(parents=True)
+            python.touch()
+            env = {"HERMES_HOME": str(home)}
+            with patch.object(install.subprocess, "run", side_effect=[SimpleNamespace(returncode=1), None, None]) as run:
+                install.refresh_workflow(root, env)
+            self.assertEqual([
+                call([str(python), "-c", "import markdown_it"], env=env, capture_output=True),
+                call([str(python), "-m", "pip", "install", "-r",
+                      str(install.TEMPLATE / "workflow/requirements.txt")], env=env, check=True),
+                call([str(python), str(install.TEMPLATE / "workflow/kanban.py"), "install",
+                      "--refresh", "--provider", install.HERMES_PROVIDER], cwd=root, env=env, check=True),
+            ], run.call_args_list)
+
     def test_project_update_refreshes_managed_files_and_preserves_local_state(self):
         with tempfile.TemporaryDirectory() as temp:
             workspace = Path(temp).resolve()
@@ -126,10 +144,13 @@ class InstallRefreshTest(unittest.TestCase):
             self.assertEqual("  - SOUL.md\n", distribution.read_text().split("distribution_owned:\n")[1])
             (home / "profiles" / role / "SOUL.md").write_bytes((source / "SOUL.md").read_bytes())
 
-        def run_workflow(argv, *, cwd, env, check):
+        def run_workflow(argv, *, env, cwd=None, check=False, capture_output=False):
+            self.assertEqual(str(python), argv[0])
+            if argv[1:] == ["-c", "import markdown_it"]:
+                self.assertTrue(capture_output)
+                return SimpleNamespace(returncode=0)
             self.assertEqual(workspace, cwd)
             self.assertTrue(check)
-            self.assertEqual(str(python), argv[0])
             self.assertEqual(["install", "--refresh"], argv[2:4])
             preflight.assert_called_once_with(install.TEMPLATE, home)
             with patch.dict("os.environ", env, clear=True), patch.object(sys, "argv", argv[1:]), \
@@ -149,7 +170,7 @@ class InstallRefreshTest(unittest.TestCase):
             command = context.enter_context(patch.object(kanban, "command", side_effect=hermes_command))
             context.enter_context(redirect_stdout(StringIO()))
             install.install(workspace, "update", True)
-        runner.assert_called_once()
+        self.assertEqual(2, runner.call_count)
         dispatch.assert_called_once()
         self.assertEqual((home,), dispatch.call_args.args[1:])
         self.assertEqual(21, command.call_count)
