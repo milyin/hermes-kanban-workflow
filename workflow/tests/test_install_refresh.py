@@ -144,10 +144,13 @@ class InstallRefreshTest(unittest.TestCase):
             self.assertEqual("  - SOUL.md\n", distribution.read_text().split("distribution_owned:\n")[1])
             (home / "profiles" / role / "SOUL.md").write_bytes((source / "SOUL.md").read_bytes())
 
-        def run_workflow(argv, *, cwd, env, check):
+        def run_workflow(argv, *, env, cwd=None, check=False, capture_output=False):
+            self.assertEqual(str(python), argv[0])
+            if argv[1:] == ["-c", "import markdown_it"]:
+                self.assertTrue(capture_output)
+                return SimpleNamespace(returncode=0)
             self.assertEqual(workspace, cwd)
             self.assertTrue(check)
-            self.assertEqual(str(python), argv[0])
             self.assertEqual(["install", "--refresh"], argv[2:4])
             preflight.assert_called_once_with(install.TEMPLATE, home)
             with patch.dict("os.environ", env, clear=True), patch.object(sys, "argv", argv[1:]), \
@@ -167,7 +170,7 @@ class InstallRefreshTest(unittest.TestCase):
             command = context.enter_context(patch.object(kanban, "command", side_effect=hermes_command))
             context.enter_context(redirect_stdout(StringIO()))
             install.install(workspace, "update", True)
-        runner.assert_called_once()
+        self.assertEqual(2, runner.call_count)
         dispatch.assert_called_once()
         self.assertEqual((home,), dispatch.call_args.args[1:])
         self.assertEqual(21, command.call_count)
