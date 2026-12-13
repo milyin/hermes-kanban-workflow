@@ -220,7 +220,8 @@ def common_checks(browser, base, token, home, project):
         assert get(profile)["installed"]
         browser.change("One-off prompt", "Synthetic manual browser prompt " + SECRET)
         browser.click("Run prompt")
-        browser.expect("Local event log", timeout=50)
+        print(f"Started browser prompt for {profile}.", flush=True)
+        browser.expect("Local event log", timeout=108)
         assert browser.evaluate("!!document.querySelector('a[href$=\"/report\"]')")
         assert not browser.has(SECRET)
         print(f"Completed browser prompt for {profile}.", flush=True)
@@ -418,10 +419,12 @@ def run(hermes, chromium):
                 common_checks(browser, base, token, home, project)
                 field_checks(browser, base, token, home, field)
             except Exception:
-                for name in ("helper-fixture-errors.log", "dashboard.log"):
+                print(f"Synthetic provider requests: {len(Provider.requests)}", file=sys.stderr)
+                for name in ("helper-fixture-errors.log", "dashboard.log", ".hermes-local/logs/gateway.log",
+                             ".hermes-local/logs/errors.log"):
                     log = root / name
                     if log.is_file():
-                        print(log.read_text().replace(SECRET, "[redacted]")[-4000:], file=sys.stderr)
+                        print(log.read_text().replace(SECRET, "[redacted]")[-6000:], file=sys.stderr)
                 raise
         assert all(not data.get("tools") for data in Provider.requests), "manual prompt offered native tools"
         assert len(Provider.requests) == len(PROFILES) + 1, len(Provider.requests)

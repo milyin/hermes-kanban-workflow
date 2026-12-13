@@ -233,8 +233,8 @@ class DashboardSettingsTest(unittest.TestCase):
         self.assertEqual({"profile": "developer", "agent": "copilot", "model": "fixture",
                           "effort": "max", "unsafe": True},
                          configured["effective"]["developer"])
-        self.assertEqual({"profile": "developer", "agent": "codex", "model": "fixture-default"},
-                         configured["defaults"]["developer"])
+        self.assertEqual({"profile": "developer", "agent": "codex", "model": "fixture-default",
+                          "effort": None, "unsafe": False}, configured["defaults"]["developer"])
 
         with closing(sqlite3.connect(home / "kanban.db")) as db, db:
             db.execute("INSERT INTO task_runs VALUES (4, 't_1', 'A later attempt', NULL, 'blocked')")

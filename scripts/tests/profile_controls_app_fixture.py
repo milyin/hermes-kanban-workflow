@@ -55,7 +55,7 @@ if Path(script).name == "dashboard_profiles.py" and (root / "synthetic-app-remot
         else:
             assert method == "PATCH" and state["draft"] is True
         state["body"] = body["body"]
-        state["head"]["sha"] = git(remote, "rev-parse", f"""refs/heads/{state["head"]["ref"]}""")
+        state["head"]["sha"] = git(remote, "rev-parse", f"""refs/heads/{state["head"]["ref"]}""").stdout.strip()
         pr.write_text(json.dumps(state))
         return state
 
