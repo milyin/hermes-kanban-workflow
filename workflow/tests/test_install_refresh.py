@@ -10,7 +10,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
@@ -25,6 +25,24 @@ from proxy_cron import effective_jobs
 
 
 class InstallRefreshTest(unittest.TestCase):
+    def test_refresh_provisions_the_comment_parser_before_running_workflow_code(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            home = install.deployment_home(root)
+            python = home / "workflow-venv/bin/python"
+            python.parent.mkdir(parents=True)
+            python.touch()
+            env = {"HERMES_HOME": str(home)}
+            with patch.object(install.subprocess, "run", side_effect=[SimpleNamespace(returncode=1), None, None]) as run:
+                install.refresh_workflow(root, env)
+            self.assertEqual([
+                call([str(python), "-c", "import markdown_it"], env=env, capture_output=True),
+                call([str(python), "-m", "pip", "install", "-r",
+                      str(install.TEMPLATE / "workflow/requirements.txt")], env=env, check=True),
+                call([str(python), str(install.TEMPLATE / "workflow/kanban.py"), "install",
+                      "--refresh", "--provider", install.HERMES_PROVIDER], cwd=root, env=env, check=True),
+            ], run.call_args_list)
+
     def test_project_update_refreshes_managed_files_and_preserves_local_state(self):
         with tempfile.TemporaryDirectory() as temp:
             workspace = Path(temp).resolve()

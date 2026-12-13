@@ -440,7 +440,9 @@ def route(args, show, role, result, metadata):
     else:
         # Hermes also writes the CLI reason as a card comment. Keep the
         # original diagnostic in the saved worker result.
-        board_command(args, "block", "--", args.card, plain_comment(result["reason"]))
+        prefix = "BLOCKED: "
+        comment = plain_comment(prefix + result["reason"].strip())
+        board_command(args, "block", "--", args.card, comment.removeprefix(prefix))
         if status == "operator_intervened" and role == "reviewer":
             restore_implementer(args, implementation_handoff(show)["profile"], completed=False)
 

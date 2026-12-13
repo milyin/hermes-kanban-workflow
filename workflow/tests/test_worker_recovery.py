@@ -157,9 +157,17 @@ class DraftBlockDispatchTest(unittest.TestCase):
             f'Review [the draft]({PR}\n "Draft details") before retrying.',
             f'Review [the draft][] before retrying.\n\n[THE DRAFT]:\n  <{PR}>\n  "Draft details"',
             f"Review [the draft] before retrying.\n\n[the draft]: {PR}",
+            "Review [the draft][pr] before retrying.\n\n> [pr]: //github.com/example/project/pull/42",
+            "Review [the draft][pr] before retrying.\n\n- [pr]: //github.com/example/project/pull/42",
+            'Review <a href="//github.com/example/project/pull/42">the draft</a> before retrying.',
         )
+        cases = [(reason, "the draft") for reason in reasons]
+        cases.append((
+            "Review [the draft [step [2]]](//github.com/example/project/pull/42) before retrying.",
+            "the draft [step [2]]",
+        ))
         with self.native_board() as (db, _):
-            for reason in reasons:
+            for reason, label in cases:
                 with self.subTest(reason=reason):
                     self.assertIn("<a href=", renderer.render(reason))
                     card = board.create_task(db, title="Check a blocker", assignee="developer")
@@ -167,8 +175,10 @@ class DraftBlockDispatchTest(unittest.TestCase):
                     args = SimpleNamespace(card=card, run_id=run, board="default", worker="developer")
                     worker.route(args, {}, "developer", {"status": "blocked", "reason": reason}, {})
                     comment, = board.list_comments(db, card)
-                    self.assertEqual("BLOCKED: Review the draft before retrying.", comment.body)
-                    self.assertNotIn("<a ", renderer.render(comment.body))
+                    self.assertNotIn("github.com", comment.body)
+                    rendered = renderer.render(comment.body)
+                    self.assertNotIn("<a ", rendered)
+                    self.assertEqual(f"<p>BLOCKED: Review {label} before retrying.</p>\n", rendered)
 
     def test_not_a_draft_blocks_then_dispatches_same_card_to_same_developer(self):
         from hermes_cli import kanban_db_dispatch as dispatcher
