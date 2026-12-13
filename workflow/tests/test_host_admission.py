@@ -455,6 +455,51 @@ class HostAdmissionTest(unittest.TestCase):
                 self.assertFalse(private.exists())
                 self.assertFalse(checkpoint.exists())
 
+    def test_fresh_codex_review_opens_new_thread_after_admission_deferral(self):
+        response = '{"status":"approved","links":null,"reason":null}'
+        pr = "https://github.com/example/project/pull/1"
+        links = {"repositories": [], "issues": [], "pull_requests": [pr], "wiki_pages": []}
+        heads = {pr: "b" * 40}
+        directory = self.root / "reviewer"
+        directory.mkdir()
+        checkpoint = directory / "reviewer-correction.json"
+        kanban.save(checkpoint, {"implementation_run_id": 1, "response": response, "links": links})
+        old_thread = {"thread_id": "old-thread", "cwd": str(self.root), "role": "reviewer", "run_id": 2}
+        kanban.save(directory / "thread.json", old_thread)
+        client = Mock(permission_profile="managed", completed={"turn": {"status": "completed"}})
+        client.open_thread.return_value = "fresh-thread"
+        client.start_turn.return_value = "turn"
+        client.messages = {"turn": response}
+
+        with patch.multiple(worker, candidate_heads=Mock(return_value=heads), read_card_settings=Mock(return_value={}),
+                            worker_preset=Mock(return_value=("codex", "model", "Review the delivery", False)),
+                            worker_sandbox_policy=Mock(return_value=DEFAULT_POLICY), configured=Mock(return_value=False),
+                            codex_env=Mock(return_value={}), codex_environment=Mock(return_value=nullcontext({})),
+                            codex_permissions=Mock(return_value=({"permissions": "managed"}, ())),
+                            app_server=Mock(return_value=nullcontext((client, self.root / "socket"))),
+                            wait_for_handoff=Mock(return_value=False), time=self.clock):
+            def execute(run_id):
+                args = SimpleNamespace(run_id=run_id, worker="reviewer")
+                return worker.execute(args, "reviewer", directory, self.root, self.root, links, Mock(),
+                                      expected_review=heads, implementation_run_id=3)
+
+            self.metrics.return_value = (64, 89)
+            with self.assertRaises(host_admission.HostResourcePressure):
+                execute(4)
+            worker.app_server.assert_not_called()
+            self.assertFalse(checkpoint.exists())
+            self.assertEqual({**old_thread, "superseded_for_review": True}, kanban.saved_thread(directory))
+
+            self.metrics.return_value = (4096, 0)
+            result, metadata = execute(5)
+            self.assertEqual("approved", result["status"])
+            self.assertEqual(heads, metadata["approved_prs"])
+            client.open_thread.assert_called_once()
+            client.resume_thread.assert_not_called()
+            self.assertIn("Review the delivery", client.start_turn.call_args.args[2])
+            self.assertEqual("fresh-thread", kanban.saved_thread(directory)["thread_id"])
+            self.assertNotIn("superseded_for_review", kanban.saved_thread(directory))
+
 
 @unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")
 class NativePressureRetryTest(unittest.TestCase):

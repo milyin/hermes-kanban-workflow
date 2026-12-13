@@ -231,6 +231,9 @@ def retire_obsolete_review(directory, path, checkpoint, implementation_run_id):
     if "pending" in checkpoint and checkpoint.get("agent", "copilot" if copilot else "codex") == "copilot":
         discard_copilot_session(checkpoint["session_id"], checkpoint.get("host_mode", copilot.get("host_mode", False)),
                                 directory)
+    if thread := saved_thread(directory):
+        # Leave the old transcript viewable while admission may defer its replacement.
+        save(directory / "thread.json", {**thread, "superseded_for_review": True})
     path.unlink()
     return True
 
@@ -268,6 +271,8 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         if (role == "reviewer" and continuation is not None and type(implementation_run_id) is int
                 and retire_obsolete_review(directory, correction_path, continuation, implementation_run_id)):
             continuation = None
+            thread = None
+        if role == "reviewer" and thread and thread.get("superseded_for_review"):
             thread = None
         completed = continuation is not None and "response" in continuation
         original_links = links
