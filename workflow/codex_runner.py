@@ -733,7 +733,7 @@ def cmd_session(args):
         time.sleep(0.25)
 
 
-def attach_live(directory):
+def attach_live(directory, *, named_worker=False):
     with (directory / "operator.lock").open("a") as lease:
         with lock(directory / "join.lock"):
             live = load(directory / "live.json", {})
@@ -746,23 +746,22 @@ def attach_live(directory):
             save(directory / "live.json", {**live, "operator_attached": True})
         # Replace this process so the operator lease follows the terminal client.
         os.set_inheritable(lease.fileno(), True)
+        if named_worker:
+            permissions = live.get("codex_permissions", "set by the running worker (see the Codex session)")
+            print(f"Live Codex permissions: {permissions}. Saved settings apply on the next launch.",
+                  file=sys.stderr, flush=True)
         env = codex_env()
         os.execvpe("codex", ["codex", "--remote", f"unix://{live['socket']}", "resume", live["thread_id"]], env)
 
 
-def resume_saved(directory, lease, *, operator_workspace=None, private_paths=()):
+def resume_saved(directory, lease):
     thread = load(directory / "thread.json")
     if not thread or not thread.get("started", True):
         raise WorkflowError("This card has no saved Codex thread")
     home = hermes_home()
     workspace = Path(thread["cwd"])
-    if not workspace.is_dir() and operator_workspace is not None:
-        workspace = operator_workspace
-        workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
     options = ["--no-daemon"]
     sandbox = worker_sandbox_policy()
-    if operator_workspace is not None and sandbox is None:
-        sandbox = DEFAULT_POLICY
     inspect_only = not workspace.is_dir()
     if inspect_only:
         print(f"Original workspace cleaned up: {workspace}. Opening the saved conversation read-only.", file=sys.stderr)
@@ -772,12 +771,12 @@ def resume_saved(directory, lease, *, operator_workspace=None, private_paths=())
             options.extend(["--sandbox", "read-only", "--ask-for-approval", "never"])
     if sandbox:
         _, overrides = launch_configuration(sandbox, home, workspace, inspect_only=inspect_only,
-                                            previous_profile=thread.get("sandbox_profile"), private_paths=private_paths)
+                                            previous_profile=thread.get("sandbox_profile"))
         for override in overrides:
             options.extend(("-c", override))
     work = load(directory / "work.json", {})
     require_app = saved_app_work(thread, work)
-    environment = codex_env(workspace, managed=bool(sandbox) or require_app, named_worker=operator_workspace is not None)
+    environment = codex_env(workspace, managed=bool(sandbox) or require_app)
     with codex_environment(environment, home, require_app=require_app) as env:
         # Keep the credentials and card lock valid until the interactive client exits.
         command = ["codex", "resume", *options, "-C", str(workspace), thread["thread_id"]]
