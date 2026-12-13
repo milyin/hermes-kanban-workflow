@@ -11,6 +11,7 @@ import re
 import shlex
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -351,6 +352,12 @@ def field_checks(browser, base, token, home, fixture):
     (home / "kanban-workflow/uninstalled").unlink()
 
 
+def board_rows(path):
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+        return [db.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()
+                for table in ("tasks", "task_runs", "task_events")]
+
+
 def run(hermes, chromium):
     original_request = Provider.do_POST
     Provider.overlap = Event()
@@ -394,8 +401,6 @@ def run(hermes, chromium):
                "HERMES_PROJECT_HEAVY_FIXTURE_ID": os.environ["HERMES_PROJECT_HEAVY_FIXTURE_ID"]}
         subprocess.run([hermes, "-p", "default", "kanban", "list", "--json"], env=env, cwd=root,
                        stdin=subprocess.DEVNULL, check=True, timeout=30)
-        watched = [home / "kanban.db", project / "board.yaml", home / "config.yaml"]
-        watched = {path: sha256(path.read_bytes()).digest() for path in watched if path.exists()}
         stack.enter_context(process([hermes, "-p", "default", "gateway", "run"], root, env, "gateway"))
         poll(lambda: "Cron scheduler will tick" in (home / "logs/gateway.log").read_text())
         with socket.socket() as sock:
@@ -406,6 +411,11 @@ def run(hermes, chromium):
                                      "--port", str(port), "--skip-build", "--no-open"], root, env, "dashboard"))
         token = re.search(r'window\.__HERMES_SESSION_TOKEN__="([^"]+)"',
                           poll(lambda: urlopen(base + "/workflow", timeout=2).read().decode()))[1]
+        board = home / "kanban.db"
+        before_board = board_rows(board)
+        before_model = yaml.safe_load((home / "config.yaml").read_text())["model"]
+        watched_project = [project / name for name in ("board.yaml", "cron.yaml", "reviewer/prompt.md")]
+        watched = {path: sha256(path.read_bytes()).digest() if path.exists() else None for path in watched_project}
         profile = root / "chromium"
         stack.enter_context(process([chromium, "--headless", "--no-sandbox", "--disable-gpu",
                                      "--disable-dev-shm-usage", "--no-zygote", "--disable-breakpad",
@@ -433,7 +443,10 @@ def run(hermes, chromium):
         assert len(Provider.requests) == len(PROFILES) + 1, len(Provider.requests)
         assert any(data["model"] == "fixture-updated-model" and "Synthetic updated custom SOUL" in str(data["messages"])
                    for data in Provider.requests)
-        assert all(path.read_bytes() and sha256(path.read_bytes()).digest() == digest for path, digest in watched.items())
+        assert board_rows(board) == before_board, "a dashboard action changed board tasks, claims, or events"
+        assert yaml.safe_load((home / "config.yaml").read_text())["model"] == before_model
+        for path, digest in watched.items():
+            assert (sha256(path.read_bytes()).digest() if path.exists() else None) == digest, path.name
     print("Installed Chromium profile-model, SOUL, manual run and worker control checks passed.")
 
 
