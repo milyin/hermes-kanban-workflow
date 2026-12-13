@@ -49,8 +49,12 @@ import sys
 sys.path.insert(0, str(Path(sys.argv.pop(1)).resolve().parent))
 import worker
 import github_app
+import host_admission
 import profile_github
 
+host_admission.startup_lock_path = lambda: Path(os.environ["SERVER_CONFIG"]).with_name("startup.lock")
+host_admission.SETTLE_SECONDS = 0
+host_admission.memory_metrics = lambda: (0, 0) if os.getenv("DEFER_STARTUP") else (None, None)
 profile_github.app_config = lambda home: {}
 github_app.deployment_tokens = lambda config: ("synthetic-app-installation", {})
 github_app.installation_token = lambda config, repo: f"synthetic-app-installation-for-{repo}"
@@ -277,6 +281,15 @@ sys.exit(worker.main())
         self.assertIn("Synthetic App authentication failure", self.finish(self.open_session("--take"), 1))
         self.assertFalse(self.workspace.exists())
         self.assertFalse(self.resume_request.exists())
+
+    def test_takeover_defers_under_memory_pressure_before_workspace_recreation(self):
+        self.env["DEFER_STARTUP"] = "1"
+        result = json.loads(self.finish(self.open_session("--take"), os.EX_TEMPFAIL))
+        self.assertEqual("host_resource_pressure", result["status"])
+        self.assertEqual("available_mib", result["failed_threshold"]["metric"])
+        self.assertFalse(self.workspace.exists())
+        self.assertFalse(self.server_config.exists())
+        self.assertEqual("User: Synthetic worker turn", self.finish(self.open_session()).strip())
 
     def test_takeover_refuses_symlink_and_mismatched_saved_workspace(self):
         outside = self.root / "outside"

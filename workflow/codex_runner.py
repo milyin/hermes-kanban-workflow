@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shlex
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -20,8 +21,9 @@ from codex_session import (LINK_REPORT_SCHEMA, PUBLICATION_INSTRUCTIONS, Cancell
 from components import (check_component_stack, check_components, intake_components,
                         prepare_components, save_verified_components)
 from evidence_only import applies, approved_base, check_draft, load_request
-from kanban import (CODEX_MODEL_FILE, SESSION_RESTART, SOURCE, card_dir,
-                    cli as kanban_cli, collect_verified_prs, component_specs, emit, hermes_home, load, lock,
+from host_admission import HostResourcePressure, admit_startup
+from kanban import (CODEX_MODEL_FILE, SESSION_RESTART, SOURCE, card_dir, cli as kanban_cli,
+                    collect_verified_prs, component_specs, defer_worker_start, emit, hermes_home, load, lock,
                     pending_session_restart, project_manifest, read_card,
                     read_card_data, read_intake, read_running_card, reported_pr_links, save, saved_thread,
                     validate_intake, verified_reference_urls, verified_stack_base, workprompt_repository,
@@ -452,7 +454,7 @@ def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, n
                    or bool((report_args is not None or work.get("target") or pr_work) and configured(home)))
     environment = codex_env(cwd, managed=bool(sandbox) or require_app)
     worker = os.environ.get("HERMES_PROFILE") or os.environ.get("HERMES_PROFILE_NAME") or "default"
-    with codex_environment(environment, home, require_app=require_app) as env, app_server(
+    with codex_environment(environment, home, require_app=require_app) as env, admit_startup() as launched, app_server(
         cwd, env, log_path, lease_fd=lease.fileno(), **options,
     ) as (client, endpoint):
         if thread:
@@ -484,6 +486,7 @@ def run_codex(directory, run_id, work, instruction, model, log_path, lease, *, n
         live = {"run_id": run_id, "thread_id": thread_id, "socket": str(endpoint),
                 "accepting": True, "managed_network_proxy": network_proxy}
         save(directory / "live.json", live)
+        launched()
         operator_attached = wait_for_handoff(client, initial, directory, live)
         initial_turn = client.completed[initial]
         failed = next((turn for turn in client.completed.values() if turn["status"] == "failed"), None)
@@ -686,6 +689,12 @@ def cmd_run(args):
                 result = run_codex(directory, args.run_id, work, instruction, default_model, log_path, lease,
                                    network_proxy=network_proxy, sandbox=sandbox, component_card=component_card,
                                    thread=thread, restarting=bool(restart), report_args=report_args)
+        except HostResourcePressure as error:
+            if network_proxy != "inherit":
+                save(directory / NEXT_NETWORK_PROXY, network_proxy)
+            result = error.result
+            if not os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT"):
+                defer_worker_start(args, card["assignee"], "ready", result)
         except (WorkflowError, OSError, ValueError, KeyError, WebSocketException) as exc:
             reason = str(exc)
             denial = (allowlist_block(log_path, reason, sandbox=sandbox)
@@ -784,8 +793,10 @@ def resume_saved(directory, lease):
     with codex_environment(environment, home, require_app=require_app) as env:
         # Keep the credentials and card lock valid until the interactive client exits.
         command = ["codex", "resume", *options, "-C", str(workspace), thread["thread_id"]]
-        result = subprocess.run(command, env=env, pass_fds=(lease.fileno(),))
-    return result.returncode if result.returncode >= 0 else 128 - result.returncode
+        with admit_startup() as launched, subprocess.Popen(command, env=env, pass_fds=(lease.fileno(),)) as process:
+            launched()
+            code = process.wait()
+    return code if code >= 0 else 128 - code
 
 
 def cmd_connect(args):
@@ -821,7 +832,10 @@ def main():
     args = parser.parse_args()
     try:
         return args.handler(args) or 0
-    except (WorkflowError, ValueError, OSError, KeyError, WebSocketException) as exc:
+    except HostResourcePressure as error:
+        emit(error.result)
+        return os.EX_TEMPFAIL
+    except (WorkflowError, ValueError, OSError, KeyError, sqlite3.Error, WebSocketException) as exc:
         emit({"status": "blocked", "reason": str(exc)})
         return 1
 
