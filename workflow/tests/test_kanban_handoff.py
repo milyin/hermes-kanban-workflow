@@ -89,7 +89,8 @@ class CompletedHandoffTest(unittest.TestCase):
             client.open_thread.assert_called_once()
             self.assertEqual((log_path.parent, "model"), client.open_thread.call_args.args)
             self.assertIsNone(client.open_thread.call_args.kwargs["permissions"])
-            self.assertIn("Model: model", client.open_thread.call_args.kwargs["developer_instructions"])
+            self.assertIn("Sign every GitHub issue", client.open_thread.call_args.kwargs["developer_instructions"])
+            self.assertTrue(client.start_turn.call_args.kwargs["signing_profile"])
             return result
 
     def test_recovered_network_denial_does_not_override_verified_handoff(self):

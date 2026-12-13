@@ -189,8 +189,9 @@ class ProjectHandoffTest(unittest.TestCase):
         client.tools = {}
         restarting = kanban.pending_session_restart(self.directory, previous)
 
-        def finish_test(cwd, model, instruction):
+        def finish_test(cwd, model, instruction, *, signing_profile):
             self.assertEqual(cwd, self.workspace)
+            self.assertTrue(signing_profile)
             if excerpt.strip():
                 self.assertTrue(instruction.endswith(excerpt))
             if previous and not restarting:
@@ -252,7 +253,7 @@ class ProjectHandoffTest(unittest.TestCase):
                                  client.resume_thread.call_args.args)
                 options = client.resume_thread.call_args.kwargs
                 self.assertIsNone(options["permissions"])
-                self.assertIn("Model: test-model", options["developer_instructions"])
+                self.assertIn("Sign every GitHub issue", options["developer_instructions"])
             else:
                 client.open_thread.assert_called_once()
                 client.resume_thread.assert_not_called()
@@ -587,7 +588,8 @@ class ProjectHandoffTest(unittest.TestCase):
             client.permission_profile = json.loads(overrides[0].partition("=")[2])
             return contextlib.nullcontext((client, None))
 
-        def test_turn(cwd, model, instruction):
+        def test_turn(cwd, model, instruction, *, signing_profile):
+            self.assertTrue(signing_profile)
             self.assertEqual(head, self.git(cwd / "repos/client", "rev-parse", "HEAD"))
             self.assertEqual(self.revisions["shared"], self.git(cwd / "repos/shared", "rev-parse", "HEAD"))
             self.assertEqual({}, client.tools)
