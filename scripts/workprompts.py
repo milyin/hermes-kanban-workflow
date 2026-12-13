@@ -261,6 +261,26 @@ def initialize(path, *, templates=None, sandbox_policy=None):
     return path
 
 
+class StalePrompt(ValueError):
+    """The checkout advanced after the operator loaded the prompt metadata."""
+
+
+def update_prompt_locked(path, profile, *, expected_commit, text):
+    """Commit a prompt replacement in the registered checkout with edit_lock held."""
+    name = filename(profile)
+    desired = _content_bytes(text)
+    if not desired.strip():
+        raise ValueError("Enter a nonempty project prompt")
+    head = _head(path)
+    if head is None or head != expected_commit:
+        raise StalePrompt("Reload the committed project prompt before editing")
+    _check_targets(path, head, (name,))
+    entry = _entry(path, head, name)
+    if entry and _read_text(path, name, entry) == text:
+        return head
+    return _commit_prompts(path, head, {name: desired}, f"Update {profile} project prompt")
+
+
 def _escalation_changes(path, head, profile, name, edit):
     summary = f"{profile}/escalate/{name}.md"
     log = f"{profile}/escalate/{name}.log"
@@ -384,6 +404,18 @@ def registered_repository(runtime):
     return _checkout(repository) if repository is not None else None
 
 
+@contextmanager
+def binding_lock(runtime):
+    marker = runtime / WORKPROMPTS_ROOT_FILE
+    if marker.parent.resolve() != marker.parent:
+        raise ValueError(f"The project workflow prompts binding must be stored inside {runtime}")
+    fd = os.open(marker.with_name("workprompts-root.lock"),
+                 os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def register(runtime, path, *, replace=False):
     runtime = Path(runtime).expanduser().resolve()
     path = _checkout(path)
@@ -391,10 +423,7 @@ def register(runtime, path, *, replace=False):
         raise ValueError("Use a separate project workflow prompts directory outside the Hermes runtime")
     marker = runtime / WORKPROMPTS_ROOT_FILE
     marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if marker.parent.resolve() != marker.parent:
-        raise ValueError(f"The project workflow prompts binding must be stored inside {runtime}")
-    with marker.with_name("workprompts-root.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with binding_lock(runtime):
         previous = recorded_repository(runtime)
         if previous == path:
             return path

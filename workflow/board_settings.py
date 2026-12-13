@@ -7,21 +7,26 @@ from profile_names import profile_name
 from project_policy import read_yaml
 
 
-def board_settings(repository=None):
+def board_defaults_path():
     code = Path(__file__).resolve().parent
     defaults = code / "board.yaml"
     if not defaults.is_file():
         defaults = code / "code" / "board.yaml"
+    return defaults
+
+
+def board_settings(repository=None, *, override=None):
+    paths = [board_defaults_path()]
+    if repository is not None and override is None:
+        paths.append(repository / "board.yaml")
+    layers = [read_yaml(path) for path in paths if path.is_file()]
+    if override is not None:
+        layers.append(override)
     settings = {}
-    for path in (defaults, repository / "board.yaml" if repository else None):
-        if path is None or not path.is_file():
-            continue
-        values = read_yaml(path)
-        if not isinstance(values, dict) or set(values) - {
-            "board", "review_profile", "model_override_comment_authors",
-        }:
-            raise ValueError(f"Invalid board settings in {path}")
-        settings.update(values)
+    for layer in layers:
+        if not isinstance(layer, dict) or set(layer) - {"board", "review_profile", "model_override_comment_authors"}:
+            raise ValueError("Invalid board settings")
+        settings.update(layer)
     if "review_profile" in settings:
         settings["review_profile"] = profile_name(settings["review_profile"])
     authors = settings.get("model_override_comment_authors", [])

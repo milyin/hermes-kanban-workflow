@@ -7,6 +7,7 @@ import subprocess
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 
 router = APIRouter()
@@ -39,8 +40,24 @@ def require_operator(request):
 
 
 @router.get("/settings")
-def settings():
+def settings(request: Request):
+    require_operator(request)
     return run_helper("dashboard_settings.py")
+
+
+@router.put("/settings")
+async def save_settings(request: Request):
+    require_operator(request)
+    incoming = bytearray()
+    async for chunk in request.stream():
+        if len(incoming) + len(chunk) > 400_000:
+            raise HTTPException(413, "Settings edit exceeds the size limit.")
+        incoming.extend(chunk)
+    try:
+        data = json.loads(incoming)
+    except ValueError:
+        raise HTTPException(400, "Provide a JSON settings edit.") from None
+    return await run_in_threadpool(run_helper, "dashboard_settings.py", "save", data=data)
 
 
 @router.get("/cards")
