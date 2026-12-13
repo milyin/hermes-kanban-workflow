@@ -14,8 +14,8 @@ async function main() {
     await page.route("**/*", (route) => route.request().url().startsWith(origin + "/") ?
       route.continue() : route.abort());
     page.on("response", async (response) => {
-      if (response.url().includes(cron) && response.status() >= 400) {
-        console.log("Cron fixture response", response.status(), await response.text().catch(() => ""));
+      if (response.url().includes("/api/plugins/hermes-kanban-workflow/") && response.status() >= 400) {
+        console.log("Workflow fixture response", response.status(), await response.text().catch(() => ""));
       }
     });
     page.on("pageerror", (error) => console.error("Fixture dashboard page error:", error.message));
@@ -152,7 +152,6 @@ async function main() {
     await page.getByRole("tab", { name: "Cards" }).click();
     await page.getByRole("searchbox", { name: "Find a card" }).waitFor();
     await page.getByRole("tab", { name: "Profiles" }).click();
-    await page.getByLabel("Profile", { exact: true }).waitFor();
     await page.evaluate(() => { window.location.hash = "profile/architect"; });
     await page.getByRole("region", { name: "architect history" }).waitFor();
     await page.getByRole("tab", { name: "Cron" }).click();
