@@ -30,13 +30,21 @@ Apply the same distinction when an automated update stops on a conflict between 
 
 For an Archived local-only Field Service handoff, read the original incident issue and its latest discussion, then check the original card, alert, review run and bundle receipt. Confirm the latest disposition authorizes a refreshed local candidate by the recorded Developer. A settled PR, an installation ancestry conflict with no remaining candidate work, and a historical verdict each have their own disposition. Keep duplicate alerts as evidence on the original incident. A hold on implementation stays in effect.
 
-Record the authorization in the latest decision comment on the open incident issue. If a separate issue tracks the continuation after the original incident closes, use the open follow-up issue. Its body must reference the original incident, and the original incident's latest disposition must designate that follow-up in the same repository. Use `<!-- hermes-field-service-continuation-issue #NUMBER -->` on its own line when recording a new designation. The command also recognizes the existing wording “The separate archived-continuation defect now has its own scope in #NUMBER.”
+The GitHub user configured as `operator` in the project workflow's `repositories.yaml` records the authorization in the latest decision comment on the open incident issue. If a separate issue tracks the continuation after the original incident closes, use the open follow-up issue. Its body must reference the original incident, and the original incident's latest disposition must designate that follow-up in the same repository. Use `<!-- hermes-field-service-continuation-issue #NUMBER -->` on its own line when recording a new designation. The command also recognizes the existing wording “The separate archived-continuation defect now has its own scope in #NUMBER.”
 
-Include the following marker on its own line in the authorization comment, using the original card and current alert IDs, independent review run ID, original bundle attachment ID and SHA-256, reviewed candidate SHA, and the alert's full local and upstream SHAs in that order. Verify the decision author's authority from the linked discussion before routing.
+Include the following marker on its own line in the authorization comment, using the original card and current alert IDs, independent review run ID, original bundle attachment ID and SHA-256, reviewed candidate SHA, and the alert's full local and upstream SHAs in that order. The command checks the GitHub author against the configured operator. The original independent Reviewer's completion must record the exact bundle and candidate in its native run metadata.
 
 ```text
 <!-- hermes-field-service-continue CARD ALERT REVIEW_RUN BUNDLE BUNDLE_SHA256 CANDIDATE LOCAL UPSTREAM -->
 ```
+
+For a local Field Service handoff eligible for future continuation, attach the bundle before the independent verdict. The Reviewer records the numeric attachment ID, verified SHA-256 and full candidate commit under `field_service_local_review` in the original claim-owned completion metadata.
+
+```json
+{"field_service_local_review":{"attachment_id":123,"sha256":"BUNDLE_SHA256","candidate":"CANDIDATE_SHA"}}
+```
+
+A native completion in the Reviewer's own claim can record this receipt with `hermes kanban complete --metadata`. The named Reviewer launcher needs to carry the receipt into native completion for these handoffs. If an archived run lacks the receipt, record that prerequisite on the incident and leave the card Archived. Preserve the historical verdict and evidence.
 
 Run the shared workflow command from the project host. `DECISION` is the numeric ID of that latest issue comment. Add `--decision-issue NUMBER` when the comment is on the designated follow-up issue. Read the verified identities and proposed lane, then rerun with `--apply` when they match the authorized continuation.
 

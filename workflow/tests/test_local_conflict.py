@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import local_conflict
+import project_policy
 import role_evidence
 from codex_session import WorkflowError
 from template_update import INSTALLED_REF, UPSTREAM_KEY, git, revision
@@ -40,6 +41,11 @@ class LocalConflictTest(unittest.TestCase):
         self.db = self.enterContext(kanban_db_connect.connect_closing(db_path=self.database))
         self.enterContext(patch.object(local_conflict, "references_db", return_value=self.database))
         self.enterContext(patch.object(role_evidence, "gh_api", side_effect=self.github))
+        settings = self.home / "project"
+        settings.mkdir()
+        self.policy_file = settings / "repositories.yaml"
+        self.policy_file.write_text("operator: fixture-operator\n")
+        self.enterContext(patch.object(project_policy, "recorded_repository", return_value=settings))
         for profile in ("developer", "reviewer"):
             directory = self.home / "profiles" / profile
             directory.mkdir(parents=True)
@@ -71,6 +77,11 @@ class LocalConflictTest(unittest.TestCase):
             self.db, title="Original handoff", body=self.body, assignee="developer",
             workspace_kind="scratch", completion_contract="local-only", parents=[self.parent],
         )
+        self.attachment = self.board.add_attachment(
+            self.db, self.card, filename=self.bundle.name, stored_path=str(self.bundle), size=self.bundle.stat().st_size,
+        )
+        self.checksum = role_evidence.fingerprint(self.bundle)[0]
+        self.review_receipt = {"attachment_id": self.attachment, "sha256": self.checksum, "candidate": self.candidate}
         build = self.board.claim_task(self.db, self.card).current_run_id
         self.assertTrue(self.board.request_review(
             self.db, self.card, reviewer="reviewer", summary="Prior candidate", metadata={"pull_requests": []},
@@ -78,12 +89,10 @@ class LocalConflictTest(unittest.TestCase):
         ))
         self.review = self.board.claim_review_task(self.db, self.card).current_run_id
         self.assertTrue(self.board.complete_task(
-            self.db, self.card, summary="Original independent verdict", metadata={"approved_prs": {}},
+            self.db, self.card, summary="Original independent verdict",
+            metadata={"approved_prs": {}, "field_service_local_review": self.review_receipt},
             expected_run_id=self.review,
         ))
-        self.attachment = self.board.add_attachment(
-            self.db, self.card, filename=self.bundle.name, stored_path=str(self.bundle), size=self.bundle.stat().st_size,
-        )
         self.log = self.home / "verification.log"
         self.log.write_text("Historical verification\n")
         self.board.add_attachment(
@@ -102,9 +111,8 @@ class LocalConflictTest(unittest.TestCase):
             created_by="field_service", idempotency_key=f"field-service-merge:{self.local}:{self.upstream}",
             completion_contract="local-only",
         )
-        self.checksum = role_evidence.fingerprint(self.bundle)[0]
         self.issue = {"state": "open", "html_url": self.incident}
-        self.comments = [{"id": 73, "body": (
+        self.comments = [{"id": 73, "user": {"login": "Fixture-Operator", "type": "User"}, "body": (
             f"Continue the existing local attempt.\n\n<!-- hermes-field-service-continue {self.card} {self.alert} "
             f"{self.review} {self.attachment} {self.checksum} {self.candidate} {self.local} {self.upstream} -->"
         )}]
@@ -192,9 +200,11 @@ class LocalConflictTest(unittest.TestCase):
             except WorkflowError as error:
                 return str(error)
 
-        with patch.object(local_conflict, "replay", side_effect=replay_together):
+        with patch.object(local_conflict, "replay", side_effect=replay_together), \
+                patch.object(local_conflict, "board_write", wraps=local_conflict.board_write) as write:
             with ThreadPoolExecutor(max_workers=2) as pool:
                 outcomes = list(pool.map(lambda _: attempt(), range(2)))
+            write.assert_called_once_with(self.database)
         self.assertCountEqual(outcomes, [
             "ready", "This conflict pair already has a continuation on the original card",
         ])
@@ -219,6 +229,7 @@ class LocalConflictTest(unittest.TestCase):
         event = self.board.list_events(self.db, self.card)[-2]
         self.assertEqual(self.incident, event.payload["incident_issue"])
         self.assertEqual(self.followup, event.payload["decision_issue"])
+        self.assertEqual("fixture-operator", event.payload["decision_operator"])
 
         build = self.board.claim_task(self.db, self.card)
         self.assertEqual("developer", build.assignee)
@@ -257,6 +268,41 @@ class LocalConflictTest(unittest.TestCase):
         self.issue_comments[0]["body"] = "<!-- hermes-field-service-continuation-issue #43 -->"
         self.followup_issue["body"] = "Follow-up from #142."
         self.refusal("link back to the original incident")
+
+    def test_refuses_an_exact_marker_without_operator_authority(self):
+        self.authorize_on_followup()
+        comment = self.comments[0]
+        for author in ({"login": "another-maintainer", "type": "User"}, {"login": "fixture-operator", "type": "Bot"}):
+            with self.subTest(author=author):
+                comment["user"] = author
+                self.refusal("authorization must come from the configured project operator")
+        comment["user"] = {"login": "fixture-operator", "type": "User"}
+        comment["performed_via_github_app"] = {"slug": "automation"}
+        self.refusal("authorization must come from the configured project operator")
+        del comment["performed_via_github_app"]
+        self.policy_file.write_text("repositories: {}\n")
+        self.refusal("Configure the project's GitHub operator")
+
+    def replace_review_receipt(self, receipt):
+        self.db.execute("UPDATE task_runs SET metadata = ? WHERE id = ?", (
+            json.dumps({"approved_prs": {}, "field_service_local_review": receipt}), self.review,
+        ))
+
+    def test_refuses_unbound_or_mismatched_review_evidence(self):
+        self.replace_review_receipt(None)
+        self.refusal("independent review receipt must bind")
+        for key, value in (("candidate", self.local), ("sha256", "0" * 64), ("attachment_id", self.attachment + 1)):
+            with self.subTest(field=key):
+                self.replace_review_receipt({**self.review_receipt, key: value})
+                self.refusal("independent review receipt must bind")
+
+    def test_refuses_a_bundle_attached_after_the_verdict(self):
+        late = self.board.add_attachment(
+            self.db, self.card, filename="late.bundle", stored_path=str(self.bundle), size=self.bundle.stat().st_size,
+        )
+        self.replace_review_receipt({**self.review_receipt, "attachment_id": late})
+        self.arguments[self.arguments.index("--bundle") + 1] = str(late)
+        self.refusal("attachment event before the verdict")
 
     def test_refuses_a_followup_superseded_during_replay(self):
         self.authorize_on_followup()

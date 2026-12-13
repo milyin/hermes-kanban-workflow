@@ -17,6 +17,7 @@ from deployment import configured_board, source_checkout
 from field_service_settings import PROFILE
 from kanban import board_event, board_write, card_dir, hermes_home, lock, references_db
 from profile_names import installed_profile_names
+from project_policy import project_repositories
 from references import has_link, markdown_lines
 from repository import github_repo
 from roles import MARKER, implementation_handoff
@@ -28,6 +29,7 @@ PAIR = re.compile(r"field-service-merge:([0-9a-f]{40}):([0-9a-f]{40})")
 SHA = re.compile(r"[0-9a-f]{40}")
 PR_LINK = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/pull/\d+", re.I)
 EVENT = "field_service_continuation"
+REVIEW_RECEIPT = "field_service_local_review"
 FOLLOWUP_MARKER = re.compile(r"<!-- hermes-field-service-continuation-issue #([1-9][0-9]*) -->")
 HISTORICAL_FOLLOWUP = re.compile(r"\bThe separate archived-continuation defect now has its own scope in #([1-9][0-9]*)\.")
 
@@ -54,6 +56,25 @@ def payload(row, field):
     if value is not None and not isinstance(value, dict):
         raise WorkflowError(f"The board has ambiguous {field} evidence")
     return value or {}
+
+
+def reviewed_bundle(args, review, completion, events, attachments):
+    receipt = review["metadata"].get(REVIEW_RECEIPT)
+    if not isinstance(receipt, dict) or type(receipt.get("attachment_id")) is not int or receipt != {
+        "attachment_id": args.bundle, "sha256": args.bundle_sha256, "candidate": args.candidate,
+    }:
+        raise WorkflowError("The independent review receipt must bind this candidate, bundle attachment ID and SHA-256")
+    bundle = next((row for row in attachments if row["id"] == args.bundle), None)
+    if bundle is None:
+        raise WorkflowError("The original card is missing the reviewed bundle attachment")
+    attached = [event for event in events if event["kind"] == "attached"
+                and event["created_at"] == bundle["created_at"]
+                and event["payload"].get("filename") == bundle["filename"]
+                and event["payload"].get("size") == bundle["size"]
+                and event["payload"].get("by") == bundle["uploaded_by"]]
+    if len(attached) != 1 or attached[0]["id"] >= completion["id"]:
+        raise WorkflowError("The reviewed bundle must have an unambiguous attachment event before the verdict")
+    return bundle
 
 
 def read_board(db, args):
@@ -122,9 +143,7 @@ def read_board(db, args):
             } for event in events)):
         raise WorkflowError("The archived handoff lacks a current, independent local verdict with recorded ownership")
     attachments = rows(db, "task_attachments", args.card)
-    bundle = next((row for row in attachments if row["id"] == args.bundle), None)
-    if bundle is None:
-        raise WorkflowError("The original card is missing the reviewed bundle attachment")
+    bundle = reviewed_bundle(args, review, completion, events, attachments)
     if db.execute(
         """WITH RECURSIVE descendants(id) AS (
                SELECT child_id FROM task_links WHERE parent_id = ?
@@ -144,6 +163,13 @@ def read_board(db, args):
         "bundle": bundle, "incident_issue": incident, "links": links, "implementer": implementer, "reviewer": reviewer,
         "local": local, "upstream": upstream, "status": "todo" if waits else "ready",
     }
+
+
+def read_snapshot(database, args):
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        return read_board(db, args)
 
 
 def issue_disposition(url, gh_api):
@@ -166,7 +192,7 @@ def designated_followups(body):
     return numbers
 
 
-def check_disposition(args, evidence, gh_api):
+def check_disposition(args, evidence, gh_api, *, operator):
     incident = evidence["incident_issue"]
     repository_url, incident_number = incident.rsplit("/issues/", 1)
     issue, latest = issue_disposition(incident, gh_api)
@@ -190,9 +216,21 @@ def check_disposition(args, evidence, gh_api):
     marker = (f"<!-- hermes-field-service-continue {args.card} {args.alert} {args.review_run} "
               f"{args.bundle} {args.bundle_sha256} {args.candidate} {evidence['local']} {evidence['upstream']} -->")
     if (issue.get("state") != "open"
-            or latest.get("id") != args.decision or (latest.get("body") or "").splitlines().count(marker) != 1):
+            or latest.get("id") != args.decision
+            or [line for _, _, line in markdown_lines(latest.get("body") or "")[0]].count(marker) != 1):
         raise WorkflowError("The latest incident disposition must explicitly authorize this exact continuation")
+    author = latest.get("user") or {}
+    if (author.get("type") != "User" or (author.get("login") or "").casefold() != operator.casefold()
+            or latest.get("performed_via_github_app")):
+        raise WorkflowError("The latest continuation authorization must come from the configured project operator")
     return decision_url, (historical, issue.get("updated_at"), latest)
+
+
+def continuation_operator(home):
+    operator = project_repositories(home).get("operator")
+    if not operator:
+        raise WorkflowError("Configure the project's GitHub operator in repositories.yaml to authorize continuations")
+    return operator
 
 
 def installed_source(home, local):
@@ -260,14 +298,12 @@ def continue_conflict(args, *, fingerprint, gh_api):
     home = hermes_home().resolve()
     scope = SimpleNamespace(card=args.card, board=configured_board(home))
     database = references_db(scope)
-    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        db.row_factory = sqlite3.Row
-        db.execute("BEGIN")
-        evidence = read_board(db, args)
+    evidence = read_snapshot(database, args)
     profiles = installed_profile_names(home)
     if {evidence["implementer"], evidence["reviewer"]} - set(profiles):
         raise WorkflowError("The recorded Developer and independent Reviewer must both be installed")
-    decision_url, disposition = check_disposition(args, evidence, gh_api)
+    operator = continuation_operator(home)
+    decision_url, disposition = check_disposition(args, evidence, gh_api, operator=operator)
     try:
         origin = installed_source(home, evidence["local"])
         stored = check_bundle(home, evidence["bundle"], args.bundle_sha256, fingerprint)
@@ -277,34 +313,44 @@ def continue_conflict(args, *, fingerprint, gh_api):
             raise WorkflowError("The upstream branch changed during verification")
     except subprocess.CalledProcessError as error:
         raise WorkflowError(f"{' '.join(error.cmd)}: {error.stderr.strip()}") from error
-    if check_disposition(args, evidence, gh_api) != (decision_url, disposition):
+    if (continuation_operator(home) != operator
+            or check_disposition(args, evidence, gh_api, operator=operator) != (decision_url, disposition)):
         raise WorkflowError("The incident disposition changed during verification")
     receipt = {
         "card": args.card, "alert": args.alert, "decision": args.decision,
         "review_run": args.review_run, "bundle": args.bundle, "bundle_sha256": args.bundle_sha256,
         "candidate": args.candidate, "previous_upstream": previous,
-        "incident_issue": evidence["incident_issue"], "decision_issue": decision_url,
+        "incident_issue": evidence["incident_issue"], "decision_issue": decision_url, "decision_operator": operator,
         **{key: evidence[key] for key in ("implementer", "reviewer", "local", "upstream")},
     }
     if not args.apply:
         return {**receipt, "status": "verified", "landing_status": evidence["status"]}
 
-    with board_write(database) as db, lock(card_dir(scope) / "run.lock", blocking=False) as lease:
-        if lease is None or read_board(db, args) != evidence:
+    directory = card_dir(scope)
+    # Serialize same-card requests before either worker admission or SQLite.
+    # A retry checks the committed receipt even if the new worker now holds run.lock.
+    with lock(directory / "field-service-continuation.lock"):
+        if read_snapshot(database, args) != evidence:
             raise WorkflowError("The card, incident alert or review evidence changed before continuation")
-        if installed_source(home, evidence["local"]) != origin:
-            raise WorkflowError("The installed source changed during verification")
-        check_bundle(home, evidence["bundle"], args.bundle_sha256, fingerprint)
-        status = evidence["status"]
-        links = evidence["links"]
-        issues = list(dict.fromkeys([receipt["incident_issue"], receipt["decision_issue"]]))
-        body = replace_card_links(evidence["original"]["body"], links, {**links, "issues": issues})
-        db.execute(
-            "UPDATE tasks SET status = ?, assignee = ?, completed_at = NULL, body = ? WHERE id = ?",
-            (status, evidence["implementer"], body, args.card),
-        )
-        board_event(db, args.card, EVENT, receipt)
-        board_event(db, args.card, "review_reopened", {
-            "status": status, "implementer": evidence["implementer"],
-        })
+        with lock(directory / "run.lock", blocking=False) as lease:
+            if lease is None:
+                raise WorkflowError("The original card launcher is active")
+            with board_write(database) as db:
+                if read_board(db, args) != evidence:
+                    raise WorkflowError("The card, incident alert or review evidence changed before continuation")
+                if continuation_operator(home) != operator or installed_source(home, evidence["local"]) != origin:
+                    raise WorkflowError("The project operator or installed source changed during verification")
+                check_bundle(home, evidence["bundle"], args.bundle_sha256, fingerprint)
+                status = evidence["status"]
+                links = evidence["links"]
+                issues = list(dict.fromkeys([receipt["incident_issue"], receipt["decision_issue"]]))
+                body = replace_card_links(evidence["original"]["body"], links, {**links, "issues": issues})
+                db.execute(
+                    "UPDATE tasks SET status = ?, assignee = ?, completed_at = NULL, body = ? WHERE id = ?",
+                    (status, evidence["implementer"], body, args.card),
+                )
+                board_event(db, args.card, EVENT, receipt)
+                board_event(db, args.card, "review_reopened", {
+                    "status": status, "implementer": evidence["implementer"],
+                })
     return {**receipt, "status": status}
