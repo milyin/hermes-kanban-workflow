@@ -76,7 +76,7 @@ def mode_toolsets(tools, where):
     return ",".join(dict.fromkeys(toolsets))
 
 
-def effective_jobs(system, project, *, project_config=None):
+def effective_jobs(system, project, *, project_config=None, read_prompt_text=True):
     check_quota = False
     modes = {}
     jobs = {}
@@ -168,8 +168,9 @@ def effective_jobs(system, project, *, project_config=None):
                 if mode is not None and mode not in modes:
                     raise ValueError(f"{where}.mode refers to an undefined mode: {mode}")
                 element["toolsets"] = modes.get(mode)
-                element["prompt"] = "\n\n".join(path.read_text(encoding="utf-8").strip() for path in element["prompts"])
-                if not element["prompt"].strip():
+                if read_prompt_text:
+                    element["prompt"] = "\n\n".join(path.read_text(encoding="utf-8").strip() for path in element["prompts"])
+                if not paths or (read_prompt_text and not element["prompt"].strip()):
                     raise ValueError(f"{where} must have a nonempty prompt")
     return jobs
 
@@ -275,9 +276,10 @@ def run_element(element, home, env):
     if element["check_quota"] and not read_quota()["admitted"]:
         return "Codex quota paused this scheduled run. The proxy will check again on the next scheduled pass."
     if toolsets is None or BOARD_TOOLSET in toolsets.split(","):
-        return scheduled_run(profile, prompt, toolsets=toolsets)["summary"]
+        return scheduled_run(profile, prompt, toolsets=toolsets, scheduled=True)["summary"]
     with private_role_directory(home) as folder:
-        return fresh_role_chat(profile, Path(folder), prompt, env, toolsets=toolsets, timeout=300)
+        return fresh_role_chat(profile, Path(folder), prompt, env, toolsets=toolsets, timeout=300,
+                               scheduled_home=home)
 
 
 def run_due(jobs, state_path, now, zone, run):

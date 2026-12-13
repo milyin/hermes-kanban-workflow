@@ -346,7 +346,16 @@ def private_role_directory(home):
     return tempfile.TemporaryDirectory(prefix="hermes-role-context-", dir=temporary_root)
 
 
-def fresh_role_chat(role, context, instructions, env, *, toolsets, timeout=900, include_model=False):
+def fresh_role_chat(role, context, instructions, env, *, toolsets, timeout=900, include_model=False, scheduled_home=None):
+    if scheduled_home is not None:
+        from profile_history import reserve_schedule
+
+        try:
+            nonce = reserve_schedule(scheduled_home, role)
+        except (OSError, ValueError, sqlite3.Error):
+            print("Workflow profile history could not record the schedule origin.", file=sys.stderr)
+        else:
+            instructions = f"Workflow scheduled turn {nonce}\n\n{instructions}"
     argv = ["hermes", "-p", role]
     usage_file = context / "usage.json"
     if include_model:
@@ -420,7 +429,7 @@ def refresh_memory():
     return results
 
 
-def scheduled_run(role, prompt, *, toolsets=ROLE_TOOLSETS):
+def scheduled_run(role, prompt, *, toolsets=ROLE_TOOLSETS, scheduled=False):
     role = profile_name(role)
     home = hermes_home()
     root = installation_root()
@@ -438,7 +447,8 @@ def scheduled_run(role, prompt, *, toolsets=ROLE_TOOLSETS):
         task = (f"Kanban board: {manifest['board']}\nProject workflow: {workprompt_repository()}\n"
                 f"Project repositories: {json.dumps(manifest['repositories'])}\n\n{prompt}")
         with private_role_directory(home) as directory:
-            content = fresh_role_chat(role, Path(directory), task, env, toolsets=toolsets)
+            content = fresh_role_chat(role, Path(directory), task, env, toolsets=toolsets,
+                                      scheduled_home=home if scheduled else None)
         return {"status": "reconciled", "summary": content}
 
 

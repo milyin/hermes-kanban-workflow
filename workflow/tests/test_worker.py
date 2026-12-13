@@ -12,6 +12,7 @@ import worker
 import kanban
 import worker_contract
 from codex_session import WorkflowError
+from profile_history import database_path, history
 from worker_contract import card_links, parse_result, replace_card_links
 
 
@@ -94,6 +95,47 @@ class WorkerContractTest(unittest.TestCase):
 
 
 class WorkerRunTest(unittest.TestCase):
+    def test_saved_dispatch_restores_history_after_start_write_failure(self):
+        for fail_finalize in (False, True):
+            with self.subTest(fail_finalize=fail_finalize), TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                args = SimpleNamespace(card="t_1", board="project", worker="custom-audit", run_id=3)
+                blocked = {"status": "blocked", "links": None, "reason": "Synthetic reason"}
+                real_finish = worker.finish
+
+                def finish_once(*args, **kwargs):
+                    if fail_finalize and finish.call_count == 1:
+                        raise sqlite3.OperationalError("history unavailable")
+                    real_finish(*args, **kwargs)
+
+                with patch.multiple(worker, require_dispatch=Mock(), card_dir=Mock(return_value=root),
+                                    hermes_home=Mock(return_value=root), files_for_run=Mock(return_value=root),
+                                    active_card=Mock(return_value=({"task": {"body": BODY}}, "developer")),
+                                    card_scratch_workspace=Mock(return_value=root), signal=Mock(),
+                                    pending_candidate=Mock(return_value=None), execute=Mock(return_value=(blocked, {})),
+                                    route=Mock(), emit=Mock()), \
+                        patch.object(worker, "begin", side_effect=sqlite3.OperationalError("history unavailable")), \
+                        patch.object(worker, "finish", side_effect=finish_once) as finish:
+                    worker.run(args)
+                    start = worker.load(root / "worker-started.json")["started"]
+                    original_finish = int((root / "worker-result.json").stat().st_mtime)
+                    with history(root) as db:
+                        if fail_finalize:
+                            self.assertIsNone(db)
+                        else:
+                            original_id = db.execute("SELECT id FROM turns").fetchone()["id"]
+                    worker.run(args)
+                    worker.route.assert_called_once()
+                    with history(root) as db:
+                        rows = db.execute(
+                            "SELECT id, profile, kind, started, r.finished, r.outcome, l.outcome FROM turns "
+                            "JOIN reports r ON r.turn = id JOIN logs l ON l.turn = id"
+                        ).fetchall()
+                        self.assertEqual([("custom-audit", "worker", start, original_finish, "blocked", "blocked")],
+                                         [tuple(row)[1:] for row in rows])
+                        if not fail_finalize:
+                            self.assertEqual(original_id, rows[0]["id"])
+
     def test_correction_in_same_dispatch_routes_only_the_validated_outcome(self):
         blocker = "Synthetic blocker\nSecond line"
         malformed = json.dumps({"status": "blocked", "links": None, "reason": blocker}).replace(r"\n", "\n")
@@ -119,7 +161,7 @@ class WorkerRunTest(unittest.TestCase):
                 client.messages = {str(index): raw for index, raw in enumerate(responses)}
                 waits = [raw if isinstance(raw, Exception) else False for raw in responses]
                 with patch.multiple(worker, require_dispatch=Mock(), card_dir=Mock(return_value=root),
-                                    files_for_run=Mock(return_value=root), active_card=Mock(return_value=(show, "reviewer")),
+                                    hermes_home=Mock(return_value=root), files_for_run=Mock(return_value=root), active_card=Mock(return_value=(show, "reviewer")),
                                     implementation_handoff=Mock(return_value={"profile": "developer"}),
                                     card_scratch_workspace=Mock(return_value=root), signal=Mock(),
                                     worker_preset=Mock(return_value=("codex", "model", "Original task", False)),
@@ -144,6 +186,13 @@ class WorkerRunTest(unittest.TestCase):
                     worker.board_command.assert_called_once_with(args, "block", "--", args.card, receipt["reason"])
                     worker.update_links.assert_not_called()
                     self.assertEqual([receipt, receipt], [call.args[0] for call in worker.emit.call_args_list])
+                    with history(root) as db:
+                        entries = db.execute(
+                            "SELECT profile, kind, r.outcome, l.outcome FROM turns "
+                            "JOIN reports r ON r.turn = id JOIN logs l ON l.turn = id"
+                        ).fetchall()
+                        self.assertEqual([("reviewer", "worker", status, status)], [tuple(row) for row in entries])
+                    self.assertNotIn(secret.encode(), database_path(root).read_bytes())
                 client.open_thread.assert_called_once()
                 instructions = client.open_thread.call_args.kwargs["developer_instructions"]
                 self.assertIn("Sign every GitHub issue", instructions)

@@ -322,9 +322,154 @@
         : !error && h("p", { role: "status" }, "Loading active cards…"));
   }
 
+  const historyURL = "/api/plugins/hermes-kanban-workflow";
+  const historyLabels = {
+    manual: "Manual", scheduled: "Scheduled", worker: "Named worker",
+    completed: "Completed", failed: "Failed", interrupted: "Interrupted",
+    unavailable: "Outcome unavailable", ready: "Ready for review", approved: "Approved",
+    changes_requested: "Changes requested", blocked: "Blocked",
+    operator_intervened: "Operator intervened", result_format_failure: "Result format failure",
+  };
+  const historyLink = "underline";
+  const profileRoute = (profile) => "#profile/" + encodeURIComponent(profile);
+  const historyRoute = () => /^#profile\/([a-z0-9][a-z0-9_-]{0,63})(?:\/([0-9a-f]{32})\/(report|log))?$/
+    .exec(window.location.hash);
+
+  function HistoryArtifact({ turn, kind }) {
+    const [item, setItem] = useState(null);
+    const [failed, setFailed] = useState(false);
+    useEffect(() => {
+      let active = true;
+      SDK.fetchJSON(historyURL + "/turns/" + turn + "/" + kind).then(
+        (result) => { if (active) setItem(result); },
+        () => { if (active) setFailed(true); },
+      );
+      return () => { active = false; };
+    }, [turn, kind]);
+    const title = kind === "report" ? "Turn report" : "Local event log";
+    return h("section", { className: "space-y-2 rounded border p-3", "aria-label": title },
+      h("h3", { className: "font-medium" }, title),
+      failed ? h("p", { role: "alert" }, title + " is unavailable.") :
+        !item ? h("p", { role: "status" }, "Loading…") :
+          h(SDK.React.Fragment, null,
+            h("p", null, item.profile + " · " + historyLabels[item.kind]),
+            h("p", { className: "break-all text-sm" }, "Turn ", h("code", null, item.id)),
+            kind === "report" ? h("dl", { className: "text-sm" },
+              h("dt", null, "Outcome"), h("dd", null, historyLabels[item.outcome]),
+              h("dt", null, "Started"), h("dd", null, item.started),
+              h("dt", null, "Finished"), h("dd", null, item.finished || "No final outcome recorded")) :
+              h("pre", { className: "whitespace-pre-wrap text-sm" },
+                item.started + "  Turn started\n" +
+                (item.finished ? item.finished + "  " + historyLabels[item.outcome] : "No final event recorded"))));
+  }
+
+  function historyRows(turns, hours, profile, depth = 0) {
+    if (depth === (hours ? 4 : 3)) {
+      return h("ul", { className: "space-y-2 pl-4" }, turns.map((turn) => {
+        const route = profileRoute(profile) + "/" + turn.id;
+        return h("li", { key: turn.id, className: "flex flex-wrap gap-x-3 gap-y-1 py-1 text-sm" },
+          h("time", { dateTime: turn.started }, turn.started.slice(11, 16) + " " + turn.started.slice(19)),
+          h("span", null, historyLabels[turn.kind]),
+          h("span", null, historyLabels[turn.outcome] || "Outcome unavailable"),
+          turn.report ? h("a", { href: route + "/report", className: historyLink }, "Report") : "Report missing",
+          turn.log ? h("a", { href: route + "/log", className: historyLink }, "Local log") : "Log missing",
+          turn.project_report ? h("a", { href: turn.project_report, className: historyLink,
+            target: "_blank", rel: "noopener noreferrer" }, "Project report") :
+            turn.publication === "unavailable" && h("span", null, "Project publication unverified"));
+      }));
+    }
+    const groups = new Map();
+    for (const turn of turns) {
+      const start = turn.started;
+      const label = [start.slice(0, 4), start.slice(0, 7), start.slice(0, 10),
+        start.slice(11, 13) + ":00 " + start.slice(19)][depth];
+      if (!groups.has(label)) groups.set(label, []);
+      groups.get(label).push(turn);
+    }
+    return [...groups].map(([label, entries], index) =>
+      h("details", { key: label, open: index === 0, className: "pl-4" },
+        h("summary", { className: "cursor-pointer py-1" }, label), historyRows(entries, hours, profile, depth + 1)));
+  }
+
+  function ProfilePage({ profile, route }) {
+    const [data, setData] = useState(null);
+    const [error, setError] = useState(false);
+    const [busy, setBusy] = useState(false);
+    const version = SDK.React.useRef(0);
+
+    async function load(before) {
+      const active = ++version.current;
+      setBusy(true);
+      setError(false);
+      try {
+        const url = historyURL + "/profiles/" + encodeURIComponent(profile) + "/turns";
+        const result = await SDK.fetchJSON(url + (before ? "?before=" + encodeURIComponent(before) : ""));
+        if (active === version.current) {
+          setData((current) => before ? { ...result, turns: [...current.turns, ...result.turns] } : result);
+        }
+      } catch {
+        if (active === version.current) setError(true);
+      } finally {
+        if (active === version.current) setBusy(false);
+      }
+    }
+
+    useEffect(() => {
+      load();
+      return () => { version.current++; };
+    }, [profile]);
+
+    const turn = route?.[2];
+    const artifact = route?.[3];
+    return h("section", { className: "space-y-3", "aria-label": profile + " history" },
+      h("div", { className: "flex items-center gap-3" },
+        h("h2", { className: "text-lg font-medium" }, profile),
+        h("button", { type: "button", className: buttonClass, disabled: busy, onClick: () => load() }, "Refresh history")),
+      // Role-specific controls can render here using the configured profile name.
+      turn && h(HistoryArtifact, { key: turn + "/" + artifact, turn, kind: artifact }),
+      error && h("p", { role: "alert" }, "Profile history is unavailable."),
+      data ? h(SDK.React.Fragment, null,
+        !data.schedule_available && h("p", null, "Schedule unavailable. Showing day groups."),
+        data.turns.length ? historyRows(data.turns, data.hour_groups, profile) :
+          h("p", null, "No turns have been recorded."),
+        data.next && h("button", { type: "button", className: buttonClass, disabled: busy,
+          onClick: () => load(data.next) }, "Load older turns"))
+        : busy && h("p", { role: "status" }, "Loading profile history…"));
+  }
+
+  function Profiles({ route }) {
+    const [data, setData] = useState(null);
+    const [failed, setFailed] = useState(false);
+    useEffect(() => {
+      let active = true;
+      SDK.fetchJSON(historyURL + "/profiles").then(
+        (result) => { if (active) setData(result); },
+        () => { if (active) setFailed(true); },
+      );
+      return () => { active = false; };
+    }, []);
+    if (failed) return h("p", { role: "alert" }, "Profiles are unavailable.");
+    if (!data) return h("p", { role: "status" }, "Loading profiles…");
+    const profile = route?.[1] || data.profiles[0];
+    const names = [...new Set([...data.profiles, ...(profile ? [profile] : [])])].sort();
+    return profile ? h("div", { className: "space-y-3" },
+      select("Profile", profile, names.map((name) => [name, name]), (name) => { window.location.hash = profileRoute(name); }),
+      h(ProfilePage, { key: profile, profile, route })) : h("p", null, "No profiles are configured.");
+  }
+
   function Workflow() {
-    const [tab, setTab] = useState("settings");
-    const tabs = [["settings", "Settings"], ["cards", "Cards"]];
+    const [route, setRoute] = useState(historyRoute);
+    const [tab, setTab] = useState(() => historyRoute() ? "profiles" : "settings");
+    const tabs = [["settings", "Settings"], ["cards", "Cards"], ["profiles", "Profiles"]];
+    useEffect(() => {
+      function changed() {
+        const next = historyRoute();
+        setRoute(next);
+        if (next) setTab("profiles");
+      }
+      window.addEventListener("hashchange", changed);
+      return () => window.removeEventListener("hashchange", changed);
+    }, []);
     function activate(event, index) {
       const target = { ArrowLeft: (index + tabs.length - 1) % tabs.length,
         ArrowRight: (index + 1) % tabs.length, Home: 0, End: tabs.length - 1 }[event.key];
@@ -343,9 +488,8 @@
           "aria-controls": "workflow-" + name + "-panel",
           onClick: () => setTab(name), onKeyDown: (event) => activate(event, index),
         }, label))),
-      tab === "cards" ? h("div", { id: "workflow-cards-panel", role: "tabpanel", "aria-labelledby": "workflow-cards-tab" }, h(Cards)) :
-        h("div", { id: "workflow-settings-panel", role: "tabpanel", "aria-labelledby": "workflow-settings-tab" },
-          h(Settings)));
+      h("div", { id: "workflow-" + tab + "-panel", role: "tabpanel", "aria-labelledby": "workflow-" + tab + "-tab" },
+        tab === "profiles" ? h(Profiles, { route }) : tab === "cards" ? h(Cards) : h(Settings)));
   }
 
   window.__HERMES_PLUGINS__.register("hermes-kanban-workflow", Workflow);

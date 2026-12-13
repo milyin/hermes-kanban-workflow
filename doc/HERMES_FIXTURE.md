@@ -46,3 +46,22 @@ jobs:
 Commit these files to the local fixture project. Run the same command with `--scheduled`. After the direct connectivity probe passes, the harness resumes the native proxy, waits for a due Architect request bearing the marker, and checks the scheduler's recorded outcome. It prints the job ID and completion time, pauses the proxy, stops the gateway, and restores the original Architect configuration. On failure, inspect `hermes-fixture-gateway.log` in the deployment directory and the native receipt under `.hermes-local/cron/output/`.
 
 The fixture is a local connectivity and scheduled-delivery check. A scratch Wiki write requires a separate publication test with the project-specific approval and an explicitly authorized GitHub credential.
+
+## Exercise the installed profile history dashboard
+
+Use a native Hermes launcher, Chromium, and a Python environment with the Workflow
+requirements. The test deploys the current checkout into disposable state, runs a
+local synthetic provider and gateway, and opens the installed dashboard in headless
+Chromium. It exercises native turn hooks and seeded evidence across a date boundary,
+including a Wiki receipt verified against a controlled snapshot and another turn's
+unverified receipt. The lightweight Workflow suite also reads the report from a
+real disposable Git repository through a controlled Wiki transport.
+
+```bash
+python3 scripts/tests/profile_history_browser.py \
+  --hermes /absolute/path/to/hermes \
+  --chromium /absolute/path/to/chrome
+```
+
+On managed test hosts, run that command through the project fixture supervisor so it
+holds the shared slot for the full gateway, dashboard, and browser lifecycle.
