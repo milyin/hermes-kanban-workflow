@@ -20,6 +20,7 @@ from workprompts import recorded_repository
 
 HOST = "127.0.0.1"
 PORT_ENV = "HERMES_DASHBOARD_PORT"
+AUTOSTART_ENV = "HERMES_DASHBOARD_AUTOSTART"
 LOCK_BUSY = 75
 
 
@@ -129,6 +130,10 @@ def ssh_defaults():
     return host, port, getpass.getuser()
 
 
+def dashboard_autostart(settings):
+    return settings.get(AUTOSTART_ENV) != "0"
+
+
 def dashboard_access(port, settings):
     if settings.get("HERMES_DASHBOARD_ACCESS") == "local":
         return f"http://{HOST}:{port}/kanban", None
@@ -193,7 +198,7 @@ def main():
         return 1
 
     log = home / "cache" / "dashboard.log"
-    autostart = settings.get("HERMES_DASHBOARD_AUTOSTART") != "0"
+    autostart = dashboard_autostart(settings)
     try:
         if autostart:
             path = environment(workspace, home=home)["PATH"]
