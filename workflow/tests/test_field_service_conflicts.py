@@ -1,0 +1,153 @@
+"""Reproduce the maintenance incident with a disposable source and upstream."""
+
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import dashboard_field_service as dashboard
+import field_service
+import field_service_conflicts as conflicts
+import roles
+import runtime_sources
+from dashboard_settings import Conflict
+from project_branches import INSTALLATION_ID
+from template_update import INSTALLED_REF, MERGE_IDENTITY, PUBLICATION_REPOSITORY, SOURCE_REF, UPSTREAM_KEY, git, revision
+
+
+class FieldServiceReconciliationTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.home = self.root / ".hermes-local"
+        self.source = self.home / "kanban-workflow/source"
+        self.source.mkdir(parents=True)
+        git(self.source, "init", "-b", "main", "--template=")
+        installer = self.source / "install.sh"
+        installer.write_text('#!/bin/sh\nprintf "%s\\n" "$HERMES_TEMPLATE_UPDATE_COMMIT" > install-receipt\n')
+        self.base = self.commit("def setting():\n    return 'baseline'\n", "Base")
+        git(self.source, "branch", "hermes-local/fixture")
+        self.incoming = self.commit("def setting():\n    return 'incoming'\n", "Incoming")
+        upstream = self.root / "upstream.git"
+        git(self.root, "clone", "--bare", str(self.source), str(upstream))
+        git(self.source, "remote", "add", "origin", str(upstream))
+        git(self.source, "switch", "hermes-local/fixture")
+        self.local = self.commit("def setting():\n    return 'local'\n", "Local")
+        git(self.source, "config", UPSTREAM_KEY, json.dumps({
+            "remote": "origin", "source": "refs/heads/main", "tracking": "refs/remotes/origin/main",
+            "branch": "hermes-local/fixture",
+        }))
+        git(self.source, "update-ref", SOURCE_REF, self.local)
+        git(self.source, "update-ref", INSTALLED_REF, self.base)
+        (self.home / INSTALLATION_ID).write_text("fixture\n")
+        self.settings = self.home / "kanban-workflow/field-service.yaml"
+        self.settings.write_text("downstream: true\n")
+        config = self.home / "profiles/field_service/config.yaml"
+        config.parent.mkdir(parents=True)
+        config.write_text("{}\n")
+        self.database = self.home / "kanban.db"
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("CREATE TABLE tasks (id TEXT, status TEXT)")
+            db.execute("INSERT INTO tasks VALUES ('prior-incident', 'archived')")
+        self.prior_board = self.database.read_bytes()
+        self.enterContext(patch.object(runtime_sources, "capture_runtime", side_effect=lambda *a, **_: a[2]))
+        self.enterContext(patch.object(dashboard, "capture_runtime", side_effect=lambda *a, **_: a[2]))
+        self.enterContext(patch.object(dashboard, "_capture_changes", return_value={}))
+        self.enterContext(patch.object(roles, "private_role_directory", side_effect=lambda _: TemporaryDirectory(dir=self.root)))
+
+    def commit(self, contents, message):
+        (self.source / "setting.py").write_text(contents)
+        git(self.source, "add", ".")
+        git(self.source, *MERGE_IDENTITY, "commit", "-m", message)
+        return revision(self.source)
+
+    def pause(self):
+        self.assertEqual(1, field_service.maintain(self.root))
+        incident = dashboard.overview(self.home)["incident"]
+        self.assertEqual((self.local, self.incoming), (incident["local"], incident["incoming"]))
+        self.assertEqual(["setting.py"], incident["files"]["paths"])
+        self.assertTrue(incident["can_prepare"])
+        self.assertEqual(self.local, revision(self.source))
+        self.assertEqual(self.prior_board, self.database.read_bytes())
+        self.assertEqual(self.base, revision(self.source, INSTALLED_REF))
+        return incident
+
+    def prepare(self, incident, response):
+        with patch.object(roles, "fresh_role_chat", return_value=json.dumps(response)) as profile:
+            result = dashboard.prepare_reconciliation(self.home, {"incident": incident["id"]})
+        args, kwargs = profile.call_args
+        self.assertEqual("field_service", args[0])
+        self.assertEqual("", kwargs["toolsets"])
+        self.assertEqual("0", args[3]["HERMES_ENABLE_PROJECT_PLUGINS"])
+        self.assertEqual(self.prior_board, self.database.read_bytes())
+        self.assertEqual(self.local, revision(self.source))
+        self.assertEqual(self.base, revision(self.source, INSTALLED_REF))
+        return result
+
+    def test_scheduled_conflict_is_deduplicated_and_confirmed_pull_adopts_candidate(self):
+        incident = self.pause()
+        unchanged = (self.home / conflicts.INCIDENT).read_bytes()
+        with patch.object(roles, "fresh_role_chat") as profile:
+            self.pause()
+            profile.assert_not_called()
+        self.assertEqual(unchanged, (self.home / conflicts.INCIDENT).read_bytes())
+        before_candidate = dashboard.preview(self.home, "pull")
+        text = "def setting():\n    return 'local and incoming'\n"
+        self.assertEqual({"prepared": True}, self.prepare(incident, {"setting.py": text}))
+        prepared = dashboard.overview(self.home)["incident"]["candidate"]
+        self.assertIn("+    return 'local and incoming'", prepared["incoming"])
+        self.pause()
+        self.assertEqual(prepared, dashboard.overview(self.home)["incident"]["candidate"])
+        fresh = dashboard.preview(self.home, "pull")
+        self.assertEqual(prepared["head"], fresh["candidate"])
+        with self.assertRaises(Conflict):
+            dashboard.apply(self.home, "pull", {"version": before_candidate["version"], "confirmed": True})
+        self.assertFalse((self.root / "install-receipt").exists())
+        result = dashboard.apply(self.home, "pull", {"version": fresh["version"], "confirmed": True})
+        self.assertEqual(prepared["head"], result["installed"])
+        self.assertEqual(result["installed"], revision(self.source, INSTALLED_REF))
+        self.assertEqual([self.local, self.incoming],
+                         git(self.source, "show", "-s", "--format=%P", result["installed"]).stdout.split())
+        self.assertEqual(text, (self.source / "setting.py").read_text())
+        self.assertIsNone(conflicts.current(self.home))
+        self.assertEqual(self.prior_board, self.database.read_bytes())
+
+    def test_ambiguous_stale_and_invalid_proposals_remain_on_the_profile(self):
+        incident = self.pause()
+        with self.assertRaises(Conflict):
+            dashboard.prepare_reconciliation(self.home, {"incident": "different"})
+        self.assertEqual({"prepared": False}, self.prepare(incident, {}))
+        self.assertIn("operator resolution", dashboard.overview(self.home)["incident"]["problem"])
+        self.assertEqual({"prepared": False}, self.prepare(incident, {"setting.py": "def broken("}))
+        self.assertIn("invalid file resolution", dashboard.overview(self.home)["incident"]["problem"])
+        self.assertIsNone(dashboard.preview(self.home, "pull")["candidate"])
+        self.assertFalse((self.root / "install-receipt").exists())
+
+    def test_upstream_only_publishes_prepared_candidate_under_confirmed_push(self):
+        self.settings.write_text("upstream: true\n")
+        incident = self.pause()
+        run_git = dashboard.git
+
+        def app_remote(checkout, *args, **kwargs):
+            if args[:2] == ("remote", "get-url"):
+                return SimpleNamespace(stdout=f"https://github.com/{PUBLICATION_REPOSITORY}.git\n")
+            return run_git(checkout, *args, **kwargs)
+
+        with patch.object(dashboard, "git", side_effect=app_remote):
+            result = self.prepare(incident, {"setting.py": "def setting():\n    return 'local and incoming'\n"})
+            self.assertTrue(result["prepared"])
+            preview = dashboard.preview(self.home, "push")
+            with patch.object(dashboard, "publish_pull_request", return_value={"draft": "fixture"}) as publish:
+                result = dashboard.apply(self.home, "push", {"version": preview["version"], "confirmed": True})
+            self.assertEqual({"draft": "fixture"}, result)
+            self.assertTrue(publish.call_args.kwargs["draft_only"])
+            published = publish.call_args.args[3]
+            self.assertEqual("def setting():\n    return 'local and incoming'\n",
+                             git(self.source, "show", published + ":setting.py").stdout)
+        self.assertEqual(self.local, revision(self.source))
+        self.assertEqual(self.base, revision(self.source, INSTALLED_REF))
+        self.assertFalse((self.root / "install-receipt").exists())
+        self.assertEqual(self.prior_board, self.database.read_bytes())

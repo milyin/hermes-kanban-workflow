@@ -270,11 +270,13 @@ Use the card’s Worker links section to point the worker at the current task. P
 Setup asks whether to enable each Field Service direction. Both default to off. If either is enabled, setup installs the `field_service` profile. The schedule proxy runs maintenance every five minutes. Run `./update.sh` from the installation directory to run the enabled operations and synchronize the project branch immediately.
 
 - **Upstream** captures edits to managed profile prompts, skill packages, plugins, and shared code. Field Service reviews the changes and writes a title and description. The script opens or updates a draft PR in `milyin/hermes-kanban-workflow` using the host’s Git and GitHub CLI credentials. Sign in with an account that can push a branch and open a PR on the repository.
-- **Downstream** merges the upstream branch and local managed edits, then installs the result. If Git reports a conflict, Field Service tries to combine independent text edits. If changes overlap or Git cannot safely combine the files, Field Service leaves the active workflow in place and creates a Needs You card on the project board. Retries reuse that card for the same pair of commits. Restart the gateway after active runs finish if the refresh calls for it.
+- **Downstream** merges the upstream branch and local managed edits, then installs the result. Field Service first tries to combine independent text edits. An unresolved conflict pauses the update and appears on **Workflow → Profiles → Field Service** with its revisions and affected files. Retries with the same inputs retain that incident and any prepared candidate. Restart the gateway after active runs finish if the refresh calls for it.
 
 To change directions, rerun `.hermes-local/kanban-workflow/source/install.sh init` from the installation directory. Once the profile is installed, you can also set `upstream` and `downstream` to `true` or `false` in `.hermes-local/kanban-workflow/field-service.yaml`.
 
-The decision card gives three ways to proceed. Reconcile the edits and retry `./update.sh`, add a rule in the project workflow prompt to retain selected local files, or turn off both Field Service directions. To retain local files for future merges, put their source paths or glob patterns in the front matter of `.hermes-kanban-project-workflow/field_service/prompt.md`.
+On the Field Service page, choose **Prepare with Field Service** to send the conflicting managed text files to its model. Field Service replays the merge in a disposable checkout, validates the proposed file resolutions, and shows the candidate's changes to the conflicting files against both parents. Inspect the proposal and use a fresh **Pull** or **Push** preview to confirm installation or publication under the configured direction. Each scheduled pass continues to use the ordinary deterministic rules. Project cards and Coordinator routing are for project work.
+
+Conflicts involving unsupported file types, an unfinished source merge, ambiguous behavior, or a stale proposal require operator action on the Field Service page. Resolve the edits locally and retry `./update.sh`, or configure an explicit local retention rule. To retain local files for future merges, put their source paths or glob patterns in the front matter of `.hermes-kanban-project-workflow/field_service/prompt.md`.
 
 ```yaml
 ---
@@ -468,13 +470,15 @@ direction in `kanban-workflow/field-service.yaml` and confirmation of a fresh
 preview.
 
 - **Pull** fetches and reconciles the configured inbound revision and reads
-  back the installed commit. Resolve any reported conflict in the source
-  checkout, then get a new preview.
+  back the installed commit. With a prepared reconciliation, confirm the
+  preview for its exact candidate and input revisions.
 - **Push** uses the deployment GitHub App to publish the managed changes to
   the installation branch and verify a draft pull request. If another writer
   changes the branch after preview, get a fresh preview and confirm again. The draft stays
-  subject to normal independent review and release checks. If the local
-  source is behind the base, reconcile it before previewing another push.
+  subject to independent review in the upstream repository. A matching
+  prepared reconciliation can supply the candidate while the local source
+  is behind the base. The publication confirmation retains the configured
+  GitHub App and remote branch checks.
 
 ## Profile turn history
 

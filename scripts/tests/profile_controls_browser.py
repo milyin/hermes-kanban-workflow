@@ -316,13 +316,23 @@ def field_checks(browser, base, token, home, fixture):
     assert not git(source, "status", "--porcelain")
     assert not git(remote, "for-each-ref", "refs/heads/hermes-local")
 
-    # Simulate the fixture operator reconciling changes before resubmitting.
-    git(source, "reset", "--hard", baseline)
+    browser.expect("Conflicting files (1)")
+    incident = api()["incident"]
+    operation(base, None, url + "/reconcile", method="POST", status=401, data={"incident": incident["id"]})
+    browser.click("Prepare with Field Service")
+    browser.expect("Prepared reconciliation")
+    candidate = api()["incident"]["candidate"]["head"]
+    assert git(source, "rev-parse", INSTALLED_REF) == baseline
+    assert not git(remote, "for-each-ref", "refs/heads/hermes-local")
     browser.click("Pull")
     browser.expect("Confirm pull")
+    browser.expect("Uses prepared reconciliation " + candidate)
     browser.click("Confirm pull")
-    browser.expect("Installed " + inbound)
-    assert git(source, "rev-parse", INSTALLED_REF) == inbound
+    browser.expect("Installed " + candidate)
+    assert git(source, "rev-parse", INSTALLED_REF) == candidate
+    assert git(source, "rev-parse", "HEAD^2") == inbound
+    assert (source / "field-demo.txt").read_text() == "value = installation and inbound\n"
+    assert api()["incident"] is None
     assert not git(remote, "for-each-ref", "refs/heads/hermes-local")
     assert "Synthetic updated custom SOUL" in (home / "profiles/custom-audit/SOUL.md").read_text()
 
@@ -354,8 +364,8 @@ def field_checks(browser, base, token, home, fixture):
     assert receipt["draft"] and SECRET not in receipt["body"]
     head = git(remote, "rev-parse", "refs/heads/hermes-local/fixture")
     assert receipt["head"]["sha"] == head
-    assert git(source, "rev-parse", "HEAD") == inbound
-    assert git(source, "rev-parse", INSTALLED_REF) == inbound
+    assert git(source, "rev-parse", "HEAD") == candidate
+    assert git(source, "rev-parse", INSTALLED_REF) == candidate
     assert git(remote, "rev-parse", "refs/heads/main") == inbound
 
     browser.click("Push")

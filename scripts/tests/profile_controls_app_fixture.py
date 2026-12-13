@@ -30,6 +30,16 @@ if Path(script).name == "dashboard_profiles.py" and arguments[:1] == ["run"]:
 
     roles.fresh_role_chat = trace_launch
 
+if Path(script).name == "dashboard_profiles.py" and arguments[:3] == ["apply", "field_service", "reconcile"]:
+    import roles
+
+    def reconcile(profile, context, prompt, env, *, toolsets, timeout):
+        assert profile == "field_service" and toolsets == ""
+        assert "field-demo.txt" in prompt and "value = installation" in prompt and "value = inbound" in prompt
+        return json.dumps({"field-demo.txt": "value = installation and inbound\n"})
+
+    roles.fresh_role_chat = reconcile
+
 if Path(script).name == "dashboard_profiles.py" and (root / "synthetic-app-remote").exists():
     import dashboard_field_service
     import github_app

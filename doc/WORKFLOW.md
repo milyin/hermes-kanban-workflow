@@ -15,6 +15,10 @@ The configured tactical `cards` element reconciles prioritized issues and depend
 
 The Developer and Reviewer each run the worker named after their assigned profile. The launcher gets the agent, model, and prompt from that profile’s project settings and applies system defaults for omitted values. [Worker settings](PROJECT.md#configure-named-workers)
 
+## Shared workflow maintenance
+
+The project board and its roles own project work. Field Service owns maintenance of the installed workflow and publication to the shared workflow repository. Field Service records maintenance conflicts and proposals in its deployment-local state and requests operator action through its profile page. The shared upstream PR is the review record for a published maintenance draft. [Field Service operations](PROJECT.md#maintain-the-installed-workflow)
+
 ## Card links and worker results
 
 The Hermes gateway claims and dispatches eligible Developer cards and Reviewer handoffs. Hermes waits for prerequisites, and Triage stays parked until an operator explicitly moves a card.

@@ -725,6 +725,21 @@
       }
     }
 
+    async function reconcile() {
+      setBusy(true);
+      setError(null);
+      setResult(null);
+      setPreview(null);
+      try {
+        await request(target + "/reconcile", "POST", { incident: state.incident.id });
+      } catch (error) {
+        setError(error.message);
+      } finally {
+        await refresh();
+        setBusy(false);
+      }
+    }
+
     return h("section", { className: "space-y-2 rounded border p-3", "aria-label": "Field Service" },
       h("h3", { className: "font-medium" }, "Field Service"),
       state && h(SDK.React.Fragment, null,
@@ -736,6 +751,24 @@
         h(ChangedPaths, { label: "Committed source changes", data: state.local }),
         h(ChangedPaths, { label: "Installed runtime edits", data: state.runtime }),
         state.conflicts.count > 0 && h(ChangedPaths, { label: "Conflicts", data: state.conflicts }),
+        state.incident && h("div", { className: "space-y-2 rounded border p-3", "aria-label": "Field Service conflict" },
+          h("p", { className: "break-all text-sm" }, "Paused reconciliation between ",
+            h("code", null, state.incident.local), " and ", h("code", null, state.incident.incoming)),
+          h(ChangedPaths, { label: "Conflicting files", data: state.incident.files }),
+          state.incident.problem && h("p", { role: "alert" }, state.incident.problem),
+          state.incident.candidate
+            ? h(SDK.React.Fragment, null,
+              h("p", { role: "status", className: "break-all" }, "Prepared reconciliation ",
+                h("code", null, state.incident.candidate.head)),
+              [["local", "Changes against local"], ["incoming", "Changes against incoming"]].map(([key, label]) =>
+                h("details", { key }, h("summary", null, label),
+                  h("pre", { className: "overflow-auto text-xs" }, state.incident.candidate[key] || "No changes in the conflicting files."))))
+            : state.incident.can_prepare && h(SDK.React.Fragment, null,
+              h("p", { className: "text-sm" }, "Send the conflicting managed files to the Field Service model for a proposal."),
+              h("button", { type: "button", className: buttonClass, disabled: busy, onClick: reconcile },
+                "Prepare with Field Service")),
+          !state.incident.candidate && !state.incident.can_prepare &&
+            h("p", { className: "text-sm" }, "Resolve the current source conflict or retry with the current revisions.")),
         h("div", { className: "flex gap-2" }, ["pull", "push"].map((action) =>
           h("button", { key: action, type: "button", className: buttonClass, disabled: busy || !state.allowed[action],
             onClick: () => prepare(action) }, action === "pull" ? "Pull" : "Push")),
@@ -747,6 +780,8 @@
         h("p", null, preview.target + " · " + preview.source_branch + " → " + preview.branch),
         h("p", { className: "break-all text-sm" }, "Incoming base ", h("code", null, preview.upstream),
           " · Remote target ", h("code", null, preview.remote_head || "New branch")),
+        preview.candidate && h("p", { className: "break-all text-sm" },
+          "Uses prepared reconciliation ", h("code", null, preview.candidate)),
         h(ChangedPaths, { label: "Installed runtime edits", data: preview.runtime }),
         h("button", { type: "button", className: buttonClass, disabled: busy, onClick: apply },
           preview.action === "pull" ? "Confirm pull" : "Confirm push"),
