@@ -1,6 +1,6 @@
 """Run GitHub Copilot CLI with an isolated home and native shell sandbox."""
 
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -249,7 +249,7 @@ def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, privat
 
 
 def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
-                 schema, timeout, host_mode, role=None, effort=None, on_launch=None):
+                 schema, timeout, host_mode, role=None, effort=None, on_launch=None, wait_for_startup=False):
     unsafe = policy is None
     native_sandbox = not unsafe and not host_mode
     if unsafe:
@@ -321,7 +321,8 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
             remaining_worker_time(deadline)
             with ExitStack() as running:
                 # The CLI version probe also starts the provider binary.
-                with admit_startup() if role else nullcontext():
+                with admit_startup(wait_until=deadline if correction or wait_for_startup else None):
+                    remaining_worker_time(deadline)
                     if binary is None:
                         binary = check_cli(probe_env, token, native_sandbox=native_sandbox,
                                            network_enabled=native_sandbox and policy["network"]["enabled"])
@@ -386,7 +387,7 @@ def preflight_copilot(model, *, policy, private_paths, environment, token, host_
             try:
                 raw = _run_copilot(workspace, instruction, model, run_dir, lease, policy=policy,
                                    private_paths=private_paths, environment=isolated_environment(environment, github=False),
-                                   token=token, schema=schema, timeout=90, host_mode=host_mode)
+                                   token=token, schema=schema, timeout=90, host_mode=host_mode, wait_for_startup=True)
             except WorkflowError as error:
                 # Setup removes its temporary diagnostics, so avoid references to that log.
                 message = str(error).removesuffix(f" See {run_dir / 'copilot.log'}")

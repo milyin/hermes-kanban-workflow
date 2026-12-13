@@ -10,6 +10,7 @@ import copilot_runner
 import host_admission
 import kanban
 import worker
+import worker_contract
 from codex_session import WorkflowError
 from worker_sandbox import DEFAULT_POLICY
 
@@ -28,9 +29,14 @@ class HostAdmissionTest(unittest.TestCase):
         stack.enter_context(patch.dict(os.environ, {}, clear=True))
         stack.enter_context(patch.object(host_admission, "startup_lock_path", return_value=self.root / "startup.lock"))
         self.clock = stack.enter_context(patch.object(host_admission, "time", Mock()))
+        stack.enter_context(patch.object(worker_contract, "time", self.clock))
         self.clock.monotonic.return_value = 100
+        self.clock.sleep.side_effect = self.advance_clock
         self.metrics_original = host_admission.memory_metrics
         self.metrics = stack.enter_context(patch.object(host_admission, "memory_metrics", return_value=(4096, 0)))
+
+    def advance_clock(self, seconds):
+        self.clock.monotonic.return_value += seconds
 
     def test_startup_is_serialized_and_followed_by_a_settling_window(self):
         with host_admission.admit_startup() as launched:
@@ -137,6 +143,80 @@ class HostAdmissionTest(unittest.TestCase):
             probe.assert_called_once()
             spawn.assert_called_once()
         self.assertEqual("synthetic work", saved_work.read_text())
+
+    def test_preflight_refuses_before_probe_or_spawn_under_sustained_pressure(self):
+        self.metrics.return_value = (64, 89)
+        with patch.object(copilot_runner, "time", self.clock), \
+                patch.object(copilot_runner, "check_cli") as probe, \
+                patch.object(copilot_runner.subprocess, "Popen") as spawn, \
+                self.assertRaises(host_admission.HostResourcePressure) as refused:
+            copilot_runner.preflight_copilot("model", policy=DEFAULT_POLICY, private_paths=(),
+                                            environment={}, token="synthetic-token")
+        probe.assert_not_called()
+        spawn.assert_not_called()
+        self.assertEqual("available_mib", refused.exception.result["failed_threshold"]["metric"])
+        self.assertEqual(100 + host_admission.MAX_STARTUP_WAIT, self.clock.monotonic())
+        self.assertGreater(self.metrics.call_count, 1)
+
+    def test_codex_corrects_immediate_result_in_the_same_thread_after_fresh_metrics(self):
+        args = SimpleNamespace(run_id=2, worker="reviewer")
+        client = Mock(permission_profile="managed")
+        client.open_thread.return_value = "same-thread"
+        client.start_turn.side_effect = ("original", "correction")
+        client.completed = {"original": {"status": "completed"}, "correction": {"status": "completed"}}
+        client.messages = {"original": "malformed", "correction": '{"status":"approved","links":null,"reason":null}'}
+        self.metrics.side_effect = [(4096, 0), (64, 89), (4096, 0)]
+        with patch.object(worker, "time", self.clock), \
+                patch.object(worker, "codex_permissions", return_value=({"permissions": "managed"}, ())), \
+                patch.object(worker, "app_server", return_value=nullcontext((client, self.root / "socket"))) as server, \
+                patch.object(worker, "wait_for_handoff", return_value=False):
+            result, _ = worker.codex_turn(args, "reviewer", self.root, self.root, self.root, Mock(), "model",
+                                          "synthetic instruction", {}, DEFAULT_POLICY, None, False, False)
+        self.assertEqual("approved", result["status"])
+        server.assert_called_once()
+        client.open_thread.assert_called_once()
+        first, second = client.start_turn.call_args_list
+        self.assertEqual("synthetic instruction", first.args[2])
+        self.assertIn("Re-emit only", second.args[2])
+        self.assertNotIn("synthetic instruction", second.args[2])
+        self.assertEqual(3, self.metrics.call_count)
+        self.assertGreater(self.clock.monotonic(), 100 + host_admission.SETTLE_SECONDS)
+
+    def test_copilot_corrects_immediate_result_in_the_same_private_session(self):
+        workspace = self.root / "checkout"
+        workspace.mkdir()
+        process = Mock(returncode=0)
+        process.communicate.side_effect = [
+            (b"malformed", b""),
+            (b'{"status":"blocked","links":null,"reason":"corrected"}', b""),
+        ]
+        with patch.object(copilot_runner, "time", self.clock), \
+                patch.object(copilot_runner, "check_cli", return_value="synthetic-copilot") as probe, \
+                patch.object(copilot_runner, "require_managed_sandbox"), \
+                patch.object(copilot_runner, "signal_group"), \
+                patch.object(copilot_runner.subprocess, "Popen", return_value=nullcontext(process)) as spawn:
+            result, _ = copilot_runner.run_copilot(workspace, "synthetic instruction", "model", self.root, Mock(),
+                                                  policy=DEFAULT_POLICY, private_paths=(), environment={},
+                                                  token="synthetic-token", role="developer")
+        self.assertEqual("corrected", result["reason"])
+        probe.assert_called_once()
+        first, second = spawn.call_args_list
+        original, correction = first.args[0], second.args[0]
+        session = next(arg.removeprefix("--session-id=") for arg in original if arg.startswith("--session-id="))
+        self.assertIn(f"--resume={session}", correction)
+        self.assertIn("synthetic instruction", original[-1])
+        self.assertIn("Re-emit only", correction[-1])
+        self.assertNotIn("synthetic instruction", correction[-1])
+        self.assertEqual(first.kwargs["env"]["COPILOT_HOME"], second.kwargs["env"]["COPILOT_HOME"])
+        self.assertEqual(2, self.metrics.call_count)
+        self.assertGreaterEqual(self.clock.monotonic(), 100 + host_admission.SETTLE_SECONDS)
+
+    def test_admission_wait_respects_the_shorter_turn_deadline(self):
+        self.metrics.return_value = (64, 89)
+        with self.assertRaises(host_admission.HostResourcePressure):
+            with host_admission.admit_startup(wait_until=102):
+                self.fail("A correction was admitted under pressure")
+        self.assertEqual(102, self.clock.monotonic())
 
 
 @unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")

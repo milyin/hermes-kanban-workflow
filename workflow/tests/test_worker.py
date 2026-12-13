@@ -95,7 +95,7 @@ class WorkerContractTest(unittest.TestCase):
                 parse_result(raw, "reviewer")
 
 
-@patch("worker.admit_startup", lambda: nullcontext(lambda: None))
+@patch("worker.admit_startup", lambda **_: nullcontext(lambda: None))
 class WorkerRunTest(unittest.TestCase):
     def test_host_pressure_deferral_finishes_history_and_replays_its_receipt(self):
         with TemporaryDirectory() as temporary:

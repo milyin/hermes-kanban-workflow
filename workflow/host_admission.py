@@ -14,6 +14,7 @@ from kanban import load, lock, save
 
 PRESSURE_STATUS = "host_resource_pressure"
 SETTLE_SECONDS = 5
+MAX_STARTUP_WAIT = 15
 
 
 class HostResourcePressure(Exception):
@@ -59,7 +60,27 @@ def startup_lock_path():
 
 
 @contextmanager
-def admit_startup():
+def admit_startup(*, wait_until=None):
+    """Optionally wait for admission within the caller's existing turn budget."""
+    if wait_until is not None:
+        wait_until = min(wait_until, time.monotonic() + MAX_STARTUP_WAIT)
+    with ExitStack() as stack:
+        while True:
+            try:
+                release = stack.enter_context(_startup_attempt())
+                break
+            except HostResourcePressure:
+                if wait_until is None:
+                    raise
+                remaining = wait_until - time.monotonic()
+                if remaining <= 0:
+                    raise
+                time.sleep(min(1, remaining))
+        yield release
+
+
+@contextmanager
+def _startup_attempt():
     """Hold the host lock until startup is acknowledged, then allow time for memory to settle."""
     with ExitStack() as stack:
         path = startup_lock_path()

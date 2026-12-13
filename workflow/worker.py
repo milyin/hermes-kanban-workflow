@@ -186,7 +186,7 @@ def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruct
             return client.messages.get(turn_id)
 
         def retry(prompt):
-            with admit_startup():
+            with admit_startup(wait_until=deadline):
                 correction = start(prompt)
             # The previous handoff closed attachment while its response was validated.
             with lock(directory / "join.lock"):
