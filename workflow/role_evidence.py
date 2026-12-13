@@ -1,4 +1,4 @@
-"""Verify PR delivery and perform guarded Kanban release actions."""
+"""Verify delivery evidence and perform guarded Kanban release actions."""
 # Copyright (c) 2026
 
 import argparse
@@ -9,16 +9,19 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 from types import SimpleNamespace
 from urllib.parse import quote
 
 from codex_session import WorkflowError
+from field_service_settings import PROFILE as FIELD_SERVICE_PROFILE
 from kanban import (board_comment, board_event, board_write, card_dir, emit, hermes_home, load, lock,
                     read_intake, references_db, save, workprompt_repository)
 from references import add_references
-from repository import PR_PATTERN, command, github_repo
+from repository import PR_PATTERN, command, git, github_repo
 from roles import MARKER, card_id, implementation_handoff, kanban, last_event, policy, show, workflow_code
 from worker_contract import card_links
 
@@ -540,6 +543,98 @@ def conflict_handoff(args):
     }
 
 
+def archived_field_service_handoff(database, home, args):
+    from hermes_cli import kanban_db as board
+
+    # Native read helpers on a single snapshot, without the writable connection
+    # bootstrap. This remains a diagnostic until Hermes owns the transition.
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        task = board.get_task(db, args.card)
+        if (task is None or task.status != "archived" or not task.completed_at
+                or task.claim_lock or task.claim_expires or task.worker_pid or task.current_run_id):
+            raise WorkflowError("Expected a settled Archived card")
+        key = re.fullmatch(r"field-service-merge:([0-9a-f]{40}):([0-9a-f]{40})", task.idempotency_key or "")
+        links = card_links(task.body)
+        if (task.created_by != FIELD_SERVICE_PROFILE or not key or links["issues"] != [args.issue]
+                or task.workspace_kind != "scratch"):
+            raise WorkflowError("Card does not identify the original Field Service incident")
+        if task.title.startswith(MARKER) or task.scheduled_until or task.block_kind:
+            raise WorkflowError("The archived card carries a hold")
+        if task.completion_contract != "local-only" or links["pull_requests"]:
+            raise WorkflowError("PR release work is outside archived local-only preflight")
+        local, previous = key.groups()
+        if (args.local != local or not SHA.fullmatch(args.upstream) or args.upstream in {local, previous}):
+            raise WorkflowError("Expected the original installed revision and a changed upstream revision")
+
+        runs = board.list_runs(db, task.id)
+        events = board.list_events(db, task.id)
+        if not runs or any(run.ended_at is None for run in runs):
+            raise WorkflowError("The card has no settled run history")
+        if any((run.metadata or {}).get(name) for run in runs
+               for name in ("pr_url", "pull_requests", "approved_prs", "evidence_draft")):
+            raise WorkflowError("PR release work is outside archived local-only preflight")
+        review = max(runs, key=lambda run: run.id)
+        disposition = [event for event in events if event.kind in {
+            "review_requested", "changes_requested", "completed", "archived", "review_reopened",
+        }]
+        if (len(disposition) < 3 or [event.kind for event in disposition[-3:]]
+                != ["review_requested", "completed", "archived"]
+                or review.id != args.review_run or review.outcome != "completed"
+                or disposition[-2].run_id != review.id):
+            raise WorkflowError("The pinned independent verdict is stale or ambiguous")
+        request, completion, _ = disposition[-3:]
+        route = request.payload or {}
+        handoff = next((run for run in runs if run.id == request.run_id), None)
+        claims = [event for event in events if event.kind == "claimed" and event.run_id == review.id]
+        if (handoff is None or handoff.id >= review.id or handoff.outcome not in {"review", "review_requested"}
+                or not handoff.profile or not review.profile or handoff.profile == review.profile
+                or (route.get("implementer"), route.get("reviewer")) != (handoff.profile, review.profile)
+                or task.assignee != review.profile or len(claims) != 1
+                or not request.id < claims[0].id < completion.id
+                or (claims[0].payload or {}).get("source_status") != "review"):
+            raise WorkflowError("The original implementer or independent reviewer is ambiguous")
+
+        attachments = {item.id: item for item in board.list_attachments(db, task.id)}
+        verified = {}
+        for selector, digest in args.evidence:
+            item = attachments.get(int(selector))
+            if (item is None or item.id in verified or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                    or not attachment_matches(vars(item), {"sha256": digest, "size": item.size}, home)):
+                raise WorkflowError("The pinned prior evidence is missing, changed, or ambiguous")
+            verified[item.id] = digest
+    return {"card": task.id, "issue": args.issue, "local": local, "previous_upstream": previous,
+            "upstream": args.upstream, "implementer": handoff.profile, "reviewer": review.profile,
+            "review_run": review.id, "evidence": verified}
+
+
+def field_service_preflight(args):
+    manifest = policy()
+    scope = SimpleNamespace(card=args.card, board=manifest["board"], run_id=None)
+    receipt = archived_field_service_handoff(references_db(scope), hermes_home(), args)
+    if git(args.replay, "merge-base", receipt["previous_upstream"], args.upstream) != receipt["previous_upstream"]:
+        raise WorkflowError("Upstream is not a descendant of the original incident revision")
+    # merge-tree writes trees/blobs even for conflicts. Route its writes outside
+    # the replay repository as well as outside the installation.
+    objects = git(args.replay, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    with TemporaryDirectory() as output:
+        env = {**os.environ, "GIT_OBJECT_DIRECTORY": output, "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects,
+               "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
+        for upstream in (receipt["previous_upstream"], args.upstream):
+            result = subprocess.run(
+                ["git", "-C", str(args.replay), "merge-tree", "--write-tree", "--name-only", args.local, upstream],
+                env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90,
+            )
+            if result.returncode == 0:
+                raise WorkflowError(f"No reproduced Field Service conflict against {upstream}")
+            if result.returncode != 1 or not SHA.fullmatch(result.stdout.split("\n", 1)[0]):
+                raise WorkflowError(f"git merge-tree against {upstream}: {result.stderr.strip() or result.stdout.strip()}")
+    return {"status": "blocked",
+            "reason": "Hermes needs a guarded native Archived-to-implementation continuation",
+            "preflight": receipt}
+
+
 def resume_stack(args):
     from kanban import verified_stack_base
 
@@ -666,7 +761,7 @@ def parser():
     actions = cli.add_subparsers(dest="action", required=True)
     for name, handler in (("merge", merge), ("archive", archive), ("rework-conflict", conflict_handoff),
                           ("notify-merges", notify_merges), ("resume-stack", resume_stack),
-                          ("evidence-only", queue_evidence)):
+                          ("evidence-only", queue_evidence), ("field-service-preflight", field_service_preflight)):
         action = actions.add_parser(name, allow_abbrev=False)
         action.add_argument("card", type=card_id)
         if name in {"merge", "rework-conflict", "evidence-only"}:
@@ -675,6 +770,14 @@ def parser():
             action.add_argument("--method", choices=("merge", "squash", "rebase"), required=True)
         if name == "evidence-only":
             action.add_argument("head")
+        if name == "field-service-preflight":
+            action.add_argument("issue")
+            action.add_argument("review_run", type=int)
+            action.add_argument("local")
+            action.add_argument("upstream")
+            action.add_argument("replay", type=Path)
+            action.add_argument("--evidence", nargs=2, metavar=("ATTACHMENT_ID", "SHA256"),
+                                action="append", required=True)
         action.set_defaults(handler=handler)
     return cli
 
@@ -689,7 +792,7 @@ def main():
     try:
         result = args.handler(args)
         emit(result)
-    except (WorkflowError, ValueError, OSError, KeyError, RuntimeError, sqlite3.Error) as error:
+    except (WorkflowError, ValueError, OSError, KeyError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired) as error:
         emit({"status": "blocked", "reason": str(error)})
         return 1
     return int(result.get("status") == "blocked")
