@@ -13,8 +13,10 @@ import sys
 from threading import Lock, Thread
 
 if __package__:
+    from .card_attention import MARKER, coordinator_decision
     from .comment_text import plain_comment
 else:
+    from card_attention import MARKER, coordinator_decision
     from comment_text import plain_comment
 
 
@@ -43,7 +45,7 @@ def reopen_conflicted_card(verification, *, actor="workflow"):
                 "SELECT run_id FROM task_events WHERE task_id = ? AND kind = 'completed' ORDER BY id DESC LIMIT 1",
                 (card,),
             ).fetchone()
-            if (task is None or task.status != "done" or task.claim_lock or completion is None
+            if (task is None or task.status != "done" or task.title.startswith(MARKER) or task.claim_lock or completion is None
                     or completion["run_id"] != reviewer_run):
                 raise ValueError("The Done card or its review changed while checking the conflict")
             status = board._landing_status_after_parents(conn, card)
@@ -72,7 +74,8 @@ def requeue_session_restart(verification, *, actor="workflow"):
     with kanban_db_connect.connect_closing(db_path=Path(verification["database"])) as conn:
         task = board.get_task(conn, card)
         run = board.latest_run(conn, card)
-        if (task is None or task.assignee != assignee or task.current_run_id or task.claim_lock
+        if (task is None or task.title.startswith(MARKER) or task.assignee != assignee
+                or task.current_run_id or task.claim_lock
                 or run is None or run.profile != assignee or run.id != verification["run_id"]
                 or run.outcome != verification["outcome"]):
             raise ValueError("The card or its implementation run changed while preparing session recovery")
@@ -321,7 +324,7 @@ def register(context):
 
     context.register_hook("pre_tool_call", verify_review_references)
 
-    def register_card_tool(name, description, fields, handler):
+    def register_card_tool(name, description, fields, handler, *, toolset=DELIVERY_TOOLSET):
         properties = {"task_id": {"type": "string", "pattern": "^t_[0-9a-f]+$"}, **fields}
 
         def handle(args, **_):
@@ -339,8 +342,41 @@ def register(context):
             "type": "object", "additionalProperties": False, "required": list(properties),
             "properties": properties,
         }}
-        context.register_tool(name=name, toolset=DELIVERY_TOOLSET, schema=schema, handler=handle,
-                              default_platforms=["cron"])
+        context.register_tool(name=name, toolset=toolset, schema=schema, handler=handle,
+                              **({"default_platforms": ["cron"]} if toolset == DELIVERY_TOOLSET else {}))
+
+    def apply_coordinator_decision(decision, args):
+        from hermes_constants import get_hermes_home
+
+        if (get_hermes_home().resolve() != profile_home or os.environ.get("HERMES_KANBAN_TASK")
+                or os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT") or dispatcher_task()):
+            raise ValueError("Only the active Coordinator profile can make this decision")
+        scope = invoke("coordination-context")
+        if scope.get("status") == "blocked":
+            return scope
+        if scope.get("profile") != profile:
+            raise ValueError("Only the configured Coordinator profile can make this decision")
+        card = args["task_id"]
+        if not re.fullmatch(r"t_[0-9a-f]+", card):
+            raise ValueError("Supply a Kanban card ID")
+        return coordinator_decision(Path(scope["database"]), card, profile, decision,
+                                    **{key: value for key, value in args.items() if key != "task_id"})
+
+    reason = {"type": "string", "description": "Verified reason for this decision."}
+    register_card_tool("hermes_escalate_to_operator",
+                       "Confirm an operator prerequisite and hold the card for that action. Coordinator only.",
+                       {"action": {"type": "string", "description": "Specific operator decision, permission or action."},
+                        "reason": reason,
+                        "next_step": {"type": "string", "description": "What resumes after the prerequisite is met."}},
+                       lambda args: apply_coordinator_decision("escalate", args), toolset="kanban")
+    register_card_tool("hermes_clear_operator_escalation",
+                       "Record how a confirmed operator prerequisite was resolved. Leaves the lane in place. Coordinator only.",
+                       {"reason": reason}, lambda args: apply_coordinator_decision("clear", args), toolset="kanban")
+    register_card_tool("hermes_resolve_coordinator_attention",
+                       "Record how the current technical alert was routed or resolved. Leaves the lane in place. Coordinator only.",
+                       {"alert_event": {"type": "string", "description": "Event ID from the current Coordinator alert."},
+                        "reason": reason}, lambda args: apply_coordinator_decision("resolve", args), toolset="kanban")
+
 
     def restart_codex(args):
         result = invoke("restart-session", ("--", args["task_id"], args["reason"]))

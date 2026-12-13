@@ -183,6 +183,35 @@ class DashboardSettingsTest(unittest.TestCase):
         self.assertFalse(result["bound"])
         self.assertIsNone(result["routing"]["version"])
 
+    def test_cards_distinguish_technical_alerts_from_operator_actions(self):
+        home, _ = self.install("cards")
+        with closing(sqlite3.connect(home / "kanban.db")) as db, db:
+            db.executescript("""
+                CREATE TABLE tasks (id, title, status, assignee, body, claim_lock, current_run_id,
+                                    last_failure_error, priority, created_at);
+                CREATE TABLE task_events (id, task_id, run_id, kind, payload, created_at);
+                CREATE TABLE task_runs (id, task_id, summary, error, outcome);
+                INSERT INTO tasks VALUES ('t_1', 'COORDINATOR ATTENTION: Fixture', 'blocked', 'developer',
+                                          NULL, NULL, NULL, NULL, 0, 0);
+                INSERT INTO tasks VALUES ('t_2', 'NEEDS YOU: Policy choice', 'triage', NULL,
+                                          NULL, NULL, NULL, NULL, 0, 0);
+            """)
+            db.executemany("INSERT INTO task_events VALUES (?, ?, NULL, ?, ?, 0)", [
+                (1, "t_1", "coordinator_attention", json.dumps({"source": "kanban", "reason": "Fixture busy"})),
+                (2, "t_2", "operator_escalated", json.dumps({"action": "Choose policy", "reason": "Policies conflict",
+                                                            "next_step": "Resume the candidate"})),
+            ])
+        result = json.loads(subprocess.check_output(
+            [sys.executable, "-B", str(home / "kanban-workflow/code/dashboard_cards.py")],
+        ))
+        alert, escalation = result["cards"]
+        self.assertFalse(alert["needs_you"])
+        self.assertEqual({"alert_event": 1, "source": "kanban", "reason": "Fixture busy"},
+                         alert["coordinator_attention"])
+        self.assertTrue(escalation["needs_you"])
+        self.assertEqual("Resume the candidate", escalation["operator_escalation"]["next_step"])
+        self.assertNotIn("coordinator_attention", escalation)
+
     def test_cards_preserve_worker_reason_and_require_explicit_role_approval(self):
         home, _ = self.install("cards")
         (home / "kanban-workflow/default-codex-model").write_text("fixture-default\n")

@@ -8,11 +8,12 @@ import sys
 from types import SimpleNamespace
 
 from board_settings import board_settings
+from card_attention import ALERT, MARKER, RESOLVED, clear_operator_marker
 from card_settings import EFFORTS, ROLES, read_card_settings, settings_path, validate_card_settings
 from codex_session import WorkflowError
 from deployment import board_database, configured_board
 from kanban import CARD_PATTERN, board_event, board_write, emit, hermes_home, load, lock, save, workprompt_repository
-from roles import MARKER, board_action
+from roles import kanban
 from worker_contract import LINK_NAMES, card_links, normalize_links
 from worker_settings import resolve_worker
 
@@ -22,7 +23,9 @@ RELAUNCH = {"blocked", "scheduled", "todo", "triage"}
 CARD_QUERY = f"""
     SELECT t.id, t.title, t.status, t.assignee, t.body, t.claim_lock, t.current_run_id,
            t.last_failure_error, e.kind, e.payload, e.run_id,
-           r.id AS latest_run, r.summary, r.error, r.outcome, review.payload AS review
+           r.id AS latest_run, r.summary, r.error, r.outcome, review.payload AS review,
+           attention.id AS alert_event, attention.kind AS alert_kind, attention.payload AS alert,
+           escalation.id AS escalation_event, escalation.payload AS escalation
     FROM tasks t
     LEFT JOIN task_events e ON e.id = (
         SELECT id FROM task_events WHERE task_id = t.id AND kind IN (
@@ -37,6 +40,14 @@ CARD_QUERY = f"""
     )
     LEFT JOIN task_events review ON review.id = (
         SELECT id FROM task_events WHERE task_id = t.id AND kind = 'review_requested'
+        ORDER BY id DESC LIMIT 1
+    )
+    LEFT JOIN task_events attention ON attention.id = (
+        SELECT id FROM task_events WHERE task_id = t.id AND kind IN ('{ALERT}', '{RESOLVED}')
+        ORDER BY id DESC LIMIT 1
+    )
+    LEFT JOIN task_events escalation ON escalation.id = (
+        SELECT id FROM task_events WHERE task_id = t.id AND kind = 'operator_escalated'
         ORDER BY id DESC LIMIT 1
     )
     WHERE {ACTIVE}
@@ -120,6 +131,10 @@ def card_data(home, board, row):
         "needs_you": row["title"].startswith(MARKER), "links": links_from_body(row["body"]),
         "can_relaunch": can_relaunch(row), "reason": block_reason(scope, row),
     }
+    if data["needs_you"]:
+        data["operator_escalation"] = payload(row["escalation"]) or None
+    elif row["alert_kind"] == ALERT:
+        data["coordinator_attention"] = {"alert_event": row["alert_event"], **payload(row["alert"])}
     try:
         data["configuration"] = read_card_settings(scope)
         data["effective"] = resolved_settings(home, row, data["configuration"])
@@ -181,15 +196,20 @@ def relaunch(scope, database, expected):
             ).fetchall()
             if parents:
                 raise WorkflowError("Unfinished parent cards: " + ", ".join(parent["id"] for parent in parents))
-            title = row["title"].removeprefix(MARKER)
-            db.execute("UPDATE tasks SET status = 'ready', title = ? WHERE id = ?", (title, scope.card))
-            if title != row["title"]:
-                board_event(db, scope.card, "edited", {"fields": ["title"]})
+            clear_operator_marker(db, row, "dashboard")
+            db.execute("UPDATE tasks SET status = 'ready' WHERE id = ?", (scope.card,))
             board_event(db, scope.card, "status", {"status": "ready", "requested_status": "ready"})
             return {"status": "ready"}
     # This is the same native transition used by a drag into Ready for these lanes.
-    task = board_action(SimpleNamespace(action="unblock", card=scope.card, reason="Relaunched from Workflow Cards"))
-    return {"status": task["status"]}
+    kanban("unblock", "--reason=Relaunched from Workflow Cards", "--", scope.card)
+    with board_write(database) as db:
+        task = db.execute("SELECT id, title, status FROM tasks WHERE id = ?", (scope.card,)).fetchone()
+        # Clear only the escalation that was present in the dashboard snapshot.
+        latest = db.execute("SELECT max(id) FROM task_events WHERE task_id = ? AND kind = 'operator_escalated'",
+                            (scope.card,)).fetchone()[0]
+        if task["title"] == row["title"] and latest == row["escalation_event"]:
+            clear_operator_marker(db, task, "dashboard")
+        return {"status": task["status"]}
 
 
 def main():

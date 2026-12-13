@@ -246,6 +246,12 @@
           [card.id, card.status, card.assignee || "Unassigned"].join(" · "))),
       h(CardContent, { className: "space-y-3" },
         links.length > 0 && h("ul", { className: "space-y-1 text-sm" }, links),
+        card.operator_escalation && h("dl", { className: "text-sm space-y-1" },
+          h("dt", { className: "font-medium" }, "Operator action"), h("dd", null, card.operator_escalation.action),
+          h("dt", { className: "font-medium" }, "Why"), h("dd", null, card.operator_escalation.reason),
+          h("dt", { className: "font-medium" }, "What resumes"), h("dd", null, card.operator_escalation.next_step)),
+        card.coordinator_attention?.reason && card.coordinator_attention.reason !== card.reason &&
+          h("p", { className: "text-sm" }, card.coordinator_attention.reason),
         card.reason && h("div", null, h("p", { className: "text-sm font-medium" }, "Block reason"),
           h("pre", { className: "whitespace-pre-wrap break-words rounded border p-2 text-sm" }, card.reason)),
         card.settings_error ? h("p", { role: "alert" }, card.settings_error) :
@@ -268,7 +274,7 @@
     const [error, setError] = useState(null);
     const [status, setStatus] = useState("");
     const [assignee, setAssignee] = useState("");
-    const [needsYou, setNeedsYou] = useState("");
+    const [attention, setAttention] = useState("");
     const [query, setQuery] = useState("");
     const sequence = SDK.React.useRef(0);
 
@@ -298,7 +304,9 @@
     const visible = cards.filter((card) =>
       (!status || card.status === status) &&
       (!assignee || (card.assignee || "(unassigned)") === assignee) &&
-      (!needsYou || card.needs_you === (needsYou === "yes")) &&
+      (!attention || (attention === "operator" && card.needs_you) ||
+        (attention === "coordinator" && card.coordinator_attention) ||
+        (attention === "none" && !card.needs_you && !card.coordinator_attention)) &&
       (card.title + " " + card.id).toLowerCase().includes(query.trim().toLowerCase()));
 
     return h("div", { className: "space-y-3" },
@@ -306,7 +314,8 @@
         select("Status", status, [["", "All statuses"], ...naturalOptions(cards.map((card) => card.status))], setStatus),
         select("Assignee", assignee, [["", "All assignees"],
           ...naturalOptions(cards.map((card) => card.assignee || "(unassigned)"))], setAssignee),
-        select("Needs you", needsYou, [["", "All cards"], ["yes", "Needs you"], ["no", "No flag"]], setNeedsYou),
+        select("Attention", attention, [["", "All cards"], ["operator", "Needs you"],
+          ["coordinator", "Coordinator attention"], ["none", "No flag"]], setAttention),
         h("label", { className: "flex flex-col gap-1 text-sm" }, "Find a card",
           h("input", { className: fieldClass, type: "search", value: query,
             onChange: (event) => setQuery(event.target.value) })),

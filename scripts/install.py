@@ -112,7 +112,7 @@ def configure_native_dispatch(env, home, *, gateway_dispatch=True):
         if current not in {"true", "false"}:
             raise RuntimeError(f"Upgrade Hermes to a runtime with native Kanban dispatch and review settings. "
                                f"Expected a boolean for {key}, got {current!r}.")
-    from roles import preserve_legacy_holds
+    from card_attention import preserve_legacy_holds
 
     # The gateway scans all live boards. Use the native listing with the same archive filter.
     boards = json.loads(probe(env, "hermes", "-p", "default", "kanban", "boards", "list", "--json"))
@@ -123,7 +123,10 @@ def configure_native_dispatch(env, home, *, gateway_dispatch=True):
         if not isinstance(slug, str) or not BOARD_SLUG.fullmatch(slug):
             raise ValueError(f"Hermes returned an invalid live Kanban board slug: {slug!r}")
         try:
-            preserve_legacy_holds(board_database(home, slug))
+            database = board_database(home, slug)
+            if not database.exists():
+                probe(env, "hermes", "-p", "default", "kanban", "--board", slug, "list", "--json")
+            preserve_legacy_holds(database)
         except (OSError, sqlite3.Error, ValueError) as err:
             raise ValueError(f"Cannot enable native Kanban dispatch on board {slug!r}. {err}") from err
     for key, value in settings.items():

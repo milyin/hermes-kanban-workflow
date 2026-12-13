@@ -6,11 +6,13 @@ from functools import partial
 import json
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 
+from card_attention import board_write, record_conflict_attention
 from codex_session import WorkflowError
-from deployment import (UNINSTALLED, configured_board, deployment_home, environment, hermes,
+from deployment import (UNINSTALLED, board_database, configured_board, deployment_home, environment, hermes,
                         installation_lock, source_checkout)
 from field_service_settings import PROFILE, directions
 from github_signature import model_id, signature_line
@@ -113,23 +115,19 @@ def report_conflict(root, home, conflict):
     body = (
         f"{state} The active Hermes workflow is still installed.\n\n"
         f"Local commit `{conflict.local}` and incoming commit `{conflict.target}` conflict.\n\n{files}\n\n"
-        "Choose how to proceed.\n\n"
-        f"1. Resolve the merge in `{source}` while preserving both changes and run `./update.sh` again. "
-        "If the attempted merge was rolled back, either make a local edit that reconciles the changes, "
-        "or make and commit a resolved merge in the source checkout.\n"
-        "2. Add a `keep_local` rule to `.hermes-kanban-project-workflow/field_service/prompt.md` "
-        "to preserve selected installed files during downstream merges, then run `./update.sh`.\n"
-        "3. Set both directions to `false` in `.hermes-local/kanban-workflow/field-service.yaml` "
-        "to stop Field Service.\n"
+        "Route reconciliation through the Coordinator. Prepare and independently review a candidate "
+        f"before applying a change to the installed workflow. Source checkout: `{source}`.\n"
     )
-    if not conflict.aborted:
-        body += "\nFinish or abort the existing Git merge before retrying with new rules."
     key = f"field-service-merge:{conflict.local}:{conflict.target}"
-    result = hermes(root, "kanban", "--board", configured_board(home), "create", "--json",
+    board = configured_board(home)
+    result = hermes(root, "kanban", "--board", board, "create", "--json",
                     "--workspace", "scratch", "--triage", "--completion-contract", "local-only",
                     "--created-by", PROFILE, "--idempotency-key", key, "--body=" + body,
-                    "--", "NEEDS YOU: Resolve a Field Service workflow merge", capture=True)
-    print(f"Field Service merge decision card: {json.loads(result)['id']}")
+                    "--", "Reconcile a Field Service workflow merge", capture=True)
+    card = json.loads(result)["id"]
+    with board_write(board_database(home, board)) as db:
+        record_conflict_attention(db, card, key, conflict.local, conflict.target)
+    print(f"Field Service conflict routed to the Coordinator on {card}")
 
 
 def prepare_project_publication(home, checkout, branch, head, previous):
@@ -196,7 +194,7 @@ def main():
     args = parser.parse_args()
     try:
         return maintain(args.deployment_root.resolve(strict=True), args.approve_command)
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
         print(f"Field Service failed: {error}", file=sys.stderr)
         return 1
 

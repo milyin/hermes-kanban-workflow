@@ -18,6 +18,24 @@ function resolve() {
     { cwd: join(fixture.home, "kanban-workflow/code"), encoding: "utf8" }));
 }
 
+async function checkCards(page) {
+  await page.getByRole("tab", { name: "Cards" }).click();
+  await page.getByText("Synthetic active turn", { exact: true }).waitFor();
+  const attention = page.getByRole("combobox", { name: "Attention", exact: true });
+  const technical = page.getByText("COORDINATOR ATTENTION: Synthetic recovery", { exact: true });
+  const operator = page.getByText("NEEDS YOU: Synthetic policy choice", { exact: true });
+  await attention.selectOption("coordinator");
+  await technical.waitFor();
+  await page.getByText("Synthetic fixture unavailable", { exact: true }).waitFor();
+  assert.equal(await operator.count(), 0);
+  await attention.selectOption("operator");
+  await operator.waitFor();
+  await page.getByText("Select a policy", { exact: true }).waitFor();
+  await page.getByText("Synthetic policy options conflict", { exact: true }).waitFor();
+  await page.getByText("Resume the synthetic review", { exact: true }).waitFor();
+  assert.equal(await technical.count(), 0);
+}
+
 async function main() {
   const browser = await chromium.launch({ executablePath: process.argv[3] });
   try {
@@ -29,6 +47,11 @@ async function main() {
       }
     });
     page.setDefaultTimeout(15000);
+    if (process.argv.includes("--cards-only")) {
+      await page.goto(fixture.url + "/workflow");
+      await checkCards(page);
+      return;
+    }
     assert.equal((await fetch(fixture.url + endpoint)).status, 401);
     const unauth = await fetch(fixture.url + endpoint, { method: "PUT", body: "{}" });
     assert.equal(unauth.status, 401);
@@ -94,8 +117,7 @@ async function main() {
     assert.deepEqual(resolve(), ["reviewer", fixture.originalPrompt]);
     assert.equal(existsSync(join(fixture.checkout, "board.yaml")), false);
 
-    await page.getByRole("tab", { name: "Cards" }).click();
-    await page.getByText("Synthetic active turn", { exact: true }).waitFor();
+    await checkCards(page);
   } finally {
     await browser.close();
   }

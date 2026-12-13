@@ -309,6 +309,8 @@ class NativeDispatchSettingsTest(unittest.TestCase):
         def probe(env, *command):
             if command == ("hermes", "-p", "default", "kanban", "boards", "list", "--json"):
                 return '[{"slug":"default"}]'
+            if command == ("hermes", "-p", "default", "kanban", "--board", "default", "list", "--json"):
+                return "[]"
             executable, flag, profile, config, action, key, value = command
             self.assertEqual(("hermes", "-p", "default", "config"), (executable, flag, profile, config))
             if action == "set":
@@ -319,11 +321,13 @@ class NativeDispatchSettingsTest(unittest.TestCase):
 
         expected = {"kanban.auto_decompose": "false", "kanban.review_dispatch": "true",
                     "kanban.dispatch_in_gateway": "true", "kanban.max_spawn": "4"}
-        with patch.object(install, "probe", side_effect=probe):
+        with patch.object(install, "probe", side_effect=probe), \
+                patch("card_attention.preserve_legacy_holds") as migrate:
             install.configure_native_dispatch({}, Path("/unused"))
             self.assertEqual(expected, settings)
             install.configure_native_dispatch({}, Path("/unused"))
             self.assertEqual(expected, settings)
+            self.assertEqual(2, migrate.call_count)
 
     def test_runtime_missing_review_dispatch_is_rejected_before_config_writes(self):
         with patch.object(install, "probe", side_effect=["true", "null"]) as probe:
