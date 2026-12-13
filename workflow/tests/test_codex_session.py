@@ -44,6 +44,27 @@ class HandoffHistoryTest(unittest.TestCase):
         self.assertNotIn("permissions", request.call_args_list[0].args[1])
         self.assertEqual(request.call_args_list[1].args[1]["effort"], "high")
 
+    def test_publication_signature_uses_resolved_model_and_effort(self):
+        response = {"thread": {"id": "thread"}, "model": "gpt-6.2-sol", "reasoningEffort": "xhigh"}
+        cases = (
+            ("thread/start", response, None, "gpt-6.2-sol, xHigh"),
+            ("thread/resume", response, "high", "gpt-6.2-sol, high"),
+            ("thread/resume", {"thread": {"id": "thread"}}, None, "selected-model"),
+        )
+        for method, reply, effort, expected in cases:
+            with self.subTest(method=method, effort=effort):
+                with patch.object(self.client, "request", side_effect=[reply, {"turn": {"id": "turn"}}]) as request:
+                    workspace = Path("/work")
+                    if method == "thread/start":
+                        self.client.open_thread(workspace, "selected-model")
+                    else:
+                        self.client.resume_thread("thread", workspace, "selected-model")
+                    self.client.start_turn(workspace, "selected-model", "Synthetic", effort=effort,
+                                           signing_profile="developer")
+                params = request.call_args_list[1].args[1]
+                self.assertEqual(effort, params.get("effort"))
+                self.assertTrue(params["input"][0]["text"].endswith(f"Profile: developer · Model: {expected}"))
+
     def test_dynamic_tool_calls_are_routed_to_the_current_codex_thread(self):
         tool = {"type": "function", "name": "github_app_publish", "description": "Publish drafts", "inputSchema": {}}
         callback = Mock(return_value={"pull_requests": ["https://github.com/example/client/pull/7"]})
