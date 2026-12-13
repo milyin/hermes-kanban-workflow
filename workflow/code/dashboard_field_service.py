@@ -1,6 +1,7 @@
 """Preview and apply the distinct maintenance directions from the installed dashboard."""
 
 from hashlib import sha256
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -13,7 +14,7 @@ from project import github_repo
 from project_branches import INSTALLATION_ID
 from runtime_packages import read_file
 from runtime_sources import REVISION, _capture_changes, capture_runtime
-from template_update import (INSTALLED_REF, MERGE_IDENTITY, PENDING_REF, PUBLICATION_REPOSITORY, SOURCE_REF,
+from template_update import (INSTALLED_REF, MERGE_CONFLICT_STATE, MERGE_IDENTITY, PENDING_REF, PUBLICATION_REPOSITORY, SOURCE_REF,
                              MergeConflict, PublicationRefChanged, ancestor, current_branch, fetch_upstream, git, git_path,
                              publication_tip, publish_pull_request, require_clean, revision, run_update,
                              template_lease, unmerged_paths, upstream_settings)
@@ -57,12 +58,19 @@ def overview(home):
     checkout = source_checkout(home)
     enabled = directions(home)
     state = snapshot(home, checkout)
+    try:
+        conflict = json.loads(read_file(home / MERGE_CONFLICT_STATE)[0])
+        conflict["paths"] = file_list(conflict["paths"])
+    except ValueError as error:
+        if not isinstance(error.__cause__, FileNotFoundError):
+            raise
+        conflict = None
     return {
         "source": "Runtime/kanban-workflow/source", "permissions": f"Runtime/{SETTINGS}",
         "allowed": {action: enabled[key] for action, key in DIRECTIONS.items()},
         "head": state["head"], "installed": state["installed"], "pending": state["pending"],
         "runtime": file_list(state["runtime"]), "local": file_list(state["local"]),
-        "conflicts": file_list(state["conflicts"]), "dirty": state["dirty"],
+        "conflicts": file_list(state["conflicts"]), "last_conflict": conflict, "dirty": state["dirty"],
     }
 
 

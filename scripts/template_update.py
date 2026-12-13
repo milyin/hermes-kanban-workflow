@@ -17,7 +17,7 @@ import tempfile
 from urllib.parse import urlencode
 
 from deployment import UNINSTALLED, deployment_home, installation_lock, source_checkout
-from project import github_repo
+from project import github_repo, write_runtime_text
 from template_guard import protect, protect_if_deployed, tracked_paths
 
 
@@ -25,6 +25,7 @@ SOURCE_REF = "refs/hermes/runtime-source"
 INSTALLED_REF = "refs/hermes/runtime-installed"
 PENDING_REF = "refs/hermes/runtime-update-pending"
 PUBLICATION_REF = "refs/hermes/field-service-publication"
+MERGE_CONFLICT_STATE = Path("kanban-workflow/field-service-conflict.json")
 PUBLICATION_REPOSITORY = "milyin/hermes-kanban-workflow"
 UPSTREAM_KEY = "hermes.templateUpstream"
 UPDATE_ENV = "HERMES_TEMPLATE_UPDATE_COMMIT"
@@ -119,6 +120,11 @@ class MergeConflict(ValueError):
         message = ("Field Service could not merge without dropping changes. The active workflow is unchanged."
                    if aborted else conflict_instructions(repository, "workflow"))
         super().__init__(message)
+
+    def record(self, home):
+        write_runtime_text(home / MERGE_CONFLICT_STATE, json.dumps({
+            "local": self.local, "target": self.target, "paths": self.paths, "aborted": self.aborted,
+        }))
 
 
 def unmerged_paths(repository):
@@ -410,7 +416,9 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
     from upgrade_configuration import approval_args, reconcile_upgrade
 
     if downstream and (target := revision(template, "MERGE_HEAD")):
-        raise MergeConflict(template, target, unmerged_paths(template))
+        conflict = MergeConflict(template, target, unmerged_paths(template))
+        conflict.record(home)
+        raise conflict
     require_clean(template)
     head = revision(template)
     checkout_branch = current_branch(template)
@@ -462,6 +470,10 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
                     "--staged", "--worktree", "--", *pinned)
                 git(template, *MERGE_IDENTITY, "commit", "-m", "Retain installation-specific workflow files")
         require_clean(template)
+    except MergeConflict as conflict:
+        if downstream:
+            conflict.record(home)
+        raise
     finally:
         if guarded and not git_path(template, "MERGE_HEAD").exists():
             protect(template)
@@ -469,6 +481,8 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
 
     if deployment_home(root) != home:
         raise ValueError("The deployment changed during the update.")
+    if downstream:
+        (home / MERGE_CONFLICT_STATE).unlink(missing_ok=True)
     installed = revision(template)
     if downstream and (installed != previously_installed or pending):
         installer = template / "install.sh"
@@ -516,7 +530,7 @@ def template_lease(template, home, *, blocking=True):
             yield True
 
 
-def update(template, root, *, downstream, describe=None, keep_local=(), on_conflict=None, approve_command=None):
+def update(template, root, *, downstream, describe=None, keep_local=(), approve_command=None):
     template, root = Path(template).resolve(), Path(root).resolve()
     try:
         home = deployment_home(root)
@@ -526,8 +540,10 @@ def update(template, root, *, downstream, describe=None, keep_local=(), on_confl
                                   approve_command=approve_command)
             except MergeConflict as conflict:
                 print(f"Update paused: {conflict}", file=sys.stderr)
-                if downstream and on_conflict is not None:
-                    on_conflict(conflict)
+                print(f"Local commit {conflict.local}, merge target {conflict.target}. "
+                      f"Conflicting paths: {json.dumps(conflict.paths)}", file=sys.stderr)
+                if downstream:
+                    print("See Workflow → Profiles → Field Service for conflict recovery.", file=sys.stderr)
                 return 1
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         if isinstance(error, subprocess.CalledProcessError) and error.stderr:

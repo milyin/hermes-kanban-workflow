@@ -736,6 +736,16 @@
         h(ChangedPaths, { label: "Committed source changes", data: state.local }),
         h(ChangedPaths, { label: "Installed runtime edits", data: state.runtime }),
         state.conflicts.count > 0 && h(ChangedPaths, { label: "Conflicts", data: state.conflicts }),
+        state.last_conflict && h("div", { className: "space-y-2 rounded border p-3", "aria-label": "Last merge conflict" },
+          h("p", { role: "status" }, state.last_conflict.aborted
+            ? "The last Field Service merge conflicted and was rolled back."
+            : "The last Field Service merge found an unresolved source checkout conflict."),
+          h("p", { className: "break-all text-sm" }, "Local commit ", h("code", null, state.last_conflict.local),
+            " · Merge target ", h("code", null, state.last_conflict.target)),
+          h(ChangedPaths, { label: "Paths from the last conflict", data: state.last_conflict.paths }),
+          h("a", { className: historyLink,
+            href: "https://github.com/milyin/hermes-kanban-workflow/blob/main/doc/PROJECT.md#prepare-a-candidate-after-a-squash-landing" },
+          "Prepare a candidate after a squash landing")),
         h("div", { className: "flex gap-2" }, ["pull", "push"].map((action) =>
           h("button", { key: action, type: "button", className: buttonClass, disabled: busy || !state.allowed[action],
             onClick: () => prepare(action) }, action === "pull" ? "Pull" : "Push")),

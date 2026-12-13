@@ -2,6 +2,8 @@
 
 Hermes dispatches work, tracks assignments and dependencies, and moves one card through development and review. Use card comments for routing, blockers, and lifecycle notes. Scope, acceptance criteria, decisions, findings, and deliverables live in the linked issues, PRs, and Wiki pages.
 
+Field Service maintains the workflow installation and publishes managed installation changes upstream. It owns maintenance failures and operator escalation on its own profile page. Project cards, Coordinator routing, and named project workers are for project work. [Field Service maintenance](PROJECT.md#maintain-the-installed-workflow)
+
 ## Roles
 
 | Default profile | Work performed |

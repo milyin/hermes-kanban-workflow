@@ -308,10 +308,16 @@ def field_checks(browser, base, token, home, fixture):
 
     put(source / "field-demo.txt", "value = installation\n")
     git(source, "commit", "-am", "Synthetic installation change")
+    local = git(source, "rev-parse", "HEAD")
     browser.click("Pull")
     browser.expect("Confirm pull")
     browser.click("Confirm pull")
     browser.expect("pull conflicted")
+    browser.expect("The last Field Service merge conflicted and was rolled back.")
+    browser.expect("Prepare a candidate after a squash landing")
+    assert api()["last_conflict"] == {
+        "local": local, "target": inbound, "paths": {"paths": ["field-demo.txt"], "count": 1}, "aborted": True,
+    }
     assert git(source, "rev-parse", INSTALLED_REF) == baseline
     assert not git(source, "status", "--porcelain")
     assert not git(remote, "for-each-ref", "refs/heads/hermes-local")
@@ -322,6 +328,7 @@ def field_checks(browser, base, token, home, fixture):
     browser.expect("Confirm pull")
     browser.click("Confirm pull")
     browser.expect("Installed " + inbound)
+    assert api()["last_conflict"] is None
     assert git(source, "rev-parse", INSTALLED_REF) == inbound
     assert not git(remote, "for-each-ref", "refs/heads/hermes-local")
     assert "Synthetic updated custom SOUL" in (home / "profiles/custom-audit/SOUL.md").read_text()
@@ -373,7 +380,7 @@ def board_rows(path):
                 for table in ("tasks", "task_runs", "task_events")]
 
 
-def run(hermes, chromium):
+def run(hermes, chromium, *, field_service_only=False):
     original_request = Provider.do_POST
     Provider.overlap = Event()
     Provider.release = Event()
@@ -444,7 +451,10 @@ def run(hermes, chromium):
             poll(lambda: evaluate("!!document.getElementById('workflow-profiles-tab')"))
             browser = Browser(evaluate)
             try:
-                common_checks(browser, base, token, home, project)
+                if field_service_only:
+                    put(home / "profiles/custom-audit/SOUL.md", "Synthetic updated custom SOUL.\n")
+                else:
+                    common_checks(browser, base, token, home, project)
                 field_checks(browser, base, token, home, field)
             except Exception:
                 print(f"Synthetic provider requests: {len(Provider.requests)}", file=sys.stderr)
@@ -454,20 +464,23 @@ def run(hermes, chromium):
                     if log.is_file():
                         print(log.read_text().replace(SECRET, "[redacted]")[-6000:], file=sys.stderr)
                 raise
-        assert all(not data.get("tools") for data in Provider.requests), "manual prompt offered native tools"
-        assert len(Provider.requests) == len(PROFILES) + 1, len(Provider.requests)
-        assert any(data["model"] == "fixture-updated-model" and "Synthetic updated custom SOUL" in str(data["messages"])
-                   for data in Provider.requests)
+        if not field_service_only:
+            assert all(not data.get("tools") for data in Provider.requests), "manual prompt offered native tools"
+            assert len(Provider.requests) == len(PROFILES) + 1, len(Provider.requests)
+            assert any(data["model"] == "fixture-updated-model" and "Synthetic updated custom SOUL" in str(data["messages"])
+                       for data in Provider.requests)
         assert board_rows(board) == before_board, "a dashboard action changed board tasks, claims, or events"
         assert yaml.safe_load((home / "config.yaml").read_text())["model"] == before_model
         for path, digest in watched.items():
             assert (sha256(path.read_bytes()).digest() if path.exists() else None) == digest, path.name
-    print("Installed Chromium profile-model, SOUL, manual run and worker control checks passed.")
+    print("Installed Chromium Field Service checks passed." if field_service_only else
+          "Installed Chromium profile controls and Field Service checks passed.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hermes", required=True)
     parser.add_argument("--chromium", required=True)
+    parser.add_argument("--field-service-only", action="store_true", help="run the Field Service panel checks only")
     args = parser.parse_args()
-    run(args.hermes, args.chromium)
+    run(args.hermes, args.chromium, field_service_only=args.field_service_only)

@@ -10,8 +10,7 @@ import subprocess
 import sys
 
 from codex_session import WorkflowError
-from deployment import (UNINSTALLED, configured_board, deployment_home, environment, hermes,
-                        installation_lock, source_checkout)
+from deployment import UNINSTALLED, deployment_home, environment, installation_lock, source_checkout
 from field_service_settings import PROFILE, directions
 from github_signature import model_id, signature_line
 from profile_names import installed_profile_names
@@ -105,33 +104,6 @@ def merge_rules(project):
     return tuple(patterns)
 
 
-def report_conflict(root, home, conflict):
-    source = source_checkout(home).relative_to(root)
-    files = "\n".join(f"- {json.dumps(path, ensure_ascii=False)}" for path in conflict.paths)
-    state = ("Field Service tried to combine independent edits and rolled back the attempted merge."
-             if conflict.aborted else "The source checkout already has an unresolved merge. Its edits are preserved.")
-    body = (
-        f"{state} The active Hermes workflow is still installed.\n\n"
-        f"Local commit `{conflict.local}` and incoming commit `{conflict.target}` conflict.\n\n{files}\n\n"
-        "Choose how to proceed.\n\n"
-        f"1. Resolve the merge in `{source}` while preserving both changes and run `./update.sh` again. "
-        "If the attempted merge was rolled back, either make a local edit that reconciles the changes, "
-        "or make and commit a resolved merge in the source checkout.\n"
-        "2. Add a `keep_local` rule to `.hermes-kanban-project-workflow/field_service/prompt.md` "
-        "to preserve selected installed files during downstream merges, then run `./update.sh`.\n"
-        "3. Set both directions to `false` in `.hermes-local/kanban-workflow/field-service.yaml` "
-        "to stop Field Service.\n"
-    )
-    if not conflict.aborted:
-        body += "\nFinish or abort the existing Git merge before retrying with new rules."
-    key = f"field-service-merge:{conflict.local}:{conflict.target}"
-    result = hermes(root, "kanban", "--board", configured_board(home), "create", "--json",
-                    "--workspace", "scratch", "--triage", "--completion-contract", "local-only",
-                    "--created-by", PROFILE, "--idempotency-key", key, "--body=" + body,
-                    "--", "NEEDS YOU: Resolve a Field Service workflow merge", capture=True)
-    print(f"Field Service merge decision card: {json.loads(result)['id']}")
-
-
 def prepare_project_publication(home, checkout, branch, head, previous):
     fetch_url = git(checkout, "remote", "get-url", "origin").stdout.strip()
     push_urls = git(checkout, "remote", "get-url", "--push", "--all", "origin").stdout.splitlines()
@@ -188,8 +160,7 @@ def maintain(root, approve_command=None):
 
     downstream = enabled["downstream"]
     status = update(source_checkout(home), root, downstream=downstream, describe=describe if enabled["upstream"] else None,
-                    keep_local=merge_rules(project), approve_command=approve_command,
-                    on_conflict=lambda conflict: report_conflict(root, home, conflict))
+                    keep_local=merge_rules(project), approve_command=approve_command)
     if status == 0 and publish_project is not None:
         publish_project()
     return status or project_status
