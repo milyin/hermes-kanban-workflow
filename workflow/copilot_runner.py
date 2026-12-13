@@ -242,6 +242,22 @@ def require_unsafe_host_mode():
         raise WorkflowError(f"Copilot device policy at {MANAGED_SETTINGS} requires sandboxing")
 
 
+def copilot_session_path(session_id, host_mode, session_root):
+    root = Path("/tmp") if host_mode else session_root.resolve()
+    return root / f"copilot-{session_id.hex}"
+
+
+def discard_copilot_session(session_id, host_mode, session_root):
+    private = copilot_session_path(UUID(session_id), host_mode, session_root)
+    try:
+        info = private.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise WorkflowError("The obsolete Copilot session directory is not private")
+    shutil.rmtree(private)
+
+
 def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
                 role, host_mode=False, effort=None, on_launch=None, continuation=None, save_correction=None,
                 save_corrected_response=None, session_root=None):
@@ -262,8 +278,7 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
     # Hermes can put both the run directory and TMPDIR under masked deployment paths.
     # Use Linux's system temporary directory for the host-mode CLI home.
     session_id = UUID(continuation["session_id"]) if continuation is not None else uuid4()
-    root = Path("/tmp") if host_mode else (session_root or run_dir).resolve()
-    private = root / f"copilot-{session_id.hex}"
+    private = copilot_session_path(session_id, host_mode, session_root or run_dir)
     retained = continuation is not None
     with ExitStack() as cleanup:
         if not retained:

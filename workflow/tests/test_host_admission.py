@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 import copilot_runner
 import host_admission
@@ -345,7 +346,7 @@ class HostAdmissionTest(unittest.TestCase):
                 worker, require_dispatch=Mock(), card_dir=Mock(return_value=card), signal=Mock(),
                 active_card=Mock(return_value=({"task": {}, "runs": []}, "reviewer")),
                 card_links=Mock(return_value=links), card_scratch_workspace=Mock(return_value=workspace),
-                implementation_handoff=Mock(return_value={"profile": "developer"}),
+                implementation_handoff=Mock(return_value={"id": 50, "profile": "developer"}),
                 review_receipt=Mock(return_value=heads), candidate_heads=lookup, board_command=board_command,
                 restore_implementer=Mock(), update_links=Mock(), defer_worker_start=Mock(),
                 begin=Mock(), finish=Mock(), emit=Mock(),
@@ -366,6 +367,7 @@ class HostAdmissionTest(unittest.TestCase):
             self.assertEqual("host_resource_pressure", worker.emit.call_args.args[0]["status"])
             session = Path(spawn.call_args.kwargs["env"]["COPILOT_HOME"])
             self.assertTrue(session.exists())
+            self.assertEqual(50, kanban.load(checkpoint)["implementation_run_id"])
 
             args.run_id = 2
             self.metrics.return_value = (4096, 0)
@@ -387,6 +389,71 @@ class HostAdmissionTest(unittest.TestCase):
             self.assertEqual(2, worker.copilot_token.call_count)
             self.assertEqual(7, lookup.call_count)
             worker.restore_implementer.assert_called_once_with(args, "developer", completed=True)
+
+    def test_new_developer_receipt_replaces_corrected_approval_for_previous_head(self):
+        approval = '{"status":"approved","links":null,"reason":null}'
+        changes = '{"status":"changes_requested","links":null,"reason":null}'
+        pr = "https://github.com/example/project/pull/1"
+        links = {"repositories": [], "issues": [], "pull_requests": [pr], "wiki_pages": []}
+        old_heads, new_heads = {pr: "a" * 40}, {pr: "b" * 40}
+        directory = self.root / "reviewer"
+        directory.mkdir()
+        checkpoint = directory / "reviewer-correction.json"
+        args = SimpleNamespace(run_id=2, worker="reviewer")
+        lookup = Mock(return_value=old_heads)
+
+        def finish_review(*_args, **kwargs):
+            self.assertIsNone(kwargs["continuation"])
+            if args.run_id == 2:
+                kwargs["save_corrected_response"](approval)
+                lookup.return_value = new_heads
+                return worker_contract.parse_result(approval, "reviewer"), approval
+            return worker_contract.parse_result(changes, "reviewer"), changes
+
+        with patch.multiple(worker, candidate_heads=lookup, run_copilot=Mock(side_effect=finish_review),
+                            read_card_settings=Mock(return_value={}),
+                            worker_preset=Mock(return_value=("copilot", "model", "Review the delivery", False)),
+                            worker_sandbox_policy=Mock(return_value=DEFAULT_POLICY), private_paths=Mock(return_value=()),
+                            configured=Mock(return_value=False), codex_env=Mock(return_value={}),
+                            copilot_token=Mock(return_value="synthetic-token"),
+                            codex_environment=Mock(return_value=nullcontext({}))):
+            def execute(receipt, implementation):
+                return worker.execute(args, "reviewer", directory, self.root, self.root, links, Mock(),
+                                      expected_review=receipt, implementation_run_id=implementation)
+
+            with self.assertRaisesRegex(WorkflowError, "review candidates changed during review"):
+                execute(old_heads, 1)
+            self.assertEqual(approval, kanban.load(checkpoint)["response"])
+
+            args.run_id = 4
+            with self.assertRaisesRegex(WorkflowError, "PR head changed after the Developer handoff"):
+                execute(old_heads, 3)
+            self.assertEqual(1, kanban.load(checkpoint)["implementation_run_id"])
+            worker.run_copilot.assert_called_once()
+
+            result, metadata = execute(new_heads, 3)
+            self.assertEqual("changes_requested", result["status"])
+            self.assertEqual({}, metadata)
+            self.assertEqual(2, worker.run_copilot.call_count)
+            self.assertFalse(checkpoint.exists())
+
+    def test_new_delivery_retires_pending_copilot_session(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                session = uuid4()
+                private = copilot_runner.copilot_session_path(session, False, self.root)
+                private.mkdir(mode=0o700)
+                checkpoint = self.root / "reviewer-correction.json"
+                state = {"pending": {"attempt": 0, "diagnostic": "Malformed JSON"}, "session_id": str(session)}
+                kanban.save(self.root / "copilot-run.json", {"run_id": 2, "host_mode": False})
+                if not legacy:
+                    state.update(implementation_run_id=1, agent="copilot", host_mode=False)
+                kanban.save(checkpoint, state)
+                self.assertFalse(worker.retire_obsolete_review(self.root, checkpoint, state, 1))
+                self.assertTrue(private.exists())
+                self.assertTrue(worker.retire_obsolete_review(self.root, checkpoint, state, 3))
+                self.assertFalse(private.exists())
+                self.assertFalse(checkpoint.exists())
 
 
 @unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")

@@ -24,7 +24,7 @@ from card_settings import EFFORTS, read_card_settings
 from codex_runner import (attach_live, card_scratch_workspace, codex_env, files_for_run,
                           prepare_reported_workspace, saved_app_work, wait_for_handoff, worker_sandbox_policy)
 from codex_session import Cancelled, PUBLICATION_INSTRUCTIONS, WorkflowError, app_server
-from copilot_runner import LOGIN_TOKEN, copilot_token, isolated_environment, run_copilot
+from copilot_runner import LOGIN_TOKEN, copilot_token, discard_copilot_session, isolated_environment, run_copilot
 from github_app import configured
 from github_signature import signing_instructions
 from host_admission import HostResourcePressure, PRESSURE_STATUS, admit_startup
@@ -219,7 +219,24 @@ def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruct
             return {"status": "operator_intervened", "reason": OPERATOR_HOLD}, None
 
 
-def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False, expected_review=None):
+def retire_obsolete_review(directory, path, checkpoint, implementation_run_id):
+    previous = checkpoint.get("implementation_run_id")
+    copilot = {}
+    if previous is None:
+        # Older checkpoints can use the reviewer dispatch saved by the provider.
+        copilot = load(directory / "copilot-run.json", {})
+        previous = (copilot or saved_thread(directory) or {}).get("run_id")
+    if type(previous) is not int or previous >= implementation_run_id:
+        return False
+    if "pending" in checkpoint and checkpoint.get("agent", "copilot" if copilot else "codex") == "copilot":
+        discard_copilot_session(checkpoint["session_id"], checkpoint.get("host_mode", copilot.get("host_mode", False)),
+                                directory)
+    path.unlink()
+    return True
+
+
+def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False, expected_review=None,
+            implementation_run_id=None):
     overrides = read_card_settings(args).get(role, {})
     agent, model, prompt, host_mode = worker_preset(args, role, overrides)
     effort = overrides.get("effort")
@@ -248,6 +265,10 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             raise WorkflowError("A PR head changed after the Developer handoff. Request a fresh review.")
         correction_path = directory / f"{role}-correction.json"
         continuation = load(correction_path)
+        if (role == "reviewer" and continuation is not None and type(implementation_run_id) is int
+                and retire_obsolete_review(directory, correction_path, continuation, implementation_run_id)):
+            continuation = None
+            thread = None
         completed = continuation is not None and "response" in continuation
         original_links = links
         if completed:
@@ -263,7 +284,8 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             raise WorkflowError("Worker settings or task inputs changed while a result correction was pending")
 
         def save_correction(state):
-            save(correction_path, {**state, "context": context})
+            save(correction_path, {**state, "context": context, "implementation_run_id": implementation_run_id,
+                                   "agent": agent, "host_mode": host_mode})
 
         def save_corrected_response(response):
             save_correction({"response": response.decode("utf-8") if isinstance(response, bytes) else response,
@@ -555,7 +577,8 @@ def run(args):
                                for run in show["runs"]):
                 correction_path.unlink()
             links = card_links(show["task"].get("body"))
-            if role == "reviewer" and implementation_handoff(show).get("profile") in (None, args.worker):
+            implementation = implementation_handoff(show) if role == "reviewer" else {}
+            if role == "reviewer" and implementation.get("profile") in (None, args.worker):
                 raise WorkflowError("The review requires a separate recorded Developer")
             workspace = card_scratch_workspace(args, show["task"])
             if role == "reviewer":
@@ -572,7 +595,8 @@ def run(args):
                 restarting = bool(pending_session_restart(card, saved_thread(directory)))
                 expected_review = review_receipt(show) if role == "reviewer" else None
                 result, metadata = execute(args, role, directory, run_dir, workspace, links, lease,
-                                           restarting=restarting, expected_review=expected_review)
+                                           restarting=restarting, expected_review=expected_review,
+                                           implementation_run_id=implementation.get("id"))
                 executed = True
         except HostResourcePressure as error:
             result, metadata = error.result, {}
