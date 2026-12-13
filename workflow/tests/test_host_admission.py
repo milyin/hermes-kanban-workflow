@@ -94,7 +94,7 @@ class HostAdmissionTest(unittest.TestCase):
 
     def test_codex_defers_before_spawning_or_resuming_and_then_reuses_the_thread(self):
         args = SimpleNamespace(run_id=2, worker="reviewer")
-        client = Mock(permission_profile="managed", completed={"turn": {"status": "completed"}})
+        client = Mock(permission_profile="managed", approval_policy="never", completed={"turn": {"status": "completed"}})
         client.start_turn.return_value = "turn"
         client.open_thread.return_value = "new-thread"
         client.resume_thread.return_value = "saved-thread"
@@ -162,7 +162,7 @@ class HostAdmissionTest(unittest.TestCase):
 
     def test_codex_corrects_immediate_result_in_the_same_thread_after_fresh_metrics(self):
         args = SimpleNamespace(run_id=2, worker="reviewer")
-        client = Mock(permission_profile="managed")
+        client = Mock(permission_profile="managed", approval_policy="never")
         client.open_thread.return_value = "same-thread"
         client.start_turn.side_effect = ("original", "correction")
         client.completed = {"original": {"status": "completed"}, "correction": {"status": "completed"}}
@@ -262,7 +262,7 @@ class HostAdmissionTest(unittest.TestCase):
                         nullcontext(initial), nullcontext(corrected),
                     ]))
                 else:
-                    client = Mock(permission_profile="managed")
+                    client = Mock(permission_profile="managed", approval_policy="never")
                     client.open_thread.return_value = client.resume_thread.return_value = "same-thread"
                     client.start_turn.side_effect = ["initial", "correction"]
                     client.completed = {"initial": {"status": "completed"}, "correction": {"status": "completed"}}
@@ -466,7 +466,7 @@ class HostAdmissionTest(unittest.TestCase):
         kanban.save(checkpoint, {"implementation_run_id": 1, "response": response, "links": links})
         old_thread = {"thread_id": "old-thread", "cwd": str(self.root), "role": "reviewer", "run_id": 2}
         kanban.save(directory / "thread.json", old_thread)
-        client = Mock(permission_profile="managed", completed={"turn": {"status": "completed"}})
+        client = Mock(permission_profile="managed", approval_policy="never", completed={"turn": {"status": "completed"}})
         client.open_thread.return_value = "fresh-thread"
         client.start_turn.return_value = "turn"
         client.messages = {"turn": response}
