@@ -15,6 +15,21 @@ script, *arguments = sys.argv[1:]
 sys.argv = [script, *arguments]
 sys.path.insert(0, str(code))
 
+if Path(script).name == "dashboard_profiles.py" and arguments[:1] == ["run"]:
+    import roles
+
+    launch = roles.fresh_role_chat
+
+    def trace_launch(*args, **kwargs):
+        try:
+            return launch(*args, **kwargs)
+        except Exception as error:
+            with (root / "helper-fixture-errors.log").open("a") as log:
+                print(str(error), file=log)
+            raise
+
+    roles.fresh_role_chat = trace_launch
+
 if Path(script).name == "dashboard_profiles.py" and (root / "synthetic-app-remote").exists():
     import dashboard_field_service
     import github_app

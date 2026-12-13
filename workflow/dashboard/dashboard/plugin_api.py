@@ -76,7 +76,7 @@ async def read_data(request):
 @router.put("/settings")
 async def save_settings(request: Request):
     data = await read_data(request)
-    timeout = 120 if isinstance(data, dict) and data.get("setting") == "worker" else 15
+    timeout = 120 if isinstance(data, dict) and data.get("setting") == "worker" else 35
     return await run_in_threadpool(run_helper, "dashboard_settings.py", "save", data=data, timeout=timeout)
 
 
@@ -119,13 +119,13 @@ def run_cron(data: dict, request: Request):
 @router.get("/profiles")
 def profiles(request: Request):
     require_operator(request)
-    return run_helper("dashboard_history.py", "profiles")
+    return run_helper("dashboard_history.py", "profiles", timeout=35)
 
 
 @router.get("/profiles/{history_profile}/turns")
 def profile_turns(history_profile: str, request: Request, before: str = ""):
     require_operator(request)
-    return run_helper("dashboard_history.py", "turns", history_profile, before)
+    return run_helper("dashboard_history.py", "turns", history_profile, before, timeout=35)
 
 
 @router.get("/turns/{turn}/report")
@@ -143,7 +143,7 @@ def turn_log(turn: str, request: Request):
 @router.get("/profiles/{workflow_profile}/controls")
 def profile_controls(workflow_profile: str, request: Request):
     require_operator(request)
-    return run_helper("dashboard_profiles.py", "controls", workflow_profile)
+    return run_helper("dashboard_profiles.py", "controls", workflow_profile, timeout=35)
 
 
 @router.post("/profiles/{workflow_profile}/run")
@@ -155,7 +155,7 @@ async def run_profile(workflow_profile: str, request: Request):
 @router.get("/profiles/{workflow_profile}/field-service")
 def field_service(workflow_profile: str, request: Request):
     require_operator(request)
-    return run_helper("dashboard_profiles.py", "field", workflow_profile)
+    return run_helper("dashboard_profiles.py", "field", workflow_profile, timeout=45)
 
 
 @router.get("/profiles/{workflow_profile}/field-service/{direction}")

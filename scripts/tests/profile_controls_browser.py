@@ -58,6 +58,7 @@ def seed(root, port):
         if profile == "default":
             plugins.append("hermes-kanban-workflow")
         config = {
+            "_config_version": 12,
             "kanban": {"dispatch_in_gateway": False},
             "plugins": {"enabled": plugins},
             "model": {"provider": "custom", "default": MODEL, "context_length": CONTEXT_LENGTH,
@@ -71,6 +72,7 @@ def seed(root, port):
         plugin = directory / "plugins/hermes-kanban-role"
         put(plugin / "__init__.py", (ROOT / "workflow/role_plugin.py").read_text())
         put(plugin / "plugin.yaml", (ROOT / "workflow/role-plugin.yaml").read_text())
+        put(plugin / "comment_text.py", (ROOT / "workflow/comment_text.py").read_text())
     put(home / "kanban-workflow/default-codex-model", "fixture-codex\n")
     put(project / "developer/worker.yaml", f"prompt: {SECRET}\n")
     python = home / "workflow-venv/bin/python"
@@ -365,6 +367,7 @@ def run(hermes, chromium):
             text = json.dumps(data.get("messages", []))
             if "Synthetic manual browser prompt" in text or "Synthetic idempotency probe" in text:
                 Provider.requests.append(data)
+                print("Synthetic provider received a profile prompt.", flush=True)
                 if "Synthetic idempotency probe" in text:
                     Provider.overlap.set()
                     Provider.release.wait(35)

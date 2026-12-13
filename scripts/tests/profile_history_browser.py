@@ -132,6 +132,7 @@ def check_native_hooks(home, hermes, root, env):
     plugin.mkdir(parents=True)
     (plugin / "__init__.py").write_bytes((ROOT / "workflow/role_plugin.py").read_bytes())
     (plugin / "plugin.yaml").write_bytes((ROOT / "workflow/role-plugin.yaml").read_bytes())
+    (plugin / "comment_text.py").write_bytes((ROOT / "workflow/comment_text.py").read_bytes())
     with local_provider() as provider:
         config.write_text(yaml.safe_dump({
             "plugins": {"enabled": ["hermes-kanban-role"]},

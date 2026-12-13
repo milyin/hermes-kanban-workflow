@@ -15,9 +15,7 @@ from profile_names import LOCAL_SOUL, installed_profile_names, profile_directory
 from project_branches import INSTALLATION_ID, project_branch, require_branch
 from project_policy import read_yaml
 from roles import DEFAULT_IMPLEMENTER
-from project_setup import check_copilot
 from runtime_packages import check_parents, info, profile_distributions, read_file, write_atomic
-from settings_inventory import inventory
 from worker_settings import (CODEX_MODEL_FILE, EFFORTS, launch_options, read_worker, resolve_worker,
                              validate_worker, worker_launch, worker_path)
 from workprompts import StalePrompt, binding_lock, edit_lock, prompt_commit, read_prompt, update_prompt_locked
@@ -90,6 +88,8 @@ def profile_sources(home, checkout, revision):
 
 
 def workflow_settings(home):
+    from settings_inventory import inventory
+
     checkout = available(workprompt_repository)
     revision = available(lambda: prompt_commit(checkout)) if checkout else None
     profiles = list(profile_sources(home, checkout, revision))
@@ -257,6 +257,8 @@ def save_worker(home, checkout, profile, value, expected):
     if after.get("unsafe", False) and value["approve_unsafe"] is not True:
         raise ValueError("Explicit confirmation is required for Unsafe profile defaults")
     if agent == "copilot":
+        from project_setup import check_copilot
+
         try:
             check_copilot(home, checkout, model, host_mode=host_mode)
         except (OSError, ValueError) as error:
