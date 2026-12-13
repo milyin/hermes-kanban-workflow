@@ -521,10 +521,13 @@ def live_thread(directory):
     return None
 
 
-def open_rollout(thread_id):
+def open_rollout(thread_id, *, archived_only=False):
     codex = hermes_home() / "codex"
     name = f"rollout-*-{thread_id}.jsonl"
-    for pattern in (f"sessions/*/*/*/{name}", f"archived_sessions/{name}"):
+    patterns = [f"archived_sessions/{name}"]
+    if not archived_only:
+        patterns.insert(0, f"sessions/*/*/*/{name}")
+    for pattern in patterns:
         for path in codex.glob(pattern):
             try:
                 descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -591,13 +594,19 @@ def resume_worker(args, directory, lease, show):
     thread = saved_thread(directory)
     if not thread:
         raise WorkflowError("This card has no saved Codex thread")
+    workspace = Path(thread["cwd"])
+    inspect_only = not workspace.is_dir()
+    if inspect_only and (history := open_rollout(str(UUID(thread["thread_id"])), archived_only=True)) is not None:
+        with history:
+            print("Original workspace cleaned up. Displaying the archived Codex transcript read-only.",
+                  file=sys.stderr)
+            print_messages(history)
+        return
     role = thread.get("role")
     if role is None and type(thread.get("run_id")) is int:
         run_id = thread["run_id"]
         if any(run["id"] == run_id and run["profile"] == args.worker for run in show.get("runs", [])):
             role = claimed_role(show, run_id)
-    workspace = Path(thread["cwd"])
-    inspect_only = not workspace.is_dir()
     settings = read_card_settings(args)
     unsafe = not inspect_only and settings.get(role, {}).get("unsafe") is True
     if inspect_only:

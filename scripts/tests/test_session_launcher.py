@@ -178,14 +178,24 @@ sys.exit(worker.main())
                 self.assertEqual("Codex: Synthetic reply", self.finish(viewer).strip())
             self.assertEqual(self.initial + update, self.rollout.read_text())
 
-    def test_archived_view_and_saved_controller_do_not_send_a_turn(self):
+    def test_take_displays_archived_transcript_after_workspace_cleanup(self):
         archive = self.home / "codex/archived_sessions" / self.rollout.name
         archive.parent.mkdir()
         self.rollout.rename(archive)
-        for _ in range(2):
-            self.assertEqual("User: Synthetic worker turn", self.finish(self.open_session()).strip())
+        self.assertEqual("User: Synthetic worker turn", self.finish(self.open_session()).strip())
         self.assertFalse((self.card / "run.lock").exists())
-        archive.rename(self.rollout)
+        (self.card / "worker-settings.json").write_text(json.dumps({"developer": {"unsafe": True}}))
+        controller = self.open_session("--take")
+        stdout, stderr = controller.communicate(timeout=5)
+        self.assertEqual(0, controller.returncode, (stdout, stderr))
+        self.assertEqual("User: Synthetic worker turn", stdout.strip())
+        self.assertIn("archived Codex transcript read-only", stderr)
+        self.assertFalse(self.resume_request.exists())
+        self.assertFalse(self.server_config.exists())
+        self.assertFalse(self.rollout.exists())
+        self.assertEqual(self.initial, archive.read_text())
+
+    def test_take_opens_unarchived_thread_read_only_after_workspace_cleanup(self):
         (self.card / "worker-settings.json").write_text(json.dumps({"developer": {"unsafe": True}}))
         controller = self.open_session("--take")
         command = shlex.split(self.await_line(controller))
