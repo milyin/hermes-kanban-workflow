@@ -5,10 +5,6 @@
   const { createElement: h, useEffect, useState } = SDK.React;
   const { Card, CardHeader, CardTitle, CardContent } = SDK.components;
 
-  function source(path, absent) {
-    return path ? h("code", null, path) : absent;
-  }
-
   function table(title, headers, rows, empty) {
     return h(Card, null,
       h(CardHeader, null, h(CardTitle, null, title)),
@@ -22,16 +18,68 @@
                 h("td", { key: headers[index], className: "px-3 py-2" }, cell))))))));
   }
 
-  function coreList(paths) {
-    return h("ul", null, paths.map((path) => h("li", { key: path }, h("code", null, path))));
+  const settingsURL = "/api/plugins/hermes-kanban-workflow/settings";
+
+  function SettingsEdit({ label, setting, profile = null, state, refresh }) {
+    const [draft, setDraft] = useState(null);
+    const value = draft?.value || "";
+    const edit = (value) => setDraft(value ? { value, version: draft?.version || state.version } : null);
+    const [busy, setBusy] = useState(false);
+    const [feedback, setFeedback] = useState(null);
+    if (!state?.version) return null;
+    const prompt = setting === "prompt";
+    const review = setting === "review";
+
+    async function apply(next, version) {
+      setBusy(true);
+      setFeedback(null);
+      try {
+        const saved = await request(settingsURL, "PUT", { setting, profile, value: next, version });
+        setDraft(null);
+        setFeedback({ text: prompt
+          ? "Committed locally at " + saved.revision + ". New turns use this revision. Push from the host if needed."
+          : "Effective value is " + saved.effective +
+            ". New dispatches read the working file. Commit it from the host to save it in project history." });
+        await refresh();
+      } catch {
+        setFeedback({ failed: true, text: "The settings update could not be verified. Reload and check the source before retrying." });
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    return h("form", { className: "space-y-2", onSubmit: (event) => {
+      event.preventDefault();
+      if (value.trim()) apply(value, draft.version);
+    } },
+      review ? select(label, value, [["", "Choose an installed profile"], ...naturalOptions(state.choices)], edit, busy) :
+        h("label", { className: "flex flex-col gap-1 text-sm" }, label,
+          h(prompt ? "textarea" : "input", { className: fieldClass, value, disabled: busy, autoComplete: "off",
+            maxLength: prompt ? 65536 : 200, rows: prompt ? 6 : undefined, spellCheck: false,
+            onChange: (event) => edit(event.target.value) })),
+      h("div", { className: "flex flex-wrap gap-2" },
+        h("button", { className: buttonClass, disabled: busy || !value.trim() },
+          prompt ? "Commit project prompt" : review ? "Save default review profile" : "Save Codex model"),
+        !prompt && state.override && h("button", { type: "button", className: buttonClass, disabled: busy,
+          onClick: () => apply(null, state.version) }, review ? "Restore inherited review profile" : "Restore inherited model")),
+      feedback && h("p", { role: feedback.failed ? "alert" : "status", className: "break-all text-sm" }, feedback.text));
+  }
+
+  function inventoryValue(value) {
+    return typeof value === "object" && value !== null
+      ? h("dl", null, Object.entries(value).map(([field, detail]) =>
+          h(SDK.React.Fragment, { key: field }, h("dt", { className: "font-medium" }, field),
+            h("dd", { className: "mb-1" }, String(detail)))))
+      : String(value ?? "Unconfigured");
   }
 
   function Settings() {
     const [data, setData] = useState(null);
     const [failed, setFailed] = useState(false);
+    const refresh = async () => setData(await SDK.fetchJSON(settingsURL));
     useEffect(() => {
       let active = true;
-      SDK.fetchJSON("/api/plugins/hermes-kanban-workflow/settings").then(
+      SDK.fetchJSON(settingsURL).then(
         (result) => { if (active) setData(result); },
         () => { if (active) setFailed(true); },
       );
@@ -42,23 +90,43 @@
       failed ? h("p", { role: "alert" }, "Workflow settings are unavailable. Reload to try again.") :
         !data ? h("p", { role: "status" }, "Loading workflow settings…") :
           h(SDK.React.Fragment, null,
-            h("p", null, "Board ", h("code", null, data.board)),
-            table("Card routing", ["Assignment", "Profile", "Core worker prompts"],
-              data.assignments.map(({ name, profile, core }) =>
-                [name, name, profile || "Unconfigured", coreList(core)])),
-            table("Scheduled roles", ["Schedule element", "Profile", "Prompt sources"],
-              data.schedules.map(({ name, profile, prompts }) => [
-                name, name, profile,
-                h("ol", null, prompts.map(({ kind, path }, index) =>
-                  h("li", { key: index }, kind + " ", h("code", null, path)))),
-              ]), "No enabled schedule elements."),
-            h("p", null, data.revision ? "Project prompt commit " : "No project prompt repository is bound.",
-              data.revision && h("code", { className: "break-all" }, data.revision)),
-            table("Profile prompt sources", ["Profile", "Hermes identity", "Committed project prompt", "Worker preset prompt"],
-              data.profiles.map(({ profile, soul, project, worker }) => [
-                profile, profile, source(soul, "No profile SOUL.md"),
-                source(project, "No project override"), source(worker, "No project override"),
-              ]), "No profiles are configured.")));
+            h("p", null, "For schedules, use the native Cron page for the installed proxy. ",
+              h("a", { href: "/cron", className: "underline" }, "Open Cron"), " · ",
+              h("a", { href: "https://github.com/milyin/hermes-kanban-workflow/issues/140",
+                className: "underline" }, "Workflow Cron settings")),
+            !data.bound && h("p", { role: "status" }, "The project checkout is unbound or unavailable."),
+            h(Card, null, h(CardHeader, null, h(CardTitle, null, "Default review routing")),
+              h(CardContent, { className: "space-y-2" }, data.routing
+                ? h(SDK.React.Fragment, null,
+                    h("p", null, "Effective profile ", h("code", null, data.routing.effective || "Unconfigured"),
+                      " · " + (data.routing.override ? "Project override" : "Inherited")),
+                    h("p", { className: "text-sm" }, "Project/board.yaml · inherited value " + (data.routing.default || "Unconfigured")),
+                    h(SettingsEdit, { label: "Default review profile", setting: "review", state: data.routing, refresh }))
+                : h("p", null, "Review routing is unavailable. Inspect Project/board.yaml."))),
+            h(Card, null, h(CardHeader, null, h(CardTitle, null, "Profiles")),
+              h(CardContent, { className: "space-y-3" },
+                h("p", { className: "text-sm break-all" }, "Project prompt commit ", data.revision || "Unavailable"),
+                data.profiles.map(({ profile, installed, model, prompt }) => h("details",
+                  { key: profile, className: "space-y-3 rounded border p-3" },
+                  h("summary", { className: "cursor-pointer font-medium" }, profile + (installed ? "" : " · Not installed")),
+                  installed && h("a", { href: "/config?profile=" + encodeURIComponent(profile),
+                    className: "text-sm underline" }, "Open Hermes profile config"),
+                  h("p", { className: "text-sm" }, h("code", null, "Project/" + profile + "/worker.yaml"),
+                    !model ? " · Model unavailable" : model.override ? " · Model override" : " · Model inherited"),
+                  h(SettingsEdit, { label: "Codex model", profile, setting: "model", state: model, refresh }),
+                  h("p", { className: "text-sm" }, h("code", null, "Project/" + profile + "/prompt.md"),
+                    !prompt ? " · Committed state unavailable" : prompt.committed ? " · Committed text redacted" : " · No committed text"),
+                  prompt?.version && h("p", { className: "text-sm" },
+                    "Paste the complete replacement. To view or restore a previous version, use the project checkout on the host."),
+                  h(SettingsEdit, { label: "Project prompt replacement", profile, setting: "prompt", state: prompt, refresh }))))),
+            table("Settings inventory", ["Setting", "Scope and source", "Effective value", "Origin", "How to apply"],
+              data.inventory.map(({ name, scope, sources, effective, origin, apply }) => [
+                scope + "/" + name, name,
+                h("div", null, scope, h("ul", null, sources.map((path) =>
+                  h("li", { key: path }, h("code", null, path))))),
+                inventoryValue(effective), origin,
+                h("p", null, apply.split("`").map((part, index) => index % 2 ? h("code", { key: index }, part) : part)),
+              ]))));
   }
 
   const cardsURL = "/api/plugins/hermes-kanban-workflow/cards";
@@ -258,7 +326,8 @@
     const [tab, setTab] = useState("settings");
     const tabs = [["settings", "Settings"], ["cards", "Cards"]];
     function activate(event, index) {
-      const target = { ArrowLeft: 1 - index, ArrowRight: 1 - index, Home: 0, End: 1 }[event.key];
+      const target = { ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        ArrowRight: (index + 1) % tabs.length, Home: 0, End: tabs.length - 1 }[event.key];
       if (target === undefined) return;
       event.preventDefault();
       setTab(tabs[target][0]);

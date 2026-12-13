@@ -72,6 +72,54 @@ Network-enabled Codex workers can create and connect to Unix-domain sockets by d
 
 For tasks that need direct networking, such as multicast tests, set `network.enabled: true` and `network.direct: true`. Direct networking bypasses the proxy and its hostname rules. The filesystem profile still applies. [Codex network proxy](https://github.com/openai/codex/tree/main/codex-rs/network-proxy)
 
+### Use Workflow Settings
+
+Open **Workflow → Settings** in the installed dashboard. The inventory labels each source by root.
+**Project** is the checkout identified by `.hermes-local/kanban-workflow/workprompts-root`.
+**Runtime** is the deployment's `.hermes-local` directory. **Installed code** is
+`.hermes-local/kanban-workflow/code`. The table shows which layer supplies the current value,
+what it controls, and how to apply changes. Shell overrides can change the dashboard's launch
+settings. The inventory labels the saved settings and identifies the launch variables to check.
+
+- **Default review profile** changes `review_profile` in the working `board.yaml`. Choose an
+  installed profile for new review requests. **Restore inherited review profile** removes that
+  key so the installed default applies. Existing requests keep their recorded reviewer.
+- **Profiles** offers a model override for Codex-backed named workers. Save sets the model in
+  the working `PROFILE/worker.yaml`. **Restore inherited model** clears that key, so new
+  dispatches use the installed Codex model. For agent selection, Copilot preflight, and
+  execution mode, use [Configure named workers](#configure-named-workers).
+- **Commit project prompt** saves a complete replacement for `PROFILE/prompt.md` in a local
+  Git commit. The profile section shows the committed revision and redacts prompt text. A
+  dirty or staged version of that path needs to be resolved on the host first. To inspect or
+  recover a previous prompt, run `git show COMMIT:PROFILE/prompt.md` in the project checkout.
+  Paste that version as the replacement, or restore and commit the file on the host. A
+  profile with no committed prompt uses its other instruction sources. To return to that
+  state, remove the file and commit the deletion on the host.
+
+Routing and model changes take effect from the working files. The Settings request itself
+does not commit those YAML edits. Normal project synchronization can commit and push them
+later. Prompt edits take effect from the committed revision. Push from the host if the
+project needs the commit remotely before normal synchronization. Reload after a conflict,
+then check the current source before trying again. Already running turns keep the settings
+and instructions loaded when they started.
+
+Setup and upgrade inputs are grouped alongside the runtime readers they affect.
+
+| Sources | Readers and how they apply |
+| --- | --- |
+| `dashboard.env`, launch variables, deployment binding and profile configuration | Installer, shell launcher, and native Hermes. Apply port or access changes by restarting the dashboard. Apply gateway or profile environment changes after active turns finish. |
+| `board.yaml`, shipped board defaults, native `kanban.*` options | Setup and upgrade prepare board bindings and reconcile native dispatch. The role and worker readers resolve routing and legacy comment model authorization at runtime. |
+| `repositories.yaml`, `github-app.yaml`, `scratch-credentials.yaml`, host credential files | Setup checks configuration. Checkout, release, and publication read project rules and credentials. Use the host and GitHub administrator steps for grants and key provisioning. |
+| `codex-sandbox.yaml`, named worker files, `default-codex-model`, managed Copilot settings | Worker dispatch and resumed sessions resolve worker defaults and the applicable permission policy. Review live card overrides in **Cards**. |
+| `command-approvals.yaml`, native profile allowlists, local approval records, `upgrade-prerequisites.yaml` | Setup and upgrade compare declarations, consent, native rules, and executables. Use the exact terminal command from the inventory for an approved opt-in. |
+| Field Service directions and installed upstream binding | Setup and template update read local publication and refresh settings. Follow the terminal steps under [Maintain the installed workflow](#maintain-the-installed-workflow). |
+| `SOUL.md`, committed project prompt, named worker prompt, shared worker prompts | Native profile, project workprompt resolver, and named worker dispatch load their respective instruction sources. Inspect contents on the host. |
+
+The inventory groups native Hermes options and credential sources. It redacts prompt contents,
+credentials, repository identities, approval lists, and private configuration values. Deployment
+and session receipts, logs, project memory, and card data are runtime records. The per-card
+controls are in **Cards**. Workflow schedule settings are tracked in [#140](https://github.com/milyin/hermes-kanban-workflow/issues/140).
+
 ### Configure workers for an active card
 
 Open **Workflow → Cards** in the workspace dashboard. Filter the active board by status,
@@ -302,6 +350,25 @@ Declare optional host tool prerequisites in the project workflow's `upgrade-prer
 executables:
   rsync: Install rsync on the Hermes host using the project runbook.
 ```
+
+## Verify the installed Settings page
+
+Use a runner with a built Hermes dashboard, Node.js, a locally available `playwright-core`
+package, Chromium, and Python with PyYAML. Set `NODE_PATH` to the directory containing
+`playwright-core` and `WORKFLOW_CHROMIUM` to the Chromium executable. If the Hermes launcher
+cannot use its dependency environment from a disposable home, set `WORKFLOW_HERMES_PYTHON`
+to a provisioned Hermes Python and `WORKFLOW_HERMES_SOURCE` to its source checkout.
+
+Run the fixture under the deployment's shared heavy-fixture supervisor.
+
+```bash
+PYTHONPATH=workflow:scripts python3 /path/to/heavy_fixture.py \
+  run --owner developer --timeout 180 -- python3 workflow/tests/dashboard_settings_browser.py
+```
+
+The test creates two synthetic installations, starts one native dashboard without a gateway,
+and exercises browser edits, reloads, runtime readback, and restoration. Its synthetic running
+card acts as a marker for active-turn state.
 
 ## Verify template changes
 

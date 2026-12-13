@@ -30,57 +30,81 @@ class DashboardSettingsTest(unittest.TestCase):
         (home / "config.yaml").write_text("api_key: SYNTHETIC_CREDENTIAL_SENTINEL\n")
         return home, repo
 
-    def snapshot(self, home, other):
+    def helper(self, home, *args, data=None, other=None):
         return json.loads(subprocess.check_output(
-            [sys.executable, "-B", str(home / "kanban-workflow/code/dashboard_settings.py")],
-            env={"HERMES_HOME": str(other), "HERMES_KANBAN_HOME": str(other)},
+            [sys.executable, "-B", str(home / "kanban-workflow/code/dashboard_settings.py"), *args],
+            input=json.dumps(data).encode(), env={"HERMES_HOME": str(other), "HERMES_KANBAN_HOME": str(other)},
         ))
 
-    def test_default_and_override_sources_are_project_scoped(self):
+    def test_inventory_and_review_override_remain_project_scoped(self):
         home, repo = self.install("first")
         other, other_repo = self.install("second")
+        (home / "profiles/coordinator").mkdir(parents=True)
+        (home / "profiles/coordinator/config.yaml").write_text("api_key: SYNTHETIC_CREDENTIAL_SENTINEL\n")
         (other_repo / "board.yaml").write_text("board: second-deployment\nreview_profile: second-reviewer\n")
-        default = self.snapshot(home, other)
-        self.assertEqual(default["board"], "default")
-        self.assertEqual([row["profile"] for row in default["assignments"]], ["developer", "reviewer"])
-        default_plan = next(row for row in default["schedules"] if row["name"] == "strategic / plan")
-        self.assertEqual(default_plan["profile"], "architect")
-        self.assertEqual(default_plan["prompts"], [{"kind": "Core", "path": "cron-prompts/plan.md"}])
-
-        (repo / "board.yaml").write_text("review_profile: coordinator\n")
-        (repo / "cron.yaml").write_text(
-            "jobs:\n  strategic:\n    elements:\n      plan:\n"
-            "        profile: coordinator\n        append_prompts: [local-plan.md]\n"
-        )
-        (repo / "local-plan.md").write_text("SYNTHETIC_CREDENTIAL_SENTINEL")
+        (repo / "board.yaml").write_text("model_override_comment_authors: [private-author]\n")
         (repo / "coordinator/worker.yaml").write_text("prompt: SYNTHETIC_CREDENTIAL_SENTINEL\n")
-        (repo / "developer/prompt.md").unlink()
-        (repo / "coordinator/prompt.md").write_text("SYNTHETIC_CREDENTIAL_SENTINEL")
-        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
-                        "commit", "-qm", "Synthetic project override"], check=True)
-        (repo / "developer/prompt.md").write_text("Uncommitted prompt")
-        override = self.snapshot(home, other)
+        original = self.helper(home, other=other)
+        self.assertEqual("reviewer", original["routing"]["effective"])
+        self.assertFalse(original["routing"]["override"])
+        paths = {path for row in original["inventory"] for path in row["sources"]}
+        self.assertTrue(any("repositories.yaml" in path for path in paths))
+        self.assertTrue(any("codex-sandbox.yaml" in path for path in paths))
+        for private in ("SYNTHETIC_CREDENTIAL_SENTINEL", "second-deployment", "second-reviewer", "private-author"):
+            self.assertNotIn(private, json.dumps(original))
 
-        self.assertEqual(override["assignments"][1]["profile"], "coordinator")
-        plan = next(row for row in override["schedules"] if row["name"] == "strategic / plan")
-        self.assertEqual(plan["profile"], "coordinator")
-        self.assertEqual(plan["prompts"], [*default_plan["prompts"], {"kind": "Project", "path": "local-plan.md"}])
-        profiles = {row["profile"]: row for row in override["profiles"]}
-        self.assertEqual(profiles["coordinator"]["project"], "coordinator/prompt.md")
-        self.assertEqual(profiles["coordinator"]["worker"], "coordinator/worker.yaml")
-        self.assertIsNone(profiles["developer"]["project"])
-        self.assertNotEqual(default["revision"], override["revision"])
-        (repo / "cron.yaml").write_text(
-            "jobs:\n  strategic:\n    elements:\n      plan:\n"
-            "        profile: coordinator\n        prompts: [local-plan.md]\n"
-        )
-        replacement = self.snapshot(home, other)
-        plan = next(row for row in replacement["schedules"] if row["name"] == "strategic / plan")
-        self.assertEqual(plan["prompts"], [{"kind": "Project", "path": "local-plan.md"}])
-        self.assertEqual(plan["profile"], "coordinator")
-        for excluded in ("SYNTHETIC_CREDENTIAL_SENTINEL", "second-deployment", "second-reviewer"):
-            self.assertNotIn(excluded, json.dumps([default, override, replacement]))
+        data = {"setting": "review", "profile": None, "value": "coordinator",
+                "version": original["routing"]["version"]}
+        self.assertEqual(409, self.helper(other, "save", data=data)["status_code"])
+        self.assertEqual(400, self.helper(home, "save", data={**data, "value": "developer"})["status_code"])
+        changed = self.helper(home, "save", data=data)
+        self.assertEqual("coordinator", changed["effective"])
+        self.assertTrue(changed["override"])
+        self.assertEqual(409, self.helper(home, "save", data=data)["status_code"])
+        restored = self.helper(home, "save", data={**data, "value": None, "version": changed["version"]})
+        self.assertEqual("reviewer", restored["effective"])
+        self.assertEqual("model_override_comment_authors:\n- private-author\n", (repo / "board.yaml").read_text())
+
+    def test_model_and_prompt_have_distinct_persistence(self):
+        home, repo = self.install("write")
+        (home / "kanban-workflow/default-codex-model").write_text("fixture-default\n")
+        initial = self.helper(home)
+        profile = next(row for row in initial["profiles"] if row["profile"] == "developer")
+        model = {"setting": "model", "profile": "developer", "value": "new-model",
+                 "version": profile["model"]["version"]}
+        changed = self.helper(home, "save", data=model)
+        self.assertEqual("new-model", changed["effective"])
+        self.assertEqual(initial["revision"], self.helper(home)["revision"])
+        self.assertEqual("fixture-default", self.helper(home, "save", data={
+            **model, "value": None, "version": changed["version"],
+        })["effective"])
+        self.assertFalse((repo / "developer/worker.yaml").exists())
+
+        prompt = {"setting": "prompt", "profile": "developer", "value": "Synthetic replacement\n",
+                  "version": profile["prompt"]["version"]}
+        working = repo / "developer/prompt.md"
+        baseline = working.read_bytes()
+        working.write_text("Working change")
+        self.assertEqual(400, self.helper(home, "save", data=prompt)["status_code"])
+        self.assertEqual("Working change", working.read_text())
+        working.write_bytes(baseline)
+        result = self.helper(home, "save", data=prompt)
+        self.assertNotEqual(initial["revision"], result["revision"])
+        self.assertEqual(409, self.helper(home, "save", data=prompt)["status_code"])
+        self.assertEqual("Synthetic replacement\n", subprocess.check_output(
+            ["git", "-C", str(repo), "show", "HEAD:developer/prompt.md"], text=True))
+        self.assertNotIn("Synthetic replacement", json.dumps(self.helper(home)))
+
+    def test_missing_and_invalid_sources_are_isolated(self):
+        home, repo = self.install("missing")
+        (repo / "board.yaml").write_text("review_profile: [invalid]\n")
+        result = self.helper(home)
+        self.assertIsNone(result["routing"])
+        self.assertTrue(result["profiles"])
+        (home / "kanban-workflow/workprompts-root").unlink()
+        result = self.helper(home)
+        self.assertFalse(result["bound"])
+        self.assertIsNone(result["routing"]["version"])
 
     def test_cards_preserve_worker_reason_and_require_explicit_role_approval(self):
         home, _ = self.install("cards")

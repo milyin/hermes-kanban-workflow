@@ -1,0 +1,96 @@
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const { readFileSync, existsSync } = require("node:fs");
+const { join } = require("node:path");
+const { chromium } = require("playwright-core");
+
+const fixture = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const endpoint = "/api/plugins/hermes-kanban-workflow/settings";
+
+function resolve() {
+  const script = [
+    "from roles import configured_review_target",
+    "from kanban import workprompt_snapshot",
+    "import json",
+    "print(json.dumps([configured_review_target(), workprompt_snapshot('developer')['text']]))",
+  ].join("\n");
+  return JSON.parse(execFileSync(fixture.python, ["-B", "-c", script],
+    { cwd: join(fixture.home, "kanban-workflow/code"), encoding: "utf8" }));
+}
+
+async function main() {
+  const browser = await chromium.launch({ executablePath: process.argv[3] });
+  try {
+    const page = await browser.newPage();
+    page.on("pageerror", (error) => console.error("Page error", error.message));
+    page.on("response", async (response) => {
+      if (response.url().includes(endpoint) && response.status() >= 500) {
+        console.error("Settings endpoint failure", response.status(), await response.text());
+      }
+    });
+    page.setDefaultTimeout(15000);
+    assert.equal((await fetch(fixture.url + endpoint)).status, 401);
+    const unauth = await fetch(fixture.url + endpoint, { method: "PUT", body: "{}" });
+    assert.equal(unauth.status, 401);
+    await page.goto(fixture.url + "/workflow");
+    await page.getByRole("table", { name: "Settings inventory" }).waitFor().catch(async (error) => {
+      console.error((await page.locator("body").innerText()).slice(0, 2500));
+      throw error;
+    });
+    await page.getByText("Project/board.yaml · inherited value reviewer").waitFor();
+    await page.getByText("Installed code/board.yaml · review_profile", { exact: true }).waitFor();
+    assert.match(readFileSync(join(fixture.home, "kanban-workflow/code/board.yaml"), "utf8"),
+      /^review_profile: reviewer$/m);
+    assert.equal(existsSync(join(fixture.checkout, "board.yaml")), false);
+    const initial = await page.evaluate(async (endpoint) =>
+      window.__HERMES_PLUGIN_SDK__.fetchJSON(endpoint), endpoint);
+    const payload = { setting: "review", profile: null, version: initial.routing.version, value: "coordinator" };
+    const request = async (data) => page.evaluate(async ({ endpoint, data }) => {
+      const result = await window.__HERMES_PLUGIN_SDK__.authedFetch(endpoint,
+        { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+      return [result.status, await result.text()];
+    }, { endpoint, data });
+    assert.equal((await request({ ...payload, version: fixture.foreignVersion }))[0], 409);
+    const invalid = await request({ ...payload, value: fixture.secret });
+    assert.equal(invalid[0], 400);
+    assert.ok(!invalid[1].includes(fixture.secret));
+    assert.deepEqual(resolve(), ["reviewer", fixture.originalPrompt]);
+
+    await page.getByRole("combobox", { name: /Default review profile/ }).selectOption("coordinator");
+    await page.getByRole("button", { name: "Save default review profile" }).click();
+    await page.getByText(/Effective value is coordinator/).waitFor();
+    assert.equal((await request(payload))[0], 409);
+    assert.match(readFileSync(join(fixture.checkout, "board.yaml"), "utf8"), /review_profile: coordinator/);
+
+    await page.locator("summary").filter({ hasText: /^developer$/ }).click();
+    await page.getByText("Project/developer/prompt.md", { exact: true }).first().waitFor();
+    await page.getByRole("textbox", { name: "Project prompt replacement", exact: true }).fill(fixture.replacement);
+    await page.getByRole("button", { name: "Commit project prompt" }).click();
+    await page.getByText(/Committed locally at/).waitFor();
+    await page.reload();
+    await page.getByRole("button", { name: "Restore inherited review profile" }).waitFor();
+    assert.deepEqual(resolve(), ["coordinator", fixture.replacement]);
+    assert.equal(readFileSync(join(fixture.checkout, "developer/prompt.md"), "utf8"), fixture.replacement);
+    const after = await page.evaluate((endpoint) => window.__HERMES_PLUGIN_SDK__.fetchJSON(endpoint), endpoint);
+    assert.ok(!JSON.stringify([initial, after]).includes(fixture.secret));
+    assert.ok(!JSON.stringify(after).includes(fixture.replacement.trim()));
+
+    await page.getByRole("button", { name: "Restore inherited review profile" }).click();
+    await page.getByText(/Effective value is reviewer/).waitFor();
+    await page.locator("summary").filter({ hasText: /^developer$/ }).click();
+    await page.getByRole("textbox", { name: "Project prompt replacement", exact: true }).fill(fixture.originalPrompt);
+    await page.getByRole("button", { name: "Commit project prompt" }).click();
+    await page.getByText(/Committed locally at/).waitFor();
+    await page.reload();
+    await page.getByText("Project/board.yaml · inherited value reviewer").waitFor();
+    assert.deepEqual(resolve(), ["reviewer", fixture.originalPrompt]);
+    assert.equal(existsSync(join(fixture.checkout, "board.yaml")), false);
+
+    await page.getByRole("tab", { name: "Cards" }).click();
+    await page.getByText("Synthetic active turn", { exact: true }).waitFor();
+  } finally {
+    await browser.close();
+  }
+}
+
+main().catch((error) => { console.error(error); process.exitCode = 1; });
