@@ -47,31 +47,41 @@ shift
 exec /usr/bin/setpriv --reuid "$SUDO_UID" --regid "$SUDO_GID" --init-groups \
     --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all -- "$@"
 """
+SANDBOX_POLICY_LAUNCH = (
+    '/usr/bin/mount --bind "$1" "$2"; shift 2; '
+    'exec /usr/bin/setpriv --reuid "$SUDO_UID" --regid "$SUDO_GID" --init-groups '
+    '--no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all -- "$@"'
+)
 SANDBOX_ERROR = re.compile(
     r"sandbox[^\n]*(?:unavailable|unsupported|not supported|not enabled|failed to (?:start|initialize))",
     re.IGNORECASE,
 )
 
 
-def admin_settings(path):
-    for entry in reversed((path, *path.parents)):
+def require_admin_path(path, *, directory=False):
+    for entry in (*reversed(path.parents), path):
         metadata = entry.lstat()
-        regular = stat.S_ISREG if entry == path else stat.S_ISDIR
+        regular = stat.S_ISREG if entry == path and not directory else stat.S_ISDIR
         if metadata.st_uid != 0 or metadata.st_mode & 0o022 or not regular(metadata.st_mode):
             raise ValueError(f"Expected a root-owned policy path protected from group and other writes at {entry}")
+
+
+def admin_settings(path):
+    require_admin_path(path)
     return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields,
                       parse_constant=reject_non_json_constant)
 
 
-def require_managed_sandbox():
+def require_managed_sandbox(path=None):
+    path = MANAGED_SETTINGS if path is None else path
     # The CLI consumes this root-controlled policy at startup. The workspace probe
     # and user settings alone cannot make Copilot refuse a failed sandbox.
     diagnostic = (
-        f"Managed Copilot isolation requires an administrator policy at {MANAGED_SETTINGS} with "
+        f"Managed Copilot isolation requires an administrator policy at {path} with "
         "sandbox.enabled and sandbox.failIfUnavailable set to true and sandbox.allowBypass set to false"
     )
     try:
-        settings = admin_settings(MANAGED_SETTINGS)
+        settings = admin_settings(path)
     except (OSError, ValueError, WorkflowError) as error:
         raise WorkflowError(f"{diagnostic} ({error})") from error
     sandbox = settings.get("sandbox") if isinstance(settings, dict) else None
@@ -104,30 +114,78 @@ def copilot_token(home, environment):
     return token
 
 
-def host_copilot_command(command, env, private_paths=()):
+def project_policy_directory(host_mode):
+    from kanban import hermes_home
+
+    binding = hermes_home() / "kanban-workflow" / "copilot-policy-root"
+    try:
+        binding.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise WorkflowError(f"Cannot inspect Copilot policy binding at {binding}: {error}") from error
+    try:
+        parent = binding.parent.lstat()
+        if (parent.st_uid not in (0, os.getuid()) or parent.st_mode & 0o022
+                or not stat.S_ISDIR(parent.st_mode)):
+            raise ValueError("The binding directory must be protected and owned by root or the gateway user")
+        descriptor = os.open(binding, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, encoding="utf-8") as file:
+            metadata = os.fstat(file.fileno())
+            if (metadata.st_uid not in (0, os.getuid()) or metadata.st_mode & 0o022
+                    or not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1):
+                raise ValueError("The binding must be a protected regular file owned by root or the gateway user")
+            contents = file.read(4097)
+        root = Path(contents.strip())
+        if len(contents) > 4096 or not root.is_absolute() or root.resolve() != root:
+            raise ValueError("Copilot policy root must be a canonical absolute path")
+        directory = root / ("host" if host_mode else "sandbox")
+        require_admin_path(directory, directory=True)
+        require_admin_path(MANAGED_SETTINGS.parent, directory=True)
+        if set(directory.iterdir()) != {directory / MANAGED_SETTINGS.name}:
+            raise ValueError("Expected only managed-settings.json in the selected policy directory")
+    except (OSError, ValueError, RuntimeError) as error:
+        raise WorkflowError(f"Invalid deployment Copilot policy binding at {binding}: {error}") from error
+    return directory
+
+
+def host_copilot_command(command, env, private_paths=(), *, policy_directory=None):
     if sys.platform != "linux" or os.getuid() == 0:
         raise WorkflowError("Copilot host mode requires a non-root gateway user on Linux")
+    policy_path = HOST_SETTINGS if policy_directory is None else policy_directory / MANAGED_SETTINGS.name
     try:
         # Validate the target even when its policy settings differ at another site.
-        admin_settings(MANAGED_SETTINGS)
-        settings = admin_settings(HOST_SETTINGS)
+        if policy_directory is None:
+            admin_settings(MANAGED_SETTINGS)
+        settings = admin_settings(policy_path)
         if (not isinstance(settings, dict) or set(settings) != {"sandbox"}
                 or not isinstance(settings["sandbox"], dict) or set(settings["sandbox"]) != {"enabled"}
                 or settings["sandbox"]["enabled"] is not False):
             raise ValueError("Expected sandbox.enabled set to false in the alternate policy")
     except (OSError, ValueError, WorkflowError) as error:
-        raise WorkflowError(f"Copilot host mode requires the administrator's alternate policy at {HOST_SETTINGS}: {error}") from error
+        raise WorkflowError(f"Copilot host mode requires the administrator's alternate policy at {policy_path}: {error}") from error
     # Hide deployment secrets and state before running tools with host-user permissions.
     hidden = []
     for path in sorted({path.resolve() for path in private_paths if path.exists()}):
         if not any(path.is_relative_to(parent) for parent in hidden):
             hidden.append(path)
+    source, target = ((HOST_SETTINGS, MANAGED_SETTINGS) if policy_directory is None
+                      else (policy_directory, MANAGED_SETTINGS.parent))
     return ["/usr/bin/sudo", "-n", "--preserve-env=" + ",".join(sorted(env)),
             "/usr/bin/unshare", "--mount", "--propagation", "private", "/bin/sh", "-eu", "-c",
-            HOST_LAUNCH, "sh", str(HOST_SETTINGS), str(MANAGED_SETTINGS), *map(str, hidden), "--", *command]
+            HOST_LAUNCH, "sh", str(source), str(target), *map(str, hidden), "--", *command]
 
 
-def check_cli(env, token, *, native_sandbox, network_enabled):
+def sandbox_policy_command(command, env, directory):
+    if sys.platform != "linux" or os.getuid() == 0:
+        raise WorkflowError("Deployment-selected Copilot sandbox policy requires a non-root gateway user on Linux")
+    return ["/usr/bin/sudo", "-n", "--preserve-env=" + ",".join(sorted(env)),
+            "/usr/bin/unshare", "--mount", "--propagation", "private", "/bin/sh", "-eu", "-c",
+            SANDBOX_POLICY_LAUNCH,
+            "sh", str(directory), str(MANAGED_SETTINGS.parent), *command]
+
+
+def check_cli(env, token, *, native_sandbox, network_enabled, sandbox_policy_path=None):
     if not token.strip():
         raise WorkflowError(
             f"Configure {LOGIN_TOKEN} for the Hermes gateway or provision {TOKEN_PATH} in the Hermes runtime. "
@@ -155,7 +213,7 @@ def check_cli(env, token, *, native_sandbox, network_enabled):
             raise WorkflowError(f"Managed Copilot isolation is unavailable: {probe.stderr.strip() or 'bwrap failed'}")
     except subprocess.TimeoutExpired as error:
         raise WorkflowError("Timed out checking GitHub Copilot CLI or its sandbox prerequisites") from error
-    require_managed_sandbox()
+    require_managed_sandbox(sandbox_policy_path)
     if network_enabled:
         dependencies = ("slirp4netns", "unshare", "nsenter", "iptables", "ip6tables",
                         "iptables-restore", "ip6tables-restore")
@@ -273,6 +331,7 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                  continuation=None, save_correction=None, save_corrected_response=None, session_root=None):
     unsafe = policy is None
     native_sandbox = not unsafe and not host_mode
+    policy_directory = None if unsafe else project_policy_directory(host_mode)
     if unsafe:
         require_unsafe_host_mode()
     # Hermes can put both the run directory and TMPDIR under masked deployment paths.
@@ -311,6 +370,8 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
         else:
             config.mkdir(mode=0o700)
         probe_env = {key: env[key] for key in ("PATH", "HOME", "COPILOT_HOME", "COPILOT_CACHE_HOME") if key in env}
+        sandbox_policy_path = policy_directory / MANAGED_SETTINGS.name if (
+            native_sandbox and policy_directory is not None) else None
         binary = None
         settings = {"disableAllHooks": True}
         if native_sandbox:
@@ -362,12 +423,16 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                     remaining_worker_time(deadline)
                     if binary is None:
                         binary = check_cli(probe_env, token, native_sandbox=native_sandbox,
-                                           network_enabled=native_sandbox and policy["network"]["enabled"])
-                    if native_sandbox:
-                        require_managed_sandbox()
+                                           network_enabled=native_sandbox and policy["network"]["enabled"],
+                                           sandbox_policy_path=sandbox_policy_path)
+                    elif native_sandbox:
+                        require_managed_sandbox(sandbox_policy_path)
                     launch = [binary, *command, *options, "--prompt", message]
                     if host_mode:
-                        launch = host_copilot_command(launch, turn_env, private_paths)
+                        launch = host_copilot_command(launch, turn_env, private_paths, **(
+                            {"policy_directory": policy_directory} if policy_directory is not None else {}))
+                    elif policy_directory is not None:
+                        launch = sandbox_policy_command(launch, turn_env, policy_directory)
                     process = running.enter_context(subprocess.Popen(
                         launch, cwd=cwd, env=turn_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE, start_new_session=True, pass_fds=(lease.fileno(),),
@@ -389,8 +454,9 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
             if SANDBOX_ERROR.search(diagnostics) or process.returncode and SANDBOX_ERROR.search(combined):
                 raise WorkflowError(f"GitHub Copilot CLI could not establish managed isolation. See {log}")
             if process.returncode:
-                if host_mode and re.search(r"(?m)^(sudo|unshare|mount|setpriv):", diagnostics):
-                    raise WorkflowError("Copilot host launch failed. Check noninteractive sudo, the private mount namespace "
+                if (host_mode or policy_directory is not None) and re.search(
+                        r"(?m)^(sudo|unshare|mount|setpriv):", diagnostics):
+                    raise WorkflowError("Copilot mount launch failed. Check noninteractive sudo, the private mount namespace "
                                         f"and privilege drop. See {log}")
                 if re.search(r"authenticat|not logged in|sign.in|401", combined, re.IGNORECASE):
                     raise WorkflowError(f"GitHub Copilot CLI authentication failed. Check {LOGIN_TOKEN}. See {log}")

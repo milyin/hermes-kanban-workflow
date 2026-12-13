@@ -1,6 +1,6 @@
 """Named-worker deadline and recovery regressions using a disposable native board."""
 
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime
 import json
 import os
@@ -12,6 +12,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from comment_text import plain_comment
+import kanban
 import role_evidence
 import role_plugin
 import roles
@@ -96,6 +98,134 @@ class WorkerDeadlineTest(unittest.TestCase):
                 self.assertEqual("ready", launcher.wait()["status"])
             self.assertIsNone(launcher.hooks[0]("kanban_block", {"task_id": "t_a"}))
             launcher.launch.assert_called_once()
+
+
+class GeneratedCommentTest(unittest.TestCase):
+    def test_removes_link_destinations_and_preserves_readable_context(self):
+        examples = {
+            f"{PR} must be an open draft before review": "PR #42 must be an open draft before review",
+            f"Fix [the draft](<{PR}> \"Details\") first.": "Fix the draft first.",
+            f"Compare <{PR}#issuecomment-1> with ({PR}).": "Compare PR #42 with (PR #42).",
+            f"gh: See `{PR}`, then retry.": "gh: See `PR #42`, then retry.",
+            "Read [the logs](https://example.com/log(run)) again.": "Read the logs again.",
+        }
+        for raw, expected in examples.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(expected, plain_comment(raw))
+
+
+@unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")
+class DraftBlockDispatchTest(unittest.TestCase):
+    @contextmanager
+    def native_board(self):
+        import argparse
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        from hermes_cli.kanban import kanban_command
+        from hermes_cli.kanban_parser import build_parser
+
+        cli = argparse.ArgumentParser()
+        build_parser(cli.add_subparsers())
+
+        def native_command(argv, *, env):
+            self.assertEqual(["hermes", "kanban"], argv[:2])
+            output = StringIO()
+            with patch.dict(os.environ, env), redirect_stdout(output):
+                self.assertEqual(0, kanban_command(cli.parse_args(argv[1:])))
+            return output.getvalue()
+
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
+            home = Path(temporary)
+            database = home / "kanban.db"
+            stack.enter_context(patch.dict(os.environ, {
+                "HERMES_HOME": str(home), "HERMES_KANBAN_HOME": str(home),
+                "HERMES_KANBAN_DB": str(database), "HERMES_KANBAN_TASK": "",
+                "HERMES_ENABLE_PROJECT_PLUGINS": "0",
+                "HERMES_KANBAN_WORKSPACES_ROOT": str(home / "workspaces"),
+            }))
+            db = stack.enter_context(kanban_db_connect.connect_closing(db_path=database))
+            stack.enter_context(patch.object(kanban, "command", side_effect=native_command))
+            stack.enter_context(patch.object(worker, "command", side_effect=native_command))
+            yield db, home
+
+    def test_markdown_links_become_readable_text_in_stored_blockers(self):
+        from markdown_it import MarkdownIt
+
+        renderer = MarkdownIt()
+        reasons = (
+            "Review [the\n draft](//github.com/example/project/pull/42) before retrying.",
+            "Review [the draft][pr] before retrying.\n\n[pr]:\n  //github.com/example/project/pull/42",
+            f'Review [the draft]({PR}\n "Draft details") before retrying.',
+            f'Review [the draft][] before retrying.\n\n[THE DRAFT]:\n  <{PR}>\n  "Draft details"',
+            f"Review [the draft] before retrying.\n\n[the draft]: {PR}",
+            "Review [the draft][pr] before retrying.\n\n> [pr]: //github.com/example/project/pull/42",
+            "Review [the draft][pr] before retrying.\n\n- [pr]: //github.com/example/project/pull/42",
+            'Review <a href="//github.com/example/project/pull/42">the draft</a> before retrying.',
+        )
+        cases = [(reason, "the draft") for reason in reasons]
+        cases.append((
+            "Review [the draft [step [2]]](//github.com/example/project/pull/42) before retrying.",
+            "the draft [step [2]]",
+        ))
+        with self.native_board() as (db, _):
+            for reason, label in cases:
+                with self.subTest(reason=reason):
+                    self.assertIn("<a href=", renderer.render(reason))
+                    card = board.create_task(db, title="Check a blocker", assignee="developer")
+                    run = board.claim_task(db, card, expect_assignee="developer").current_run_id
+                    args = SimpleNamespace(card=card, run_id=run, board="default", worker="developer")
+                    worker.route(args, {}, "developer", {"status": "blocked", "reason": reason}, {})
+                    comment, = board.list_comments(db, card)
+                    self.assertNotIn("github.com", comment.body)
+                    rendered = renderer.render(comment.body)
+                    self.assertNotIn("<a ", rendered)
+                    self.assertEqual(f"<p>BLOCKED: Review {label} before retrying.</p>\n", rendered)
+
+    def test_not_a_draft_blocks_then_dispatches_same_card_to_same_developer(self):
+        from hermes_cli import kanban_db_dispatch as dispatcher
+
+        with self.native_board() as (db, home):
+            body = BODY + f"- Pull request: [Synthetic draft](<{PR}>)\n"
+            card = board.create_task(db, title="Update the fixture draft", body=body,
+                                     assignee="developer", workspace_kind="scratch")
+            run = board.claim_task(db, card, expect_assignee="developer").current_run_id
+            args = SimpleNamespace(card=card, run_id=run, board="default", worker="developer")
+            pr = {"url": PR, "state": "OPEN", "headRefOid": "a" * 40, "baseRefName": "main",
+                  "isDraft": False, "body": "## Verification\nSynthetic test passed.\n"}
+            evidence = {"pr_url": PR, "head_sha": pr["headRefOid"], "base_branch": "main"}
+
+            def validate():
+                return kanban.reported_pr_links(args, {"reported_prs": [evidence]}, [PR], None)
+
+            with patch.dict(os.environ, {
+                "HERMES_KANBAN_TASK": card, "HERMES_KANBAN_BOARD": "default",
+                "HERMES_KANBAN_RUN_ID": str(run), "HERMES_DELEGATED_CHILD_CONTEXT": "",
+            }), patch.object(kanban, "read_pr", return_value=pr), \
+                    patch.object(worker, "card_scratch_workspace", return_value=home), \
+                    patch.object(worker, "execute", side_effect=lambda *a, **k: validate()), \
+                    patch.object(worker, "signal"), patch.object(worker, "emit"):
+                worker.run(args)
+                self.assertEqual("blocked", board.get_task(db, card).status)
+                self.assertEqual(["BLOCKED: PR #42 must be an open draft before review"],
+                                 [comment.body for comment in board.list_comments(db, card)])
+                receipt = worker.card_dir(args) / "runs" / str(run) / "worker-result.json"
+                self.assertEqual({"status": "blocked", "reason": f"{PR} must be an open draft before review"},
+                                 worker.load(receipt))
+                pr["isDraft"] = True
+                self.assertEqual([evidence], validate())
+
+            self.assertTrue(board.unblock_task(db, card))
+            spawn = Mock(return_value=None)
+            with patch.object(dispatcher, "_profile_exists_fn", return_value=lambda _: True):
+                result = dispatcher.dispatch_once(db, spawn_fn=spawn, max_spawn=1, board="default")
+            self.assertEqual([], result.respawn_guarded)
+            spawn.assert_called_once()
+            task = board.get_task(db, card)
+            self.assertEqual(("running", "developer", body), (task.status, task.assignee, task.body))
+            self.assertEqual([PR], card_links(task.body)["pull_requests"])
+            self.assertNotEqual(run, task.current_run_id)
+            self.assertFalse(any(event.kind == "review_requested" for event in board.list_events(db, card)))
 
 
 @unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")

@@ -15,6 +15,7 @@ from websockets.exceptions import WebSocketException
 
 from board_settings import board_settings
 from codex_session import WorkflowError
+from comment_text import plain_comment
 from github_signature import model_id, signing_instructions
 from kanban import (CARD_PATTERN, SESSION_RESTART, board_comment, board_event, board_write, card_dir,
                     emit, hermes_home, load, lock,
@@ -175,8 +176,8 @@ def escalate(args):
             if (task["status"] not in {"triage", "todo", "ready", "scheduled", "blocked", "review"}
                     or task["claim_lock"] or task["current_run_id"] is not None):
                 raise WorkflowError("Escalation requires a settled, unfinished card")
-            message = (f"{MARKER}{args.question}\n\nRecommendation: {args.recommendation}"
-                       f"\n\nAfter your reply: {args.after_reply}")
+            message = plain_comment(f"{MARKER}{args.question}\n\nRecommendation: {args.recommendation}"
+                                    f"\n\nAfter your reply: {args.after_reply}")
             hold_card(db, args.card, task, args.question)
             updated_title = title if marked else MARKER + title
             last = db.execute(
@@ -260,7 +261,7 @@ def board_action(args):
     if action == "attachments":
         return json.loads(kanban("attachments", "--json", "--", args.card))
     if action == "comment":
-        kanban("comment", "--author", args.profile or "operator", "--", args.card, args.text)
+        kanban("comment", "--author", args.profile or "operator", "--", args.card, plain_comment(args.text))
         return show(args.card)["comments"][-1]
     if action == "link":
         kanban("link", "--", args.parent, args.card)
@@ -276,7 +277,7 @@ def board_action(args):
             raise WorkflowError("Supply the card fields to edit")
         kanban("edit", *fields, "--", args.card)
     elif action == "unblock":
-        kanban("unblock", "--reason=" + args.reason, "--", args.card)
+        kanban("unblock", "--reason=" + plain_comment(args.reason), "--", args.card)
         if show(args.card)["task"]["title"].startswith(MARKER):
             args.action = "clear-escalation"
             escalate(args)
@@ -287,13 +288,13 @@ def board_action(args):
         implementer = implementation_handoff(card).get("profile")
         if not implementer:
             raise WorkflowError("The card has no recorded implementer to resume")
-        kanban("reopen-review", "--reason=" + args.reason, "--", args.card)
+        kanban("reopen-review", "--reason=" + plain_comment(args.reason), "--", args.card)
         task = show(args.card)["task"]
         if task["status"] not in {"ready", "todo"} or task["assignee"] != implementer:
             raise WorkflowError("Hermes did not restore the card to its implementer; verify routing before dispatch")
         return task
     else:
-        kanban(action, "--", args.card, args.reason)
+        kanban(action, "--", args.card, plain_comment(args.reason))
     return show(args.card)["task"]
 
 
@@ -339,8 +340,9 @@ def restart_session(args):
 
 def private_role_directory(home):
     temporary_root = (home / "cache" / "scratch").resolve()
+    markers = (path / ".git" for path in (temporary_root, *temporary_root.parents))
     if (not temporary_root.is_relative_to(home)
-            or any((path / ".git").exists() for path in (temporary_root, *temporary_root.parents))):
+            or any(marker.is_symlink() or marker.is_file() or (marker / "HEAD").exists() for marker in markers)):
         raise WorkflowError("The scheduled role requires an isolated working directory outside Git checkouts")
     temporary_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     return tempfile.TemporaryDirectory(prefix="hermes-role-context-", dir=temporary_root)
@@ -429,15 +431,19 @@ def refresh_memory():
     return results
 
 
+def schedule_lock(home, role):
+    locks = home / "kanban-workflow" / "schedule-locks"
+    locks.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return lock(locks / f"{profile_name(role)}.lock", blocking=False)
+
+
 def scheduled_run(role, prompt, *, toolsets=ROLE_TOOLSETS, scheduled=False):
     role = profile_name(role)
     home = hermes_home()
     root = installation_root()
     from deployment import environment
 
-    locks = home / "kanban-workflow" / "schedule-locks"
-    locks.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with lock(locks / f"{role}.lock", blocking=False) as lease:
+    with schedule_lock(home, role) as lease:
         if lease is None:
             return {"status": "skipped", "summary": f"Skipped because a {role} run is already active."}
         manifest = policy()
