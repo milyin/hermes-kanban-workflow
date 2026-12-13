@@ -39,6 +39,14 @@ async function main() {
     });
     await page.getByText("Project/board.yaml · inherited value reviewer").waitFor();
     await page.getByText("Installed code/board.yaml · review_profile", { exact: true }).waitFor();
+    await page.getByRole("row", { name: /Dashboard launch and access/ })
+      .getByText("On when a port is configured", { exact: true }).waitFor();
+    await page.getByRole("row", { name: /GitHub App publication and key/ })
+      .getByText("local key", { exact: true }).waitFor();
+    await page.getByRole("row", { name: /Native command allowlist Profile · reviewer/ })
+      .getByText("No commands declared for this profile", { exact: true }).waitFor();
+    await page.getByRole("row", { name: /Publication attribution/ })
+      .getByText("System hostname (redacted)", { exact: true }).waitFor();
     assert.match(readFileSync(join(fixture.home, "kanban-workflow/code/board.yaml"), "utf8"),
       /^review_profile: reviewer$/m);
     assert.equal(existsSync(join(fixture.checkout, "board.yaml")), false);

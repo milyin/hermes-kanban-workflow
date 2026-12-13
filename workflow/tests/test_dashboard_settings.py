@@ -36,6 +36,83 @@ class DashboardSettingsTest(unittest.TestCase):
             input=json.dumps(data).encode(), env={"HERMES_HOME": str(other), "HERMES_KANBAN_HOME": str(other)},
         ))
 
+    def inventory_row(self, snapshot, name, scope=None):
+        row, = (row for row in snapshot["inventory"]
+                if row["name"] == name and (scope is None or row["scope"] == scope))
+        return row
+
+    def test_saved_autostart_and_publication_environment_are_distinguished(self):
+        home, _ = self.install("launcher")
+        name = "Dashboard launch and access"
+        before = self.helper(home)
+        default = self.inventory_row(before, name)
+        self.assertEqual("On", default["effective"]["saved autostart"])
+        self.assertEqual("On when a port is configured", default["effective"]["autostart default"])
+        self.assertEqual("Default", default["effective"]["autostart source"])
+
+        for setting, expected in (("0", "Off"), ("1", "On")):
+            (home / "dashboard.env").write_text(f"HERMES_DASHBOARD_PORT=9129\nHERMES_DASHBOARD_AUTOSTART={setting}\n")
+            row = self.inventory_row(self.helper(home), name)
+            self.assertEqual(expected, row["effective"]["saved autostart"])
+            self.assertEqual("Saved override", row["effective"]["autostart source"])
+            self.assertIn("Unknown", row["effective"]["launch environment override"])
+            self.assertIn("Runtime/dashboard.env · HERMES_DASHBOARD_AUTOSTART", row["sources"])
+            self.assertIn("printenv HERMES_DASHBOARD_AUTOSTART", row["apply"])
+
+        attribution = self.inventory_row(before, "Publication attribution")
+        self.assertIn("Workflow host environment · HERMES_INSTALLATION_NAME", attribution["sources"])
+        self.assertEqual("System hostname (redacted)", attribution["effective"]["default"])
+        self.assertIn("Unknown", attribution["effective"]["publishing environment override"])
+        self.assertIn("restart the gateway", attribution["apply"])
+
+    def test_app_key_presence_and_native_approval_coverage_remain_redacted(self):
+        home, repo = self.install("host-state")
+        app = "GitHub App publication and key"
+        allowlist = "Native command allowlist"
+        command = "echo PRIVATE_TEST_COMMAND"
+        flavor = "gh fake-unrelated-rule"
+        profile = home / "profiles/reviewer/config.yaml"
+        profile.parent.mkdir(parents=True, exist_ok=True)
+        profile.write_text("command_allowlist: []\n")
+        (repo / "github-app.yaml").write_text(
+            "app_id: 9876123\nslug: private-app-sentinel\nrepositories: [private-org/private-repo]\n"
+        )
+        (repo / "command-approvals.yaml").write_text(f"reviewer: [{command}]\ncustom-missing: [echo synthetic]\n")
+        (home / "kanban-workflow/command-approvals.json").write_text(json.dumps({"reviewer": [command]}))
+        (home / "kanban-workflow/upgrade-command-approvals.json").write_text(json.dumps({command: ["reviewer"]}))
+
+        empty = self.helper(home)
+        state = self.inventory_row(empty, app)["effective"]
+        self.assertEqual({"App configuration": "Configured (redacted)", "local key": "Absent"}, state)
+        records = self.inventory_row(empty, "Command approvals and upgrade authorization")["effective"]
+        self.assertEqual({"declarations": "Configured (redacted)", "setup records": "Configured (redacted)",
+                          "upgrade consent": "Configured (redacted)"}, records)
+        self.assertEqual("0 of 1 declared commands present (redacted)", self.inventory_row(
+            empty, allowlist, "Profile · reviewer")["effective"]["declared command coverage"])
+        self.assertEqual("Profile not installed", self.inventory_row(
+            empty, allowlist, "Profile · custom-missing")["effective"]["native allowlist"])
+
+        key = home / "kanban-workflow/credentials/github-app.pem"
+        key.parent.mkdir(mode=0o700)
+        key.write_text("SYNTHETIC_PEM_SENTINEL")
+        key.chmod(0o600)
+        profile.write_text(json.dumps({"command_allowlist": [command, flavor]}))
+        filled = self.helper(home)
+        self.assertIn("Present (redacted)", self.inventory_row(filled, app)["effective"]["local key"])
+        self.assertEqual({"native allowlist": "2 entries (redacted)",
+                          "declared command coverage": "1 of 1 declared commands present (redacted)"},
+                         self.inventory_row(filled, allowlist, "Profile · reviewer")["effective"])
+        self.assertEqual(records, self.inventory_row(filled, "Command approvals and upgrade authorization")["effective"])
+        for sensitive in (command, flavor, "SYNTHETIC_PEM_SENTINEL", "private-app-sentinel", "private-org/private-repo",
+                          "9876123"):
+            self.assertNotIn(sensitive, json.dumps([empty, filled]))
+
+        key.unlink()
+        key.symlink_to(profile)
+        invalid = self.helper(home)
+        self.assertIn("invalid file metadata", self.inventory_row(invalid, app)["effective"]["local key"])
+        self.assertNotIn(command, json.dumps(invalid))
+
     def test_inventory_and_review_override_remain_project_scoped(self):
         home, repo = self.install("first")
         other, other_repo = self.install("second")

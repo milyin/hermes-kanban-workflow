@@ -1,18 +1,22 @@
 """Allowlisted Workflow configuration inventory. Private values stay on the host."""
 
+import os
+import stat
+
 from board_settings import board_settings
-from command_approvals import OWNERSHIP, SETTINGS as APPROVALS, desired_approvals
+from command_approvals import OWNERSHIP, SETTINGS as APPROVALS, desired_approvals, read_allowlist, read_owned_approvals
 from copilot_runner import HOST_SETTINGS, LOGIN_TOKEN, MANAGED_SETTINGS, TOKEN_PATH
 from deployment import configured_board
 from field_service_settings import SETTINGS as FIELD_SERVICE, directions
 from github_app import PROJECT_KEY, read_project_config
-from hermes_dashboard import PORT_ENV, parse_port, read_dashboard_settings
+from github_signature import INSTALLATION_NAME_ENV
+from hermes_dashboard import AUTOSTART_ENV, PORT_ENV, dashboard_autostart, parse_port, read_dashboard_settings
 from profile_github import scratch_repository
 from profile_names import profile_directory
 from project_policy import project_repositories, read_yaml
 from roles import DEFAULT_IMPLEMENTER
 from runtime_packages import check_parents, info, read_file
-from upgrade_configuration import AUTHORIZATION, PREREQUISITES
+from upgrade_configuration import AUTHORIZATION, PREREQUISITES, read_upgrade_authorization
 from worker import worker_prompt_paths
 from worker_sandbox import DEFAULT_POLICY, POLICY_PATH, validate_policy
 from worker_settings import CODEX_MODEL_FILE, read_worker, resolve_worker
@@ -36,6 +40,38 @@ def protected(read):
 
 def inherited(exists, default="Inherited"):
     return "Override" if exists else default
+
+
+def app_key_state(home):
+    # Report local file metadata without opening the PEM or testing remote access.
+    path = home / PROJECT_KEY
+    check_parents(home, path)
+    details = info(path)
+    if details is None:
+        return "Absent"
+    if (not stat.S_ISREG(details.st_mode) or details.st_uid != os.getuid()
+            or details.st_mode & 0o077 or details.st_nlink != 1):
+        return "Present with invalid file metadata. Inspect on the host."
+    return "Present (redacted). Key validity unverified."
+
+
+def allowlist_state(home, profile, installed, declarations):
+    entries = read_allowlist(home, profile) if installed else None
+    if entries is None:
+        effective = "Profile not installed"
+    else:
+        effective = f"{len(entries)} entries (redacted)" if entries else "Empty"
+    if declarations is None:
+        coverage = "Declarations unavailable"
+    elif not declarations.get(profile):
+        coverage = "No commands declared for this profile"
+    elif entries is None:
+        coverage = "Unavailable until the profile is installed"
+    else:
+        declared = declarations[profile]
+        matched = len(set(declared).intersection(entries))
+        coverage = f"{matched} of {len(declared)} declared commands present (redacted)"
+    return {"native allowlist": effective, "declared command coverage": coverage}, "Native profile config"
 
 
 def inventory(home, checkout, profiles):
@@ -105,27 +141,58 @@ def inventory(home, checkout, profiles):
         "Edit Project/repositories.yaml on the host and run `./install.sh check` from the retained workflow checkout. "
         "Confirm branch protections and access in GitHub separately.",
         lambda: project_group("repositories.yaml", lambda runtime: any(project_repositories(runtime).values())))
+    def app():
+        if checkout:
+            config = protected(lambda: PRIVATE if read_project_config(home) is not None else "Not configured")
+            return {"App configuration": config, "local key": protected(lambda: app_key_state(home))}, "Project binding"
+        legacy = home / "kanban-workflow/github-app.yaml"
+        if info(legacy) is None:
+            return {"App configuration": "Absent", "local key": "Absent"}, "No project binding"
+        return {"App configuration": PRIVATE, "local key": "Inspect private_key in the legacy configuration on the host"}, "Legacy installation"
+
     add("GitHub App publication and key", "Project and host",
         ["Project/github-app.yaml · app_id, slug, installation_id, repositories",
          f"Runtime/{PROJECT_KEY}", "Runtime/kanban-workflow/github-app.yaml (legacy without project binding)"],
         "Follow doc/GITHUB_APP.md. Have the administrator install the App on the authorized repositories "
         "and provision the key using `./install.sh init` from the retained checkout. Verify installation access in GitHub.",
-        lambda: ((project_group("github-app.yaml", read_project_config)[0] if checkout
-                  else presence(home / "kanban-workflow/github-app.yaml")),
-                 "Project binding" if checkout else "Legacy installation"))
+        app)
+    add("Publication attribution", "Publishing process",
+        [f"Workflow host environment · {INSTALLATION_NAME_ENV}", "System hostname (fallback)"],
+        f"Run `printenv {INSTALLATION_NAME_ENV}` in the shell that launches the publisher. Set "
+        f"`export {INSTALLATION_NAME_ENV}=YOUR_PUBLIC_NAME` there or add the variable to the gateway service environment. "
+        "Relaunch publishing processes and restart the gateway after active turns finish. Leave the variable "
+        "unset or blank to use the system hostname. The chosen name appears in GitHub publications.",
+        lambda: ({"default": "System hostname (redacted)",
+                  "publishing environment override": "Unknown. The dashboard cannot inspect the publisher environment."},
+                 "Workflow host environment, then system hostname"))
     add("Synthetic scratch credential scope", "Project", ["Project/scratch-credentials.yaml · repository"],
         "Have the host administrator configure the authorized scratch repository in scratch-credentials.yaml. "
         "Limit the credential to that repository and use synthetic data.",
         lambda: project_group("scratch-credentials.yaml", scratch_repository))
-    add("Command approvals and upgrade authorization", "Project and profile",
-        [f"Project/{APPROVALS}", f"Runtime/{OWNERSHIP}", f"Runtime/{AUTHORIZATION}",
-         "Runtime/config.yaml or Runtime/profiles/<profile>/config.yaml · command_allowlist"],
+    def approval_record(path, read):
+        if info(home / path) is None:
+            return "Absent"
+        return protected(lambda: PRIVATE if read(home) else "Empty")
+
+    declarations = protected(lambda: desired_approvals(home) if checkout else {})
+    if not isinstance(declarations, dict):
+        declarations = None
+    add("Command approvals and upgrade authorization", "Project and installation",
+        [f"Project/{APPROVALS}", f"Runtime/{OWNERSHIP}", f"Runtime/{AUTHORIZATION}"],
         "Declare exact commands in Project/command-approvals.yaml. For an explicit upgrade opt-in, run "
-        "`./update.sh --approve-command='EXACT COMMAND'` from the installation root. "
-        "Review the profile's native approval list on the host and verify remote access separately.",
-        lambda: ({"declarations": project_group(APPROVALS, desired_approvals)[0],
-                  "setup records": presence(home / OWNERSHIP), "upgrade consent": presence(home / AUTHORIZATION)},
-                 "Installation-local consent"))
+        "`./update.sh --approve-command='EXACT COMMAND'` from the installation root. Verify remote access separately.",
+        lambda: ({"declarations": "Unavailable" if declarations is None else PRIVATE if declarations else "None declared",
+                  "setup records": approval_record(OWNERSHIP, read_owned_approvals),
+                  "upgrade consent": approval_record(AUTHORIZATION, read_upgrade_authorization)},
+                 "Project declarations and installation-local records"))
+    installed_profiles = {entry["profile"] for entry in profiles if entry["installed"]}
+    for profile in sorted(installed_profiles | (declarations or {}).keys()):
+        native = profile_directory(home, profile).relative_to(home) / "config.yaml"
+        add("Native command allowlist", f"Profile · {profile}",
+            [f"Runtime/{native.as_posix()} · command_allowlist", f"Project/{APPROVALS} · {profile}"],
+            f"On the host run `hermes -p {profile} config get command_allowlist --json` to inspect native entries. "
+            "Project declarations and consent records are separate. Verify remote access separately.",
+            lambda: allowlist_state(home, profile, profile in installed_profiles, declarations))
     add("Upgrade executable prerequisites", "Project", [f"Project/{PREREQUISITES} · executables"],
         "Declare executable names and administrator instructions in upgrade-prerequisites.yaml. "
         "Run `./update.sh` from the installation root to report missing executables using the deployment PATH.",
@@ -139,6 +206,10 @@ def inventory(home, checkout, profiles):
     def dashboard():
         saved = read_dashboard_settings(home / "dashboard.env") if local_file("dashboard.env") else {}
         return ({"port": parse_port(saved[PORT_ENV]) if PORT_ENV in saved else "Unset (autostart skipped)",
+                "saved autostart": "On" if dashboard_autostart(saved) else "Off",
+                "autostart default": "On when a port is configured",
+                "autostart source": "Saved override" if AUTOSTART_ENV in saved else "Default",
+                "launch environment override": "Unknown. Check the launching shell.",
                 "access": "Local" if saved.get("HERMES_DASHBOARD_ACCESS") == "local" else "SSH",
                 "SSH host, user and ports": PRIVATE if any(key.startswith("HERMES_DASHBOARD_SSH_")
                                                           or key == "HERMES_DASHBOARD_FORWARD_PORT"
@@ -146,9 +217,12 @@ def inventory(home, checkout, profiles):
                 "Saved settings. Launch environment can override these.")
     add("Dashboard launch and access", "Installation and launch shell",
         ["Runtime/dashboard.env · HERMES_DASHBOARD_PORT, _ACCESS, _SSH_HOST, _SSH_USER, _SSH_PORT, _FORWARD_PORT",
-         "Launch shell · HERMES_DASHBOARD_* including HERMES_DASHBOARD_AUTOSTART, SSH_CONNECTION"],
+         f"Runtime/dashboard.env · {AUTOSTART_ENV}",
+         f"Launch shell · {AUTOSTART_ENV}, other HERMES_DASHBOARD_* settings, SSH_CONNECTION"],
         "Edit Runtime/dashboard.env from the host, exit the running dashboard, and re-enter the installation shell. "
-        "Inspect your launch environment for overrides and use the SSH forwarding command printed by env.sh.",
+        f"Run `printenv {AUTOSTART_ENV}` in the shell that launches Hermes before it loads the saved settings. "
+        "Set the value to 0 to disable autostart or 1 to enable it. "
+        "Use the SSH forwarding command printed by env.sh.",
         dashboard)
 
     def native_dispatch():
@@ -186,7 +260,7 @@ def inventory(home, checkout, profiles):
         native = f"Runtime/{(location / 'config.yaml').as_posix()}"
         soul = f"Runtime/{(location / 'SOUL.md').as_posix()}"
         section = f"Profile · {profile}"
-        add("Native Hermes model, provider, tools, adapters and command allowlist", section, [native, soul],
+        add("Native Hermes model, provider, tools and adapters", section, [native, soul],
             f"Use the native Hermes profile settings or `hermes -p {profile} config get model --json` to inspect the model. "
             "Edit SOUL.md on the host. Restart long-running profile processes if their configuration changed.",
             lambda: ({"profile": "Installed" if entry["installed"] else "Not installed",

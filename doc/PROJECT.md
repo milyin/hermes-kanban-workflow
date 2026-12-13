@@ -79,7 +79,10 @@ Open **Workflow → Settings** in the installed dashboard. The inventory labels 
 **Runtime** is the deployment's `.hermes-local` directory. **Installed code** is
 `.hermes-local/kanban-workflow/code`. The table shows which layer supplies the current value,
 what it controls, and how to apply changes. Shell overrides can change the dashboard's launch
-settings. The inventory labels the saved settings and identifies the launch variables to check.
+settings. The inventory shows the saved `HERMES_DASHBOARD_AUTOSTART` state and marks launch
+environment overrides unknown. Autostart defaults to on when a port is configured. Run
+`printenv HERMES_DASHBOARD_AUTOSTART` in the launching shell before it loads the saved settings
+to check for an override. The value `0` disables autostart.
 
 - **Default review profile** changes `review_profile` in the working `board.yaml`. Choose an
   installed profile for new review requests. **Restore inherited review profile** removes that
@@ -109,9 +112,10 @@ Setup and upgrade inputs are grouped alongside the runtime readers they affect.
 | --- | --- |
 | `dashboard.env`, launch variables, deployment binding and profile configuration | Installer, shell launcher, and native Hermes. Apply port or access changes by restarting the dashboard. Apply gateway or profile environment changes after active turns finish. |
 | `board.yaml`, shipped board defaults, native `kanban.*` options | Setup and upgrade prepare board bindings and reconcile native dispatch. The role and worker readers resolve routing and legacy comment model authorization at runtime. |
-| `repositories.yaml`, `github-app.yaml`, `scratch-credentials.yaml`, host credential files | Setup checks configuration. Checkout, release, and publication read project rules and credentials. Use the host and GitHub administrator steps for grants and key provisioning. |
+| `repositories.yaml`, `github-app.yaml`, `scratch-credentials.yaml`, host credential files | Setup checks configuration. Checkout, release, and publication read project rules and credentials. The inventory reports App configuration and local PEM presence separately. Use the host and GitHub administrator steps for key validation and grants. |
+| Workflow host environment `HERMES_INSTALLATION_NAME` | Publishers use this value for the attribution line and fall back to the system hostname when it is unset or blank. The dashboard marks the publisher's environment override unknown. Export the name in the publishing shell or set it in the gateway service environment, then relaunch the affected processes after active turns finish. |
 | `codex-sandbox.yaml`, named worker files, `default-codex-model`, managed Copilot settings | Worker dispatch and resumed sessions resolve worker defaults and the applicable permission policy. Review live card overrides in **Cards**. |
-| `command-approvals.yaml`, native profile allowlists, local approval records, `upgrade-prerequisites.yaml` | Setup and upgrade compare declarations, consent, native rules, and executables. Use the exact terminal command from the inventory for an approved opt-in. |
+| `command-approvals.yaml`, native profile allowlists, local approval records, `upgrade-prerequisites.yaml` | Setup and upgrade compare declarations, consent, native rules, and executables. The inventory reports native entry counts and declared-command coverage by profile. Check the exact native entries from the host and use the terminal command in the inventory for an approved opt-in. |
 | Field Service directions and installed upstream binding | Setup and template update read local publication and refresh settings. Follow the terminal steps under [Maintain the installed workflow](#maintain-the-installed-workflow). |
 | `SOUL.md`, committed project prompt, named worker prompt, shared worker prompts | Native profile, project workprompt resolver, and named worker dispatch load their respective instruction sources. Inspect contents on the host. |
 
