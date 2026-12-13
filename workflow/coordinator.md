@@ -30,13 +30,15 @@ Apply the same distinction when an automated update stops on a conflict between 
 
 For an Archived local-only Field Service handoff, read the original incident issue and its latest discussion, then check the original card, alert, review run and bundle receipt. Confirm the latest disposition authorizes a refreshed local candidate by the recorded Developer. A settled PR, an installation ancestry conflict with no remaining candidate work, and a historical verdict each have their own disposition. Keep duplicate alerts as evidence on the original incident. A hold on implementation stays in effect.
 
-Record the authorized continuation in the open incident issue's latest decision comment. Include the following marker on its own line, using the original card and current alert IDs, independent review run ID, original bundle attachment ID and SHA-256, reviewed candidate SHA, and the alert's full local and upstream SHAs in that order. Verify the decision author's authority from the linked discussion before routing.
+Record the authorization in the latest decision comment on the open incident issue. If a separate issue tracks the continuation after the original incident closes, use the open follow-up issue. Its body must reference the original incident, and the original incident's latest disposition must designate that follow-up in the same repository. Use `<!-- hermes-field-service-continuation-issue #NUMBER -->` on its own line when recording a new designation. The command also recognizes the existing wording “The separate archived-continuation defect now has its own scope in #NUMBER.”
+
+Include the following marker on its own line in the authorization comment, using the original card and current alert IDs, independent review run ID, original bundle attachment ID and SHA-256, reviewed candidate SHA, and the alert's full local and upstream SHAs in that order. Verify the decision author's authority from the linked discussion before routing.
 
 ```text
 <!-- hermes-field-service-continue CARD ALERT REVIEW_RUN BUNDLE BUNDLE_SHA256 CANDIDATE LOCAL UPSTREAM -->
 ```
 
-Run the shared workflow command from the project host. `DECISION` is the numeric ID of that latest issue comment. Read the verified identities and proposed lane, then rerun with `--apply` when they match the authorized continuation.
+Run the shared workflow command from the project host. `DECISION` is the numeric ID of that latest issue comment. Add `--decision-issue NUMBER` when the comment is on the designated follow-up issue. Read the verified identities and proposed lane, then rerun with `--apply` when they match the authorized continuation.
 
 ```bash
 "$HERMES_KANBAN_HOME/workflow-venv/bin/python" \
@@ -45,7 +47,7 @@ Run the shared workflow command from the project host. `DECISION` is the numeric
   --bundle-sha256 BUNDLE_SHA256 --candidate CANDIDATE
 ```
 
-Read the original card back with `hermes kanban --board BOARD show --json CARD`. Expect one continuation event, the recorded Developer, and Ready or a dependency-gated Todo. Verify the earlier review and attachments are still present. The next normal claim records a new Developer run. Have the Developer reconcile the recorded revisions in isolation and submit test evidence for fresh independent review. This routing grants preparation and review of a local candidate. Installation, deployment and PR release each require their own authorization.
+Read the original card back with `hermes kanban --board BOARD show --json CARD`. Expect one continuation event, the recorded Developer, and Ready or a dependency-gated Todo. Verify the earlier review and attachments are still present. The Worker links retain the original incident and include the follow-up issue when it supplied the authorization. The next normal claim records a new Developer run. Have the Developer reconcile the recorded revisions in isolation and submit test evidence for fresh independent review. This routing grants preparation and review of a local candidate. Installation, deployment and PR release each require their own authorization.
 
 Native `promote` handles Todo and Blocked cards, and native `reopen-review` handles Review. An installation that lacks `continue-local-conflict` needs the shared workflow command before the original Archived card can resume. If a dependent has already been released, this command refuses the transition. Continuing such a parent requires a Hermes transition that can re-gate affected descendants atomically while preserving their work and holds. Record the missing capability on the incident and leave the card Archived.
 

@@ -17,16 +17,19 @@ from deployment import configured_board, source_checkout
 from field_service_settings import PROFILE
 from kanban import board_event, board_write, card_dir, hermes_home, lock, references_db
 from profile_names import installed_profile_names
+from references import has_link, markdown_lines
 from repository import github_repo
 from roles import MARKER, implementation_handoff
 from template_update import INSTALLED_REF, PENDING_REF, UPSTREAM_KEY, ancestor, git, revision
-from worker_contract import card_links
+from worker_contract import card_links, replace_card_links
 
 
 PAIR = re.compile(r"field-service-merge:([0-9a-f]{40}):([0-9a-f]{40})")
 SHA = re.compile(r"[0-9a-f]{40}")
 PR_LINK = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/pull/\d+", re.I)
 EVENT = "field_service_continuation"
+FOLLOWUP_MARKER = re.compile(r"<!-- hermes-field-service-continuation-issue #([1-9][0-9]*) -->")
+HISTORICAL_FOLLOWUP = re.compile(r"\bThe separate archived-continuation defect now has its own scope in #([1-9][0-9]*)\.")
 
 
 def rows(db, table, card):
@@ -85,7 +88,16 @@ def read_board(db, args):
                 for key in ("pull_requests", "approved_prs", "pr_url", "head_sha", "stack_parent")
             )):
         raise WorkflowError("This continuation is restricted to local-only scratch handoffs without PR delivery")
-    if len(links["issues"]) != 1:
+    last_continuation = next((event["payload"] for event in reversed(events) if event["kind"] == EVENT), {})
+    incident = last_continuation.get("incident_issue")
+    if incident:
+        expected_issues = {incident, last_continuation["decision_issue"]}
+    elif len(links["issues"]) == 1:
+        incident = links["issues"][0]
+        expected_issues = {incident}
+    else:
+        expected_issues = set()
+    if set(links["issues"]) != expected_issues:
         raise WorkflowError("The original card must link one unambiguous incident issue")
     if any(item["ended_at"] is None for item in runs):
         raise WorkflowError("A prior run on the original card is still open")
@@ -129,24 +141,58 @@ def read_board(db, args):
     ).fetchone()
     return {
         "original": original, "alert": alert, "events": events, "runs": runs, "attachments": attachments,
-        "bundle": bundle, "issue": links["issues"][0], "implementer": implementer, "reviewer": reviewer,
+        "bundle": bundle, "incident_issue": incident, "links": links, "implementer": implementer, "reviewer": reviewer,
         "local": local, "upstream": upstream, "status": "todo" if waits else "ready",
     }
 
 
-def check_disposition(args, evidence, gh_api):
-    repository, number = evidence["issue"].removeprefix("https://github.com/").split("/issues/")
-    endpoint = f"repos/{repository}/issues/{number}"
+def issue_disposition(url, gh_api):
+    endpoint = f"repos/{url.removeprefix('https://github.com/')}"
     issue = gh_api(endpoint)
+    if issue.get("pull_request") or (issue.get("html_url") or "").lower() != url:
+        raise WorkflowError("GitHub must confirm the exact incident or continuation issue")
     comments = gh_api(f"{endpoint}/comments", paginate=True)
-    latest = comments[-1] if comments else {}
+    return issue, comments[-1] if comments else {}
+
+
+def designated_followups(body):
+    numbers = set()
+    for _, _, line in markdown_lines(body)[0]:
+        if match := FOLLOWUP_MARKER.fullmatch(line):
+            numbers.add(match[1])
+        elif not line.lstrip().startswith(">"):
+            visible = re.sub(r"(`+).*?\1", "", line)
+            numbers.update(HISTORICAL_FOLLOWUP.findall(visible))
+    return numbers
+
+
+def check_disposition(args, evidence, gh_api):
+    incident = evidence["incident_issue"]
+    repository_url, incident_number = incident.rsplit("/issues/", 1)
+    issue, latest = issue_disposition(incident, gh_api)
+    historical = None
+    decision_url = incident
+    if args.decision_issue and str(args.decision_issue) != incident_number:
+        number = str(args.decision_issue)
+        if issue.get("state") != "closed" or designated_followups(latest.get("body") or "") != {number}:
+            raise WorkflowError("The closed incident's latest disposition must designate this continuation issue")
+        historical = (issue.get("updated_at"), latest)
+        decision_url = f"{repository_url}/issues/{number}"
+        issue, latest = issue_disposition(decision_url, gh_api)
+        body = issue.get("body") or ""
+        if not (has_link(body, incident) or any(
+            not line.lstrip().startswith(">") and re.search(
+                rf"(?:^|[\s(])#{incident_number}(?=$|[\s.,;)])", re.sub(r"(`+).*?\1", "", line),
+            )
+            for _, _, line in markdown_lines(body)[0]
+        )):
+            raise WorkflowError("The continuation issue must link back to the original incident")
     marker = (f"<!-- hermes-field-service-continue {args.card} {args.alert} {args.review_run} "
               f"{args.bundle} {args.bundle_sha256} {args.candidate} {evidence['local']} {evidence['upstream']} -->")
-    if (issue.get("state") != "open" or issue.get("pull_request")
-            or (issue.get("html_url") or "").lower() != evidence["issue"]
+    if (issue.get("state") != "open"
             or latest.get("id") != args.decision or (latest.get("body") or "").splitlines().count(marker) != 1):
         raise WorkflowError("The latest incident disposition must explicitly authorize this exact continuation")
-    return issue.get("updated_at"), latest
+    return decision_url, (historical, issue.get("updated_at"), latest)
 
 
 def installed_source(home, local):
@@ -205,7 +251,8 @@ def replay(args, evidence, stored, origin, fingerprint):
 
 
 def continue_conflict(args, *, fingerprint, gh_api):
-    if (min(args.review_run, args.decision, args.bundle) < 1 or not SHA.fullmatch(args.candidate)
+    if (min(args.review_run, args.decision, args.bundle) < 1 or (args.decision_issue is not None and args.decision_issue < 1)
+            or not SHA.fullmatch(args.candidate)
             or not re.fullmatch(r"[0-9a-f]{64}", args.bundle_sha256)):
         raise WorkflowError("Use positive record IDs and full lowercase commit and bundle hashes")
     if os.environ.get("HERMES_KANBAN_TASK") or os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT"):
@@ -220,7 +267,7 @@ def continue_conflict(args, *, fingerprint, gh_api):
     profiles = installed_profile_names(home)
     if {evidence["implementer"], evidence["reviewer"]} - set(profiles):
         raise WorkflowError("The recorded Developer and independent Reviewer must both be installed")
-    disposition = check_disposition(args, evidence, gh_api)
+    decision_url, disposition = check_disposition(args, evidence, gh_api)
     try:
         origin = installed_source(home, evidence["local"])
         stored = check_bundle(home, evidence["bundle"], args.bundle_sha256, fingerprint)
@@ -230,12 +277,13 @@ def continue_conflict(args, *, fingerprint, gh_api):
             raise WorkflowError("The upstream branch changed during verification")
     except subprocess.CalledProcessError as error:
         raise WorkflowError(f"{' '.join(error.cmd)}: {error.stderr.strip()}") from error
-    if check_disposition(args, evidence, gh_api) != disposition:
+    if check_disposition(args, evidence, gh_api) != (decision_url, disposition):
         raise WorkflowError("The incident disposition changed during verification")
     receipt = {
         "card": args.card, "alert": args.alert, "decision": args.decision,
         "review_run": args.review_run, "bundle": args.bundle, "bundle_sha256": args.bundle_sha256,
         "candidate": args.candidate, "previous_upstream": previous,
+        "incident_issue": evidence["incident_issue"], "decision_issue": decision_url,
         **{key: evidence[key] for key in ("implementer", "reviewer", "local", "upstream")},
     }
     if not args.apply:
@@ -248,9 +296,12 @@ def continue_conflict(args, *, fingerprint, gh_api):
             raise WorkflowError("The installed source changed during verification")
         check_bundle(home, evidence["bundle"], args.bundle_sha256, fingerprint)
         status = evidence["status"]
+        links = evidence["links"]
+        issues = list(dict.fromkeys([receipt["incident_issue"], receipt["decision_issue"]]))
+        body = replace_card_links(evidence["original"]["body"], links, {**links, "issues": issues})
         db.execute(
-            "UPDATE tasks SET status = ?, assignee = ?, completed_at = NULL WHERE id = ?",
-            (status, evidence["implementer"], args.card),
+            "UPDATE tasks SET status = ?, assignee = ?, completed_at = NULL, body = ? WHERE id = ?",
+            (status, evidence["implementer"], body, args.card),
         )
         board_event(db, args.card, EVENT, receipt)
         board_event(db, args.card, "review_reopened", {

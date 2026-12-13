@@ -15,6 +15,7 @@ import local_conflict
 import role_evidence
 from codex_session import WorkflowError
 from template_update import INSTALLED_REF, UPSTREAM_KEY, git, revision
+from worker_contract import card_links
 
 
 @unittest.skipUnless(os.environ.get("TEST_HERMES_PROJECT_CLI") == "1", "requires native Hermes")
@@ -107,6 +108,9 @@ class LocalConflictTest(unittest.TestCase):
             f"Continue the existing local attempt.\n\n<!-- hermes-field-service-continue {self.card} {self.alert} "
             f"{self.review} {self.attachment} {self.checksum} {self.candidate} {self.local} {self.upstream} -->"
         )}]
+        self.issue_comments = self.comments
+        self.followup = "https://github.com/example/project/issues/43"
+        self.followup_issue = {"state": "open", "html_url": self.followup, "body": "Recovery gap from #42, priority 3."}
         self.arguments = [
             "continue-local-conflict", self.card, self.alert, "--review-run", str(self.review),
             "--decision", "73", "--bundle", str(self.attachment), "--bundle-sha256", self.checksum,
@@ -123,8 +127,20 @@ class LocalConflictTest(unittest.TestCase):
         if endpoint == "repos/example/project/issues/42" and not paginate:
             return self.issue
         if endpoint == "repos/example/project/issues/42/comments" and paginate:
+            return self.issue_comments
+        if endpoint == "repos/example/project/issues/43" and not paginate:
+            return self.followup_issue
+        if endpoint == "repos/example/project/issues/43/comments" and paginate:
             return self.comments
         self.fail(f"Unexpected GitHub request {endpoint}")
+
+    def authorize_on_followup(self):
+        self.issue["state"] = "closed"
+        self.issue_comments = [{"id": 58, "body": (
+            "The original handoff is settled. The separate archived-continuation defect now has its own scope in #43. "
+            "#44 remains deferred."
+        )}]
+        self.arguments.extend(["--decision-issue", "43"])
 
     def invoke(self, *, apply=True):
         args = role_evidence.parser().parse_args(self.arguments + (["--apply"] if apply else []))
@@ -146,6 +162,7 @@ class LocalConflictTest(unittest.TestCase):
         from hermes_cli.kanban_parser import build_parser
         import argparse
 
+        self.authorize_on_followup()
         cli = argparse.ArgumentParser()
         build_parser(cli.add_subparsers())
         before = self.snapshot()
@@ -155,7 +172,10 @@ class LocalConflictTest(unittest.TestCase):
         self.assertNotEqual(0, result)
         self.assertIn("is 'archived'; promote only applies to 'todo' or 'blocked'", json.loads(output.getvalue())["error"])
         self.assertIsNone(self.board.claim_task(self.db, self.card))
-        self.assertEqual("verified", self.invoke(apply=False)["status"])
+        preview = self.invoke(apply=False)
+        self.assertEqual("verified", preview["status"])
+        self.assertEqual(self.incident, preview["incident_issue"])
+        self.assertEqual(self.followup, preview["decision_issue"])
         self.assertEqual(before, self.snapshot())
 
         barrier = Barrier(2, timeout=15)
@@ -195,6 +215,10 @@ class LocalConflictTest(unittest.TestCase):
             self.assertEqual(tasks_before[other], tasks_after[other])
         self.assertEqual("ready", self.board.get_task(self.db, self.card).status)
         self.assertEqual("developer", self.board.get_task(self.db, self.card).assignee)
+        self.assertEqual([self.incident, self.followup], card_links(self.board.get_task(self.db, self.card).body)["issues"])
+        event = self.board.list_events(self.db, self.card)[-2]
+        self.assertEqual(self.incident, event.payload["incident_issue"])
+        self.assertEqual(self.followup, event.payload["decision_issue"])
 
         build = self.board.claim_task(self.db, self.card)
         self.assertEqual("developer", build.assignee)
@@ -222,6 +246,29 @@ class LocalConflictTest(unittest.TestCase):
         self.comments.pop()
         self.issue["state"] = "closed"
         self.refusal("latest incident disposition")
+
+    def test_refuses_unrelated_or_ambiguous_decision_issue(self):
+        self.authorize_on_followup()
+        self.arguments[-1] = "44"
+        self.refusal("closed incident's latest disposition must designate")
+        self.arguments[-1] = "43"
+        self.issue_comments[0]["body"] += "\n<!-- hermes-field-service-continuation-issue #44 -->"
+        self.refusal("closed incident's latest disposition must designate")
+        self.issue_comments[0]["body"] = "<!-- hermes-field-service-continuation-issue #43 -->"
+        self.followup_issue["body"] = "Follow-up from #142."
+        self.refusal("link back to the original incident")
+
+    def test_refuses_a_followup_superseded_during_replay(self):
+        self.authorize_on_followup()
+        replay = local_conflict.replay
+
+        def replay_then_supersede(*args):
+            previous = replay(*args)
+            self.issue_comments.append({"id": 74, "body": "The original incident is settled."})
+            return previous
+
+        with patch.object(local_conflict, "replay", side_effect=replay_then_supersede):
+            self.refusal("closed incident's latest disposition must designate")
 
     def test_refuses_stale_source_or_upstream(self):
         git(self.source, "update-ref", INSTALLED_REF, self.candidate)
