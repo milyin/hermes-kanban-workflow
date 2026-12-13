@@ -10,6 +10,7 @@ from pathlib import Path
 import signal
 import sqlite3
 import stat
+import subprocess
 import sys
 import time
 import unicodedata
@@ -20,7 +21,7 @@ from websockets.exceptions import WebSocketException
 
 from card_settings import EFFORTS, read_card_settings
 from codex_runner import (attach_live, card_scratch_workspace, codex_env, files_for_run,
-                          prepare_reported_workspace, resume_saved, wait_for_handoff, worker_sandbox_policy)
+                          prepare_reported_workspace, saved_app_work, wait_for_handoff, worker_sandbox_policy)
 from codex_session import Cancelled, UNATTENDED_INSTRUCTIONS, WorkflowError, app_server
 from copilot_runner import LOGIN_TOKEN, copilot_token, isolated_environment, run_copilot
 from github_app import configured
@@ -71,11 +72,17 @@ def active_card(args):
             or task.get("current_run_id") not in (None, args.run_id) or len(active) != 1
             or active[0]["id"] != args.run_id or active[0]["profile"] != args.worker):
         raise WorkflowError("The card now belongs to a different Kanban run or worker")
-    claim = next((event for event in show["events"] if event["kind"] == "claimed"
-                  and event["run_id"] == args.run_id), {})
-    if not claim:
+    role = claimed_role(show, args.run_id)
+    if role is None:
         raise WorkflowError("The active run has no Kanban claim event")
-    return show, "reviewer" if (claim.get("payload") or {}).get("source_status") == "review" else "developer"
+    return show, role
+
+
+def claimed_role(show, run_id):
+    claim = next((event for event in show["events"] if event["kind"] == "claimed"
+                  and event["run_id"] == run_id), None)
+    if claim is not None:
+        return "reviewer" if (claim.get("payload") or {}).get("source_status") == "review" else "developer"
 
 
 def worker_prompt_paths(role):
@@ -117,14 +124,28 @@ def review_receipt(show):
     return {reference_url(pr["pr_url"]): pr["head_sha"] for pr in pulls if pr.get("head_sha")}
 
 
+def codex_permissions(args, workspace, sandbox, *, inspect_only=False):
+    if sandbox is None:
+        return {"sandbox": "danger-full-access"}, ("features.network_proxy=false",)
+    profile, overrides = launch_configuration(sandbox, hermes_home(), workspace, inspect_only=inspect_only,
+                                              private_paths=private_paths(args))
+    return {"permissions": profile}, overrides
+
+
+def verify_codex_permissions(client, permissions):
+    profile = permissions.get("permissions")
+    if profile is None and client.sandbox == "dangerFullAccess":
+        return "Unsafe (dangerFullAccess)"
+    if profile is not None and client.permission_profile == profile and client.sandbox != "dangerFullAccess":
+        return profile
+    expected = profile or "dangerFullAccess"
+    raise WorkflowError(f"Expected {expected}, but Codex reported sandbox {client.sandbox!r} "
+                        f"and permission profile {client.permission_profile!r}")
+
+
 def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox, thread,
                use_app, restarting, *, effort=None):
-    if sandbox is None:
-        permissions = {"sandbox": "danger-full-access"}
-        overrides = ("features.network_proxy=false",)
-    else:
-        profile, overrides = launch_configuration(sandbox, hermes_home(), workspace, private_paths=private_paths(args))
-        permissions = {"permissions": profile}
+    permissions, overrides = codex_permissions(args, workspace, sandbox)
     instructions = UNATTENDED_INSTRUCTIONS + "\n\n" + signing_instructions(args.worker, model)
     with app_server(workspace, env, run_dir / "app-server.log", lease_fd=lease.fileno(),
                     config_overrides=overrides) as (client, endpoint):
@@ -133,10 +154,7 @@ def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruct
                                              developer_instructions=instructions)
         else:
             thread_id = client.open_thread(workspace, model, **permissions, developer_instructions=instructions)
-        actual = client.sandbox if sandbox is None else client.permission_profile
-        expected = "dangerFullAccess" if sandbox is None else profile
-        if actual != expected:
-            raise WorkflowError("Codex did not report the configured worker permissions")
+        effective = verify_codex_permissions(client, permissions)
         (directory / "copilot-run.json").unlink(missing_ok=True)
         client.output_schema = result_schema(role)
         deadline = time.monotonic() + WORKER_TIMEOUT
@@ -146,12 +164,13 @@ def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruct
                                      timeout=min(45, remaining_worker_time(deadline)))
 
         turn = start(instruction)
-        live = {"thread_id": thread_id, "socket": str(endpoint), "accepting": True}
+        live = {"thread_id": thread_id, "socket": str(endpoint), "accepting": True,
+                "codex_permissions": effective}
         # Publish the live marker before a viewer can find this thread as saved history.
         save(directory / "live.json", live)
         save(directory / "thread.json", {"thread_id": thread_id, "cwd": str(workspace),
                                           "sandbox_profile": permissions.get("permissions"), "github_app_required": use_app,
-                                          "run_id": args.run_id})
+                                          "run_id": args.run_id, "role": role})
         if restarting:
             (card_dir(args) / SESSION_RESTART).unlink(missing_ok=True)
 
@@ -502,10 +521,13 @@ def live_thread(directory):
     return None
 
 
-def open_rollout(thread_id):
+def open_rollout(thread_id, *, archived_only=False):
     codex = hermes_home() / "codex"
     name = f"rollout-*-{thread_id}.jsonl"
-    for pattern in (f"sessions/*/*/*/{name}", f"archived_sessions/{name}"):
+    patterns = [f"archived_sessions/{name}"]
+    if not archived_only:
+        patterns.insert(0, f"sessions/*/*/*/{name}")
+    for pattern in patterns:
         for path in codex.glob(pattern):
             try:
                 descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -568,6 +590,60 @@ def view_session(directory):
         print_messages(history)
 
 
+def resume_worker(args, directory, lease, show):
+    thread = saved_thread(directory)
+    if not thread:
+        raise WorkflowError("This card has no saved Codex thread")
+    workspace = Path(thread["cwd"])
+    inspect_only = not workspace.is_dir()
+    if inspect_only and (history := open_rollout(str(UUID(thread["thread_id"])), archived_only=True)) is not None:
+        with history:
+            print("Original workspace cleaned up. Displaying the archived Codex transcript read-only.",
+                  file=sys.stderr)
+            print_messages(history)
+        return
+    role = thread.get("role")
+    if role is None and type(thread.get("run_id")) is int:
+        run_id = thread["run_id"]
+        if any(run["id"] == run_id and run["profile"] == args.worker for run in show.get("runs", [])):
+            role = claimed_role(show, run_id)
+    settings = read_card_settings(args)
+    unsafe = not inspect_only and settings.get(role, {}).get("unsafe") is True
+    if inspect_only:
+        workspace = directory / "inspection"
+        workspace.mkdir(exist_ok=True, mode=0o700)
+        if workspace.is_symlink():
+            raise WorkflowError("Invalid worker inspection workspace")
+    policy = "read-only inspection" if inspect_only else "Unsafe" if unsafe else "managed"
+    sandbox = None if unsafe else worker_sandbox_policy() or DEFAULT_POLICY
+    permissions, overrides = codex_permissions(args, workspace, sandbox, inspect_only=inspect_only)
+    home = hermes_home()
+    require_app = not inspect_only and saved_app_work(thread, load(directory / "work.json", {}))
+    environment = codex_env(workspace, managed=not unsafe or require_app, named_worker=True)
+    log_path = directory / "operator-app-server.log"
+    effective = "unavailable"
+    try:
+        with codex_environment(environment, home, require_app=require_app) as env, app_server(
+            workspace, env, log_path, lease_fd=lease.fileno(), config_overrides=overrides,
+        ) as (client, endpoint):
+            thread_id = client.resume_thread(thread["thread_id"], workspace, None, **permissions,
+                                             developer_instructions=signing_instructions(args.worker, None))
+            effective = verify_codex_permissions(client, permissions)
+            if inspect_only:
+                print("Original workspace cleaned up. Opening the saved conversation read-only.", file=sys.stderr)
+            elif role is None:
+                print("Saved run has no recorded role. Using managed permissions.", file=sys.stderr)
+            print(f"Saved Codex permissions: {policy} ({effective})." if not unsafe else
+                  f"Saved Codex permissions: {effective}.", file=sys.stderr, flush=True)
+            # The remote terminal resumes the already loaded thread on this server.
+            command = ["codex", "--remote", f"unix://{endpoint}", "resume", thread_id]
+            result = subprocess.run(command, env=env)
+    except (WorkflowError, OSError, WebSocketException) as error:
+        raise WorkflowError(f"Unable to open saved Codex session with {policy} permissions. "
+                            f"Effective Codex permissions: {effective}. {error}") from error
+    return result.returncode if result.returncode >= 0 else 128 - result.returncode
+
+
 def connect(args):
     card = card_dir(args, create=False)
     directory = worker_directory(card, args.worker)
@@ -588,17 +664,16 @@ def connect(args):
             return 130
     if not directory.is_dir():
         raise WorkflowError("This card has no saved session for the requested worker")
+    if os.environ.get("HERMES_KANBAN_TASK") or os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT"):
+        raise WorkflowError("Take control of a worker session from the Hermes host")
     deadline = time.monotonic() + 15
     while True:
         with lock(card / "run.lock", blocking=False) as lease:
             if lease is not None:
-                workspace = hermes_home().resolve() / "kanban" / "operator-workspaces" / args.board / args.card / args.worker
-                if workspace.resolve() != workspace:
-                    raise WorkflowError("Invalid worker operator workspace")
-                card_links(read_card_data(args)["task"].get("body"))
-                return resume_saved(directory, lease, operator_workspace=workspace,
-                                    private_paths=private_paths(args))
-        attach_live(directory)
+                show = read_card_data(args)
+                card_links(show["task"].get("body"))
+                return resume_worker(args, directory, lease, show)
+        attach_live(directory, named_worker=True)
         if time.monotonic() >= deadline:
             raise WorkflowError("The requested worker session is busy or is still starting")
         time.sleep(0.25)

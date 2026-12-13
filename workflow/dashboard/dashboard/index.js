@@ -147,7 +147,7 @@
         await request(url, "PUT", { board, configuration, expected: edit.expected, approve_unsafe: approved });
         await refresh();
         setEdit(null);
-        setMessage({ text: "Worker settings saved." });
+        setMessage({ text: "Worker settings apply on the next dispatch. Reopening a stopped Codex thread also uses the current Unsafe setting. Live sessions keep their current permissions." });
       } catch (error) {
         setMessage({ text: error.message, error: true });
       } finally {
