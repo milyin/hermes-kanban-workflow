@@ -1,6 +1,7 @@
 """Validate the named links and administrative result exchanged with a worker."""
 
 import json
+import os
 import re
 import time
 
@@ -22,7 +23,6 @@ LINK_PATTERNS = dict(zip(LINK_NAMES, (
 LABELS = dict(zip(LINK_NAMES, ("Repository", "Issue", "Pull request", "Wiki page")))
 LINK_ROW = re.compile(r"- (Repository|Issue|Pull request|Wiki page): \[[^\]\n]+\]\((?:<([^<>\s]+)>|([^()<>\s]+))\)")
 STATUSES = {"developer": ("ready", "blocked"), "reviewer": ("approved", "changes_requested", "blocked")}
-WORKER_TIMEOUT = 780
 RESULT_CORRECTIONS = 2
 LINK_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": list(LINK_NAMES),
@@ -38,11 +38,54 @@ class ResultFormatFailure(WorkflowError):
     """The worker finished its task turn without producing a usable result."""
 
 
-def remaining_worker_time(deadline):
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise WorkflowError("The worker exhausted its execution timeout")
-    return remaining
+class WorkerDeadline(WorkflowError):
+    def __init__(self, kind, detail=None):
+        self.kind = kind
+        reason = f"Managed worker reached its {kind} deadline."
+        super().__init__(f"{reason} {detail}" if detail else reason)
+
+
+def worker_limits():
+    limits = []
+    for kind, default, minimum, maximum in (
+        ("ABSOLUTE", 2400, 60, 7200), ("STARTUP", 120, 10, 300), ("IDLE", 600, 30, 1800),
+    ):
+        key = f"HERMES_KANBAN_WORKER_{kind}_SECONDS"
+        value = os.environ.get(key, str(default))
+        if not re.fullmatch(r"[0-9]{1,4}", value) or not minimum <= int(value) <= maximum:
+            raise WorkflowError(f"{key} must be an integer from {minimum} to {maximum} seconds")
+        limits.append(int(value))
+    return tuple(limits)
+
+
+class WorkerBudget:
+    def __init__(self, absolute, startup, idle):
+        self.absolute = time.monotonic() + absolute
+        self.startup = startup
+        self.idle = idle
+        self.phase = ("absolute", self.absolute)
+
+    def starting(self):
+        self.phase = ("startup", time.monotonic() + self.startup)
+        self.remaining()
+
+    def started(self):
+        self.remaining()
+        self.phase = ("idle", time.monotonic() + self.idle)
+
+    def progress(self):
+        self.remaining()
+        if self.phase[0] == "idle":
+            self.started()
+
+    def remaining(self, maximum=float("inf")):
+        kind, end = self.phase
+        if self.absolute <= end:
+            kind, end = "absolute", self.absolute
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            raise WorkerDeadline(kind)
+        return min(maximum, remaining)
 
 
 def result_schema(role):
@@ -201,7 +244,7 @@ def correct_result(raw, role, retry, *, pending=None, on_deferred=None, on_corre
         )
         try:
             raw = retry(prompt)
-        except HostResourcePressure:
+        except (HostResourcePressure, WorkerDeadline):
             if on_deferred is not None:
                 on_deferred({"attempt": attempt, "diagnostic": diagnostic})
             raise

@@ -19,7 +19,7 @@ class HandoffHistoryTest(unittest.TestCase):
         request.assert_called_once_with("thread/start", {
             "cwd": "/work", "model": "worker-model", "approvalPolicy": "never", "permissions": "sandbox",
             "developerInstructions": UNATTENDED_INSTRUCTIONS,
-        })
+        }, timeout=45)
 
     def test_resume_applies_the_unattended_instructions_to_the_saved_thread(self):
         response = {"thread": {"id": "thread"}, "activePermissionProfile": {"id": "sandbox"},
@@ -32,7 +32,7 @@ class HandoffHistoryTest(unittest.TestCase):
         request.assert_called_once_with("thread/resume", {
             "threadId": "thread", "cwd": "/work", "model": "worker-model", "approvalPolicy": "never",
             "permissions": "sandbox", "developerInstructions": instructions, "excludeTurns": True,
-        })
+        }, timeout=45)
         self.assertEqual("sandbox", self.client.permission_profile)
         self.assertEqual("never", self.client.approval_policy)
 

@@ -221,7 +221,7 @@ class WorkerRunTest(unittest.TestCase):
                 self.assertIn("Sign every GitHub issue", instructions)
                 self.assertEqual("reviewer", client.start_turn.call_args_list[0].kwargs["signing_profile"])
                 self.assertEqual(len(responses), client.start_turn.call_count)
-                self.assertEqual(1, len({call.kwargs["deadline"] for call in wait.call_args_list}))
+                self.assertEqual(1, len({call.kwargs["budget"] for call in wait.call_args_list}))
                 prompts = [call.args[2] for call in client.start_turn.call_args_list]
                 self.assertIn("Original task", prompts[0])
                 if diagnostic:

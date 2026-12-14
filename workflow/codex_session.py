@@ -28,6 +28,10 @@ class Cancelled(WorkflowError):
     pass
 
 
+class RpcTimeout(WorkflowError):
+    pass
+
+
 MODEL_REJECTION = re.compile(
     r"\b(?:model_not_found|unsupported_model|invalid_model)\b"
     r"|\b(?:unknown|unsupported|invalid|unrecognized) model\b"
@@ -176,18 +180,18 @@ class CodexClient:
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise WorkflowError(f"Codex did not respond to {method}")
+                raise RpcTimeout(f"Codex did not respond to {method}")
             try:
                 message = self.receive(remaining)
             except TimeoutError as exc:
-                raise WorkflowError(f"Codex did not respond to {method}") from exc
+                raise RpcTimeout(f"Codex did not respond to {method}") from exc
             if not message.get("method") and message.get("id") == request_id:
                 if "error" in message:
                     raise RpcError(method, message["error"])
                 return message["result"]
 
     def open_thread(self, workspace, model, *, permissions=None, sandbox=None,
-                    developer_instructions=UNATTENDED_INSTRUCTIONS):
+                    developer_instructions=UNATTENDED_INSTRUCTIONS, timeout=45):
         params = {"cwd": str(workspace), "model": model, "approvalPolicy": "never",
                   "developerInstructions": developer_instructions}
         if permissions:
@@ -196,10 +200,10 @@ class CodexClient:
             params["sandbox"] = sandbox
         if self.tools:
             params["dynamicTools"] = [spec for spec, _ in self.tools.values()]
-        return self._bind_thread(self.request("thread/start", params))
+        return self._bind_thread(self.request("thread/start", params, timeout=timeout))
 
     def resume_thread(self, thread_id, workspace, model, *, permissions=None, sandbox=None,
-                      developer_instructions=UNATTENDED_INSTRUCTIONS):
+                      developer_instructions=UNATTENDED_INSTRUCTIONS, timeout=45):
         params = {"threadId": thread_id, "cwd": str(workspace), "model": model,
                   "approvalPolicy": "never", "developerInstructions": developer_instructions, "excludeTurns": True}
         if permissions:
@@ -207,7 +211,7 @@ class CodexClient:
         if sandbox:
             params["sandbox"] = sandbox
         # Codex restores the saved tool definitions. This client supplies their current handlers.
-        response = self.request("thread/resume", params)
+        response = self.request("thread/resume", params, timeout=timeout)
         if response["thread"]["id"] != thread_id:
             raise WorkflowError("Codex did not resume the saved thread")
         return self._bind_thread(response)
@@ -368,7 +372,8 @@ def supervised_server(endpoint, workspace, environment, log, lease_fd, network_p
 
 
 @contextmanager
-def app_server(workspace, environment, log_path, *, lease_fd, network_proxy="inherit", config_overrides=()):
+def app_server(workspace, environment, log_path, *, lease_fd, network_proxy="inherit", config_overrides=(),
+               startup_timeout=None):
     # Codex masks this reserved host directory from its own sandboxed commands.
     socket_root = daemon_socket_root()
     socket_root.mkdir(mode=0o700, exist_ok=True)
@@ -385,24 +390,27 @@ def app_server(workspace, environment, log_path, *, lease_fd, network_proxy="inh
             try:
                 deadline = time.monotonic() + 25
                 while True:
+                    connect_timeout = startup_timeout(1) if startup_timeout else 1
                     if supervisor.poll() is not None:
                         raise WorkflowError(f"Codex app server exited during startup. See {log_path}")
                     try:
                         # Saved turns and tool output can exceed the 1 MiB WebSocket default.
                         connection = unix_connect(
-                            str(endpoint), open_timeout=1, close_timeout=1, proxy=None,
+                            str(endpoint), open_timeout=connect_timeout, close_timeout=1, proxy=None,
                             max_size=16 * 1024 * 1024,
                         )
                         break
                     except (OSError, TimeoutError, WebSocketException) as exc:
+                        if startup_timeout:
+                            startup_timeout(1)
                         if time.monotonic() >= deadline:
-                            raise WorkflowError(f"Codex socket did not become ready. See {log_path}") from exc
+                            raise RpcTimeout(f"Codex socket did not become ready. See {log_path}") from exc
                         time.sleep(0.15)
                 client = CodexClient(connection)
                 client.request("initialize", {
                     "clientInfo": {"name": "hermes-kanban-workflow", "version": "1.0.0"},
                     "capabilities": {"experimentalApi": True},
-                })
+                }, timeout=startup_timeout(45) if startup_timeout else 45)
                 client.send({"method": "initialized"})
                 yield client, endpoint
                 completed = True

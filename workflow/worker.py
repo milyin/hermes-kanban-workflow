@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import closing
+from datetime import datetime, timezone
 from functools import partial
 from hashlib import sha256
 import json
@@ -23,10 +24,10 @@ from websockets.exceptions import WebSocketException
 from card_settings import read_card_settings
 from codex_runner import (attach_live, card_scratch_workspace, codex_env, files_for_run,
                           prepare_reported_workspace, saved_app_work, wait_for_handoff, worker_sandbox_policy)
-from codex_session import Cancelled, PUBLICATION_INSTRUCTIONS, WorkflowError, app_server
+from codex_session import Cancelled, PUBLICATION_INSTRUCTIONS, RpcTimeout, WorkflowError, app_server
 from comment_text import plain_comment
 from copilot_runner import (LOGIN_TOKEN, copilot_token, discard_copilot_session, isolated_environment,
-                            resume_copilot, run_copilot)
+                            read_history, resume_copilot, run_copilot)
 from github_app import configured
 from github_signature import signing_instructions
 from host_admission import HostResourcePressure, PRESSURE_STATUS, admit_startup
@@ -37,10 +38,11 @@ from profile_github import codex_environment, repository_for_url, scratch_reposi
 from profile_history import begin, finish
 from profile_names import profile_name
 from references import reference_url, remove_legacy_pr_entries
-from repository import PR_PATTERN, command, head_repository, read_pr, verify_draft, verify_worker_checkout
+from repository import (PR_PATTERN, command, git, github_repo, head_repository, read_pr, verify_draft,
+                        verify_worker_checkout)
 from roles import hold_card, implementation_handoff, review_target
-from worker_contract import (WORKER_TIMEOUT, ResultFormatFailure, card_links, correct_result, parse_result, remaining_worker_time,
-                             replace_card_links, result_schema)
+from worker_contract import (ResultFormatFailure, WorkerBudget, WorkerDeadline, card_links, correct_result,
+                             parse_result, replace_card_links, result_schema, worker_limits)
 from worker_sandbox import DEFAULT_POLICY, PRIVATE_PATHS, launch_configuration
 from worker_settings import approved_unsafe, launch_options, read_worker, worker_launch
 from workprompts import recorded_repository
@@ -187,46 +189,77 @@ def worker_access(home, unsafe, links, *, require_app=False):
 
 
 def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox, thread,
-               use_app, restarting, *, effort=None, continuation=None, save_correction=None, save_corrected_response=None):
+               use_app, restarting, *, budget=None, effort=None, continuation=None, save_correction=None,
+               save_corrected_response=None):
+    budget = budget or WorkerBudget(*worker_limits())
+    try:
+        return managed_codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
+                                  thread, use_app, restarting, budget=budget, effort=effort, continuation=continuation,
+                                  save_correction=save_correction, save_corrected_response=save_corrected_response)
+    except RpcTimeout as error:
+        budget.remaining()
+        if budget.phase[0] == "startup":
+            raise WorkerDeadline("startup", str(error)) from error
+        raise
+    except WorkerDeadline:
+        with lock(directory / "join.lock"):
+            if load(directory / "live.json", {}).get("operator_attached"):
+                return {"status": "operator_intervened", "reason": OPERATOR_HOLD}, None
+        raise
+
+
+def managed_codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox, thread,
+                       use_app, restarting, *, budget, effort, continuation, save_correction, save_corrected_response):
     permissions, overrides = codex_permissions(args, workspace, sandbox)
     if continuation is not None and (not thread or thread["thread_id"] != continuation["session_id"]):
         raise WorkflowError("The original Codex thread is required to resume its pending result correction")
+    budget.starting()
     with admit_startup() as launched, app_server(workspace, env, run_dir / "app-server.log", lease_fd=lease.fileno(),
-                    config_overrides=overrides) as (client, endpoint):
+                    config_overrides=overrides, startup_timeout=budget.remaining) as (client, endpoint):
         if thread:
             thread_id = client.resume_thread(thread["thread_id"], workspace, model, **permissions,
-                                             developer_instructions=PUBLICATION_INSTRUCTIONS)
+                                             developer_instructions=PUBLICATION_INSTRUCTIONS, timeout=budget.remaining(45))
         else:
             thread_id = client.open_thread(workspace, model, **permissions,
-                                           developer_instructions=PUBLICATION_INSTRUCTIONS)
+                                           developer_instructions=PUBLICATION_INSTRUCTIONS, timeout=budget.remaining(45))
         effective = verify_codex_permissions(client, permissions)
         (directory / COPILOT_HISTORY).unlink(missing_ok=True)
         (directory / COPILOT_RUN).unlink(missing_ok=True)
         client.output_schema = result_schema(role)
-        deadline = time.monotonic() + WORKER_TIMEOUT
-
         def start(message, *, signing_profile=None):
-            return client.start_turn(workspace, model, message, effort=effort, signing_profile=signing_profile,
-                                     timeout=min(45, remaining_worker_time(deadline)))
+            try:
+                turn_id = client.start_turn(workspace, model, message, effort=effort, signing_profile=signing_profile,
+                                            timeout=budget.remaining(45))
+            except RpcTimeout:
+                budget.remaining()
+                raise
+            budget.started()
+            return turn_id
 
-        turn = start(instruction, signing_profile=args.worker) if continuation is None else None
         live = {"thread_id": thread_id, "socket": str(endpoint), "accepting": True,
                 "codex_permissions": effective}
-        if turn is not None:
-            # Publish the live marker before a viewer can find this thread as saved history.
-            save(directory / "live.json", live)
+        # Preserve the thread even if starting its first turn exhausts the startup budget.
+        with lock(directory / "join.lock"):
+            save(directory / "live.json", {**live, "accepting": False})
         save(directory / "thread.json", {"thread_id": thread_id, "cwd": str(workspace),
                                           "sandbox_profile": permissions.get("permissions"), "github_app_required": use_app,
                                           "run_id": args.run_id, "role": role})
         if restarting:
             (card_dir(args) / SESSION_RESTART).unlink(missing_ok=True)
-        first_correction = turn is None
+        turn = start(instruction, signing_profile=args.worker) if continuation is None else None
+        first_correction = continuation is not None
         if not first_correction:
+            with lock(directory / "join.lock"):
+                save(directory / "live.json", live)
             launched()
 
         def response(turn_id):
-            if wait_for_handoff(client, turn_id, directory, live, deadline=deadline):
-                raise OperatorIntervened
+            try:
+                if wait_for_handoff(client, turn_id, directory, live, budget=budget):
+                    raise OperatorIntervened
+            except RpcTimeout:
+                budget.remaining()
+                raise
             completed = client.completed[turn_id]
             if completed["status"] != "completed":
                 raise WorkflowError((completed.get("error") or {}).get("message") or "The Codex worker did not complete")
@@ -239,7 +272,8 @@ def codex_turn(args, role, directory, run_dir, workspace, lease, model, instruct
                 first_correction = False
                 launched()
             else:
-                with admit_startup(wait_until=deadline):
+                budget.starting()
+                with admit_startup(wait_until=time.monotonic() + budget.remaining()):
                     correction = start(prompt)
             # The previous handoff closed attachment while its response was validated.
             with lock(directory / "join.lock"):
@@ -298,6 +332,65 @@ def retire_obsolete_review(directory, path, checkpoint, implementation_run_id):
     return True
 
 
+def reconcile_publication(workspace, links, env, budget):
+    """Find published work for checked-out branches before a timed-out turn can write again."""
+    targets = {repository_for_url(url) for urls in links.values() for url in urls}
+    targets.discard(None)
+    found = set(links["pull_requests"])
+    queried = set()
+    for path, directories, files in os.walk(workspace):
+        budget.remaining()
+        marker = ".git" in directories or ".git" in files
+        directories[:] = [name for name in directories if not name.startswith(".")]
+        if not marker:
+            continue
+        try:
+            source = github_repo(git(path, "config", "--local", "--get", "remote.origin.url",
+                                     timeout=budget.remaining(5)))
+        except WorkerDeadline:
+            raise
+        except WorkflowError:
+            continue  # Local fixtures and checkouts without a GitHub origin cannot have published drafts.
+        branch = git(path, "branch", "--show-current", timeout=budget.remaining(5))
+        if not branch:
+            continue
+        for target in sorted(targets):
+            key = target, source, branch
+            if key in queried:
+                continue
+            queried.add(key)
+            # The REST head filter includes the owner. Check the full repository as well as the branch.
+            rows = command(["gh", "api", "--method", "GET", f"repos/{target}/pulls", "--paginate",
+                            "-f", "state=all", "-f", f"head={source.split('/')[0]}:{branch}",
+                            "--jq", ".[] | select(.head.repo != null) | [.head.repo.full_name, .head.ref, .html_url] | @tsv"],
+                           env=env, timeout=budget.remaining(20))
+            for row in rows.splitlines():
+                repository, ref, url = row.split("\t")
+                if (repository.lower(), ref) == (source, branch) and PR_PATTERN.fullmatch(url):
+                    found.add(url)
+    return sorted(found)
+
+
+def deadline_budget(checkpoint, context, workspace, restarting):
+    absolute, startup, idle = worker_limits()
+    expires = time.time() + absolute
+    if checkpoint:
+        if ((not restarting and checkpoint["context"] != context) or checkpoint["workspace"] is None
+                or checkpoint["workspace"] != workspace_identity(workspace)):
+            raise WorkflowError("Worker settings, named links, or the workspace changed since the saved deadline. "
+                                "Reconcile the checkout and publication before continuing.")
+    if checkpoint and not restarting:
+        if checkpoint["state"] == "cancelled":
+            raise WorkflowError("The continuation was explicitly cancelled. Inspect its saved checkout and session.")
+        expires = min(expires, checkpoint["expires"])
+        if expires <= time.time():
+            raise WorkerDeadline("absolute")
+        if checkpoint["state"] in ("running", "exhausted"):
+            raise WorkflowError("The saved worker has used its one continuation. Inspect the saved checkout and "
+                                "session and reconcile publication before intervening.")
+    return WorkerBudget(expires - time.time(), startup, idle), expires
+
+
 def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False, expected_review=None,
             implementation_run_id=None):
     overrides = read_card_settings(args).get(role, {})
@@ -353,36 +446,103 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             save_correction({"response": response.decode("utf-8") if isinstance(response, bytes) else response,
                              "links": original_links})
 
+        deadline_path = directory / f"{role}-deadline.json"
+        recovery_context = [context, use_app, repository]
+        checkpoint = load(deadline_path)
+        if (checkpoint and role == "reviewer" and type(implementation_run_id) is int
+                and type(checkpoint.get("implementation_run_id")) is int
+                and checkpoint["implementation_run_id"] < implementation_run_id):
+            deadline_path.unlink()
+            checkpoint = None
         if completed:
             if agent == "copilot":
                 previous = load(directory / COPILOT_RUN, {})
                 save(directory / COPILOT_RUN, {**previous, "run_id": args.run_id, "host_mode": host_mode})
-        elif agent == "copilot":
-            session_id = UUID(continuation["session_id"]) if continuation else uuid4()
+        else:
+            budget, expires = deadline_budget(checkpoint, recovery_context, workspace, restarting)
+            recovering = checkpoint is not None and (restarting or checkpoint["state"] == "timeout")
+            continuing = bool(checkpoint and not restarting and (recovering or checkpoint.get("continued")))
             history = directory / COPILOT_HISTORY
+            session = checkpoint.get("session_id") if recovering and not restarting else None
+            copilot_id = ((continuation or {}).get("session_id") or session) if agent == "copilot" else None
+            session_id = UUID(copilot_id) if copilot_id else uuid4()
+            if recovering and session and agent == "codex" and (thread or {}).get("thread_id") != session:
+                raise WorkflowError("The original Codex thread changed. Inspect the saved checkout before continuing.")
 
             def record_copilot_run():
-                history.unlink(missing_ok=True)
+                if not recovering:
+                    history.unlink(missing_ok=True)
                 save(directory / COPILOT_RUN, {
                     "run_id": args.run_id, "role": role, "session_id": str(session_id),
                     "workspace": workspace_identity(workspace), "policy": sandbox, "host_mode": host_mode,
                     "model": model, "effort": effort, "github_app_required": use_app, "repository": repository,
                 })
 
-            instruction += "\n\n" + signing_instructions(args.worker, model, effort)
-            result, raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
-                                     private_paths=copilot_private_paths(args, home, sandbox),
-                                     environment=env, token=copilot_token(home, os.environ),
-                                     role=role, host_mode=host_mode, effort=effort,
-                                     on_launch=record_copilot_run, continuation=continuation,
-                                     save_correction=save_correction, save_corrected_response=save_corrected_response,
-                                     session_root=directory, session_id=session_id, history=history)
-        else:
-            result, raw = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env, sandbox,
-                                     thread, use_app, restarting, effort=effort, continuation=continuation,
-                                     save_correction=save_correction, save_corrected_response=save_corrected_response)
+            def save_deadline(state, saved_session=None):
+                save(deadline_path, {"state": state, "context": recovery_context, "expires": expires,
+                                     "workspace": workspace_identity(workspace), "continued": continuing,
+                                     "implementation_run_id": implementation_run_id, "session_id": saved_session})
+
+            if recovering and continuation is None:
+                published = reconcile_publication(workspace, links, env, budget)
+                instruction += (
+                    "\n\nContinue the timed-out run from the saved checkout and conversation. "
+                    "Before any external write, reconcile the linked discussions, the saved work and test evidence, "
+                    "and the current remote branches and pull requests. The launcher found these PRs for the saved "
+                    f"branches or named links: {json.dumps(published)}. "
+                    "Reuse any existing publication. If the handoff is already complete, return its result without "
+                    "repeating writes. Block with a specific reason if you cannot establish what was published."
+                )
+            if checkpoint:
+                save_deadline("running", session)
+            try:
+                if agent == "copilot":
+                    instruction += "\n\n" + signing_instructions(args.worker, model, effort)
+                    result, raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
+                                             private_paths=copilot_private_paths(args, home, sandbox),
+                                             environment=env, token=copilot_token(home, os.environ),
+                                             role=role, host_mode=host_mode, effort=effort,
+                                             on_launch=record_copilot_run, continuation=continuation,
+                                             save_correction=save_correction, save_corrected_response=save_corrected_response,
+                                             session_root=directory, session_id=session_id, history=history,
+                                             budget=budget, resume_saved=recovering and bool(session))
+                else:
+                    result, raw = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env,
+                                             sandbox, thread, use_app, restarting, budget=budget, effort=effort,
+                                             continuation=continuation, save_correction=save_correction,
+                                             save_corrected_response=save_corrected_response)
+            except HostResourcePressure:
+                if recovering and load(correction_path) == continuation:
+                    save(deadline_path, checkpoint)
+                elif correction_path.exists():
+                    save_deadline("deferred")
+                raise
+            except Cancelled:
+                if checkpoint:
+                    save_deadline("cancelled")
+                raise
+            except WorkerDeadline as error:
+                saved = saved_thread(directory) if agent == "codex" else load(directory / COPILOT_RUN, {})
+                saved_session = None
+                if saved and saved.get("run_id") == args.run_id:
+                    if agent == "codex":
+                        saved_session = saved["thread_id"]
+                    elif read_history(history, session_id) is not None:
+                        saved_session = str(session_id)
+                if load(correction_path, {}).get("pending") and not saved_session:
+                    continuing = True
+                can_continue = not continuing and time.time() < expires and error.kind != "absolute"
+                save_deadline("timeout" if can_continue else "exhausted", saved_session)
+                preserved = "Checkout and saved session retained." if saved_session else "Checkout retained."
+                expiry = datetime.fromtimestamp(expires, tz=timezone.utc).isoformat(timespec="seconds")
+                resume = (f" Requeue the same card with the same worker before {expiry} to continue."
+                          if can_continue else " Inspect the preserved work and reconcile publication before intervening.")
+                return {"status": "blocked", "reason": f"{error} {preserved}{resume}", "deadline": error.kind,
+                        "continuation_available": can_continue, "deadline_expires_at": expiry}, {}
             if result["status"] == "operator_intervened":
+                deadline_path.unlink(missing_ok=True)
                 return result, {}
+            deadline_path.unlink(missing_ok=True)
         (run_dir / "worker-response.json").write_bytes(raw if isinstance(raw, bytes) else raw.encode("utf-8"))
 
         current = result["links"] or links
@@ -671,6 +831,10 @@ def run(args):
                 executed = True
         except HostResourcePressure as error:
             result, metadata = error.result, {}
+        except WorkerDeadline as error:
+            result, metadata = {"status": "blocked", "reason": str(error), "deadline": error.kind}, {}
+        except Cancelled as error:
+            result, metadata = {"status": "blocked", "reason": str(error), "cancelled": True}, {}
         except ResultFormatFailure as error:
             result, metadata = {"status": "result_format_failure", "reason": str(error)}, {}
         except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error, WebSocketException) as error:
@@ -699,7 +863,7 @@ def run(args):
             if (candidate := load(run_dir / "worker-candidate.json")) is not None:
                 reason += (f". A verified publication is saved for run {args.run_id}. "
                            f"After the card settles, use {recovery_instruction(args, candidate)}.")
-            if result["status"] == "result_format_failure":
+            if result["status"] == "result_format_failure" or "deadline" in result or result.get("cancelled"):
                 result["reason"] += f" Card routing failed: {reason}"
             else:
                 result = {"status": "blocked", "reason": reason}

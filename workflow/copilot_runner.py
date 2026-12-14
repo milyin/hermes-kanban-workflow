@@ -16,13 +16,13 @@ import tempfile
 import time
 from uuid import UUID, uuid4
 
-from codex_session import WorkflowError, signal_group
+from codex_session import Cancelled, WorkflowError, signal_group
 from github_app import PROJECT_KEY, host_credential_location
 from host_admission import HostResourcePressure, admit_startup
 from kanban import save, write_file
 from profile_github import INSTALLATION_TOKENS
-from worker_contract import (WORKER_TIMEOUT, correct_result, reject_non_json_constant, remaining_worker_time,
-                             result_schema, unique_fields)
+from worker_contract import (WorkerBudget, WorkerDeadline, correct_result, reject_non_json_constant,
+                             result_schema, unique_fields, worker_limits)
 from worker_sandbox import validate_policy
 
 
@@ -213,7 +213,7 @@ def sandbox_policy_command(command, env, directory):
             "sh", str(directory), str(MANAGED_SETTINGS.parent), *command]
 
 
-def check_cli(env, token, *, native_sandbox, network_enabled, sandbox_policy_path=None):
+def check_cli(env, token, *, native_sandbox, network_enabled, sandbox_policy_path=None, budget=None):
     if not token.strip():
         raise WorkflowError(
             f"Configure {LOGIN_TOKEN} for the Hermes gateway or provision {TOKEN_PATH} in the Hermes runtime. "
@@ -225,7 +225,7 @@ def check_cli(env, token, *, native_sandbox, network_enabled, sandbox_policy_pat
         raise WorkflowError("Install GitHub Copilot CLI on the Hermes host and make copilot available on PATH")
     try:
         version = subprocess.run([binary, "--no-auto-update", "--version"], env=env, stdin=subprocess.DEVNULL,
-                                 capture_output=True, text=True, timeout=15)
+                                 capture_output=True, text=True, timeout=budget.remaining(15) if budget else 15)
         match = re.search(r"GitHub Copilot CLI (\d+)\.(\d+)\.(\d+)", version.stdout)
         if version.returncode or not match or tuple(map(int, match.groups())) < MIN_VERSION:
             detail = f" (found {match[0]})" if match else f" (copilot --version exited {version.returncode})"
@@ -236,11 +236,15 @@ def check_cli(env, token, *, native_sandbox, network_enabled, sandbox_policy_pat
         if sys.platform != "linux" or not bubblewrap:
             raise WorkflowError("Managed Copilot isolation requires Linux with bubblewrap (bwrap) on PATH")
         probe = subprocess.run([bubblewrap, "--unshare-all", "--ro-bind", "/", "/", "--", "/bin/true"],
-                               env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+                               env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               timeout=budget.remaining(15) if budget else 15)
         if probe.returncode:
             diagnostic = redact(probe.stderr, (token,)).strip() or "bwrap failed"
             raise WorkflowError(f"Managed Copilot isolation is unavailable: {diagnostic}")
     except subprocess.TimeoutExpired as error:
+        if budget:
+            budget.remaining()
+            raise WorkerDeadline("startup", "Timed out checking GitHub Copilot CLI or its sandbox prerequisites.") from error
         raise WorkflowError("Timed out checking GitHub Copilot CLI or its sandbox prerequisites") from error
     require_managed_sandbox(sandbox_policy_path)
     if network_enabled:
@@ -410,6 +414,48 @@ def retain_history(config, session_id, destination, env):
         write_history(destination, redact_json_values(history, credential_values(env)))
 
 
+def copilot_events(path, offset, budget):
+    """Observe complete session records. CLI stdout varies with sandbox mode."""
+    try:
+        if path.resolve(strict=True) != path:
+            return offset
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return offset
+    with os.fdopen(descriptor, "rb") as file:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            return offset
+        file.seek(offset)
+        for _ in range(256):
+            budget.remaining()
+            line = file.readline()
+            if not line.endswith(b"\n"):
+                break
+            offset = file.tell()
+            try:
+                event = json.loads(line)
+                kind, data = event["type"], event["data"]
+                if kind == "user.message" and budget.phase[0] == "startup":
+                    budget.started()
+                elif (kind == "assistant.message" and isinstance(data.get("content"), str) and data["content"].strip()
+                      or kind == "tool.execution_complete" and data.get("success") is True):
+                    budget.progress()
+            except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                continue
+        return offset
+
+
+def stop_copilot(process):
+    # Give the CLI time to save its session before reaping the owned group.
+    with terminal_signal_handlers(signal.SIG_IGN):
+        if process.poll() is None and signal_group(process.pid, signal.SIGTERM):
+            try:
+                process.communicate(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
+        signal_group(process.pid, signal.SIGKILL)
+
+
 def copilot_session_path(session_id, host_mode, session_root):
     root = Path("/tmp") if host_mode else session_root.resolve()
     return root / f"copilot-{session_id.hex}"
@@ -491,19 +537,21 @@ def policy_command(command, env, host_mode, private_paths, policy_directory):
 
 def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
                 role, host_mode=False, effort=None, on_launch=None, continuation=None, save_correction=None,
-                save_corrected_response=None, session_root=None, session_id=None, history=None):
+                save_corrected_response=None, session_root=None, session_id=None, history=None,
+                budget=None, resume_saved=False):
     return _run_copilot(workspace, instruction, model, run_dir, lease, policy=policy, private_paths=private_paths,
-                        environment=environment, token=token, schema=result_schema(role), timeout=WORKER_TIMEOUT,
+                        environment=environment, token=token, schema=result_schema(role),
                         host_mode=host_mode, role=role, effort=effort, on_launch=on_launch,
                         continuation=continuation, save_correction=save_correction,
                         save_corrected_response=save_corrected_response, session_root=session_root,
-                        session_id=session_id, history=history)
+                        session_id=session_id, history=history, resume_saved=resume_saved,
+                        budget=budget or WorkerBudget(*worker_limits()))
 
 
 def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
-                 schema, timeout, host_mode, role=None, effort=None, on_launch=None, wait_for_startup=False,
+                 schema, budget, host_mode, role=None, effort=None, on_launch=None, wait_for_startup=False,
                  continuation=None, save_correction=None, save_corrected_response=None, session_root=None,
-                 session_id=None, history=None):
+                 session_id=None, history=None, resume_saved=False):
     unsafe = policy is None
     native_sandbox = not unsafe and not host_mode
     policy_directory = None if unsafe else project_policy_directory(host_mode)
@@ -513,7 +561,7 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
     # Use Linux's system temporary directory for the host-mode CLI home.
     session_id = UUID(continuation["session_id"]) if continuation is not None else session_id or uuid4()
     private = copilot_session_path(session_id, host_mode, session_root or run_dir)
-    retained = continuation is not None
+    retained = continuation is not None and not resume_saved
     with ExitStack() as cleanup:
         if not retained:
             private.mkdir(mode=0o700)
@@ -526,6 +574,12 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
         cwd, config, env, probe_env, sandbox_policy_path = prepare_copilot_home(
             private, workspace, policy, private_paths, environment, token, native_sandbox, policy_directory,
             retained=retained)
+        events = session_events(config, session_id)
+        if resume_saved:
+            if (saved := read_history(history, session_id)) is None:
+                raise WorkflowError("The timed-out Copilot session has no valid saved conversation")
+            events.parent.mkdir(parents=True, mode=0o700)
+            write_history(events, saved)
         binary = None
         secrets_to_redact = credential_values(env)
         prompt = (
@@ -539,7 +593,12 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
         if not native_sandbox:
             command.append("--output-format=json")
         log = run_dir / "copilot.log"
-        deadline = time.monotonic() + timeout
+
+        def write_diagnostics(errors, *, correction):
+            diagnostics = redact(errors.decode("utf-8", errors="replace"), secrets_to_redact)
+            with log.open("a" if correction else "w", encoding="utf-8") as file:
+                file.write(diagnostics)
+            return diagnostics
 
         def turn(message, *, correction=False):
             nonlocal binary, on_launch
@@ -552,18 +611,20 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                     **{key: env[key] for key in ("HOME", "COPILOT_HOME", "COPILOT_CACHE_HOME", LOGIN_TOKEN) if key in env},
                 }
             elif role:
-                options.append(f"--session-id={session_id}")
+                options.append(f"--resume={session_id}" if resume_saved else f"--session-id={session_id}")
             if not native_sandbox and not correction:
                 options.extend(("--allow-all-paths", "--allow-all-urls"))
-            remaining_worker_time(deadline)
+            budget.starting()
+            offset = events.stat().st_size if events.exists() else 0
             with ExitStack() as running:
                 # The CLI version probe also starts the provider binary.
-                with admit_startup(wait_until=deadline if correction or wait_for_startup else None):
-                    remaining_worker_time(deadline)
+                with admit_startup(wait_until=time.monotonic() + budget.remaining()
+                                   if correction or wait_for_startup else None):
+                    budget.remaining()
                     if binary is None:
                         binary = check_cli(probe_env, token, native_sandbox=native_sandbox,
                                            network_enabled=native_sandbox and policy["network"]["enabled"],
-                                           sandbox_policy_path=sandbox_policy_path)
+                                           sandbox_policy_path=sandbox_policy_path, budget=budget)
                     elif native_sandbox:
                         require_managed_sandbox(sandbox_policy_path)
                     launch = policy_command([binary, *command, *options, "--prompt", message],
@@ -572,19 +633,26 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                         launch, cwd=cwd, env=turn_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE, start_new_session=True, pass_fds=(lease.fileno(),),
                     ))
-                    # Terminate descendants before the Popen context waits for the process.
-                    running.callback(signal_group, process.pid, signal.SIGKILL)
+                    running.callback(stop_copilot, process)
+                if on_launch is not None:
+                    on_launch()
+                    on_launch = None
+                errors = b""
                 try:
-                    if on_launch is not None:
-                        on_launch()
-                        on_launch = None
-                    raw, errors = process.communicate(timeout=remaining_worker_time(deadline))
-                except subprocess.TimeoutExpired as error:
-                    raise WorkflowError("GitHub Copilot CLI timed out. Check access to the Copilot service.") from error
+                    while True:
+                        try:
+                            raw, errors = process.communicate(timeout=budget.remaining(1))
+                        except subprocess.TimeoutExpired as pending:
+                            errors = pending.stderr or b""
+                            offset = copilot_events(events, offset, budget)
+                        else:
+                            budget.remaining()
+                            break
+                except WorkerDeadline:
+                    write_diagnostics(errors, correction=correction)
+                    raise
             raw = raw.strip()
-            diagnostics = redact(errors.decode("utf-8", errors="replace"), secrets_to_redact)
-            with log.open("a" if correction else "w", encoding="utf-8") as file:
-                file.write(diagnostics)
+            diagnostics = write_diagnostics(errors, correction=correction)
             combined = diagnostics + "\n" + raw.decode("utf-8", errors="replace")
             if SANDBOX_ERROR.search(diagnostics) or process.returncode and SANDBOX_ERROR.search(combined):
                 raise WorkflowError(f"GitHub Copilot CLI could not establish managed isolation. See {log}")
@@ -602,7 +670,6 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
         def preserve_correction(pending):
             nonlocal retained
             if save_correction is not None:
-                events = session_events(config, session_id)
                 retain_history(config, session_id, events, env)
                 save_correction({"session_id": str(session_id), "pending": pending})
                 retained = True
@@ -616,6 +683,9 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                                     on_deferred=preserve_correction, on_corrected=save_corrected_response)
             retained = False
             return result
+        except (WorkerDeadline, Cancelled):
+            retained = False
+            raise
         finally:
             if history is not None and not retained:
                 retain_history(config, session_id, history, env)
@@ -715,7 +785,8 @@ def preflight_copilot(model, *, policy, private_paths, environment, token, host_
             try:
                 raw = _run_copilot(workspace, instruction, model, run_dir, lease, policy=policy,
                                    private_paths=private_paths, environment=isolated_environment(environment, github=False),
-                                   token=token, schema=schema, timeout=90, host_mode=host_mode, wait_for_startup=True)
+                                   token=token, schema=schema, budget=WorkerBudget(90, 90, 90),
+                                   host_mode=host_mode, wait_for_startup=True)
             except WorkflowError as error:
                 # Setup removes its temporary diagnostics, so avoid references to that log.
                 message = str(error).removesuffix(f" See {run_dir / 'copilot.log'}")

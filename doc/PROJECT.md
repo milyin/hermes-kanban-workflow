@@ -219,6 +219,26 @@ From the installation directory, show or update a profile’s worker preset. Cha
 
 These settings control the named worker. Hermes profile models still come from the Hermes profile configuration. Preset changes take effect on the next dispatch and are synchronized like other project workflow edits.
 
+#### Managed worker deadlines
+
+Set these integer values in the environment of the gateway that launches the profile. Both managed runners read them on dispatch.
+
+| Environment variable | Default | Range | What it bounds |
+| --- | ---: | ---: | --- |
+| `HERMES_KANBAN_WORKER_STARTUP_SECONDS` | 120 | 10–300 | Provider startup and turn launch. Individual socket, RPC and CLI prerequisite checks also have shorter limits. |
+| `HERMES_KANBAN_WORKER_IDLE_SECONDS` | 600 | 30–1,800 | Time since the current turn started or last reported progress. A quiet command or model request can reach this deadline. |
+| `HERMES_KANBAN_WORKER_ABSOLUTE_SECONDS` | 2,400 | 60–7,200 | Wall time from the first provider dispatch, including result corrections, any pause before requeue, and the same-card continuation. |
+
+Runs 291 and 394 reached the former 780-second limit with unfinished edits. Run 394 still emitted heartbeats, and its saved checkout later led to a draft through a separate dispatch. The 40-minute default gives a progressing turn time for several implementation and verification steps and reserves time to requeue after a 10-minute idle stop. The observed runs do not establish an optimal value. The earliest applicable deadline wins even when a phase is configured longer than the absolute budget.
+
+Codex counts completed command, file-change and tool items and completed assistant messages for the managed turn. Copilot uses the new user-message record to mark startup, and counts assistant messages with content and successful tool completions from its private session event stream. Heartbeats, empty notifications, and transport traffic do not renew the idle limit. The caller's wait can return `pending` while the managed worker still holds its lease. Call the same tool again to read that dispatch's result.
+
+The worker stops its owned provider on a deadline and keeps the checkout and any saved conversation. The run receipt identifies a startup, idle or absolute deadline. An eligible startup or idle stop allows one continuation via the normal requeue on the same card with the same worker, inputs, and checkout. Check the original expiry before requeuing. Corrections can resume within the remaining budget without rerunning the task. Explicit cancellation stops that dispatch. If the continuation was cancelled, exhausted, or cannot establish the saved inputs, inspect the checkout and session before intervening.
+
+A saved verified publication uses the existing handoff recovery route. With no verified receipt, the continuation reads the current links and checks the saved branches for matching GitHub PRs, then reconciles linked discussions and durable evidence before making external writes. It reuses any existing publication and requests independent review through the usual handoff.
+
+An explicitly authorized Codex session restart on the same saved checkout starts a new budget after the existing restart workflow checks for a pending publication. It still reconciles the remote evidence before resuming the task.
+
 ### Set up managed Copilot
 
 Install GitHub Copilot CLI 1.0.124 or later and make it available on the Hermes gateway's PATH. The gateway host must support Linux user namespaces and bubblewrap. For a project with outbound tool networking enabled, also install `slirp4netns`, `unshare`, `nsenter`, `iptables`, `ip6tables`, and the corresponding restore binaries, and make `/dev/net/tun` accessible to the gateway user. [GitHub Copilot sandbox requirements](https://docs.github.com/en/copilot/concepts/security-governance-and-network-settings/about-cloud-and-local-sandboxes)
