@@ -18,7 +18,7 @@ For terminal-free initialization, pass `--non-interactive --parent DIRECTORY --w
 HERMES_KANBAN_PREBINDGEN/
 ├── env.sh                            opens this installation’s Hermes shell
 ├── update.sh                         runs enabled maintenance now
-├── session.sh                        opens a card’s Codex session
+├── session.sh                        opens a card’s worker session
 ├── quota.sh                          shows the current Codex quota
 ├── .hermes-kanban-project-workflow/   repository settings, prompts, and project memory
 └── .hermes-local/                     credentials, board, sessions, and runtime
@@ -36,7 +36,7 @@ Project setup registers one Hermes cron job that runs the schedule proxy every f
 
 During setup, enable either Field Service direction independently. **Upstream** captures local edits to managed workflow files and uses the `field_service` profile to explain them in a draft PR. **Downstream** merges upstream changes with local edits and refreshes the installed workflow. Both directions start disabled. The schedule proxy runs maintenance automatically, and `./update.sh` runs it on demand. [Field Service setup](doc/PROJECT.md#maintain-the-installed-workflow)
 
-Run `./session.sh WORKER CARD_ID` from the installation directory. For Codex, view a live or saved transcript and pass `--take` for exclusive interactive control. For Copilot, the command displays the final response of the most recent dispatch once it completes. Pass `--board BOARD` to select a different board.
+Run `./session.sh WORKER CARD_ID` from the installation directory. For Codex, view a live or saved transcript and pass `--take` for exclusive interactive control. For Copilot, the command displays the most recent final response. Pass `--take` to resume the saved Copilot conversation in a terminal after the worker exits. Pass `--board BOARD` to select a different board.
 
 Scheduled Hermes role runs start fresh conversations. Codex workers keep a separate resumable conversation for each card and worker name. In `.hermes-kanban-project-workflow/`, each profile can have a `prompt.md`, named facts under `memory/`, and active problems with occurrence logs under `escalate/`. Use `worker.yaml` under the profile to configure its named worker. The roles use `hermes_project_memory` to commit and push changes to the installation branch. The schedule proxy also saves direct overrides and synchronizes that branch. The same checkout holds `codex-sandbox.yaml` and `github-app.yaml`. New workers read the current sandbox settings.
 

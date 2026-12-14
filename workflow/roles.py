@@ -102,11 +102,11 @@ def review_target(card, implementer):
     return target
 
 
-def hold_card(db, card, task, reason):
+def hold_card(db, card, task, reason, *, refresh=False):
     status = task["status"]
     if status == "triage":
         return
-    if status == "blocked":
+    if status == "blocked" and not refresh:
         prior = db.execute(
             "SELECT kind FROM task_events WHERE task_id = ? AND kind IN ('blocked', 'unblocked') "
             "ORDER BY id DESC LIMIT 1", (card,),
