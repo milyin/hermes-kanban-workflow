@@ -9,13 +9,18 @@ import sys
 import tempfile
 import unittest
 
-from test_bootstrap import BOOTSTRAP, ORIGIN, TEMPLATE, run_piped_bootstrap
+from test_bootstrap import BOOTSTRAP, ORIGIN, TEMPLATE, run_piped_bootstrap, run_terminal_command
 
 
 PROJECT_URL = "https://github.com/example/transcript-workflow.git"
 PROJECT = ".hermes-kanban-project-workflow"
 SECRET = "synthetic-transcript-credential"
 PUBLICATION_PROMPT = "Allow setup to sync and publish this policy branch (yes/no) [no]: "
+SEED_BRANCH = "project/seed"
+PENDING = ".hermes-local/kanban-workflow/fresh-install-pending"
+BINDING = ".hermes-local/kanban-workflow/workprompts-root"
+APP_KEY = ".hermes-local/kanban-workflow/credentials/github-app.pem"
+WORKER = "reviewer/worker.yaml"
 GUIDED_SETUP = [
     ("Publish Field Service drafts to shared upstream (yes/no) [no]: ", ""),
     ("Install Field Service updates here (yes/no) [no]: ", ""),
@@ -25,18 +30,20 @@ GUIDED_SETUP = [
 ]
 MODEL_REVIEW = "Model and card worker settings (keep/customize) [keep]: "
 KEEP_SETTINGS = [*GUIDED_SETUP, (MODEL_REVIEW, "")]
-CUSTOM_SETTINGS = [
-    *GUIDED_SETUP,
+CUSTOM_MODELS = [
     (MODEL_REVIEW, "customize"),
     ("Hermes model for the developer profile", "fixture-hermes-developer"),
     ("Hermes model for the reviewer profile", ""),
     ("Hermes model for the coordinator profile", ""),
     ("Hermes model for the architect profile", ""),
+]
+CUSTOM_WORKERS = [
     ("Default Codex model for named workers", "fixture-codex-default"),
     ("Card worker for developer (codex/copilot)", "codex"),
     ("Model for the developer card worker (blank inherits fixture-codex-default)", "fixture-developer-worker"),
     ("Card worker for reviewer (codex/copilot)", "copilot"),
 ]
+CUSTOM_SETTINGS = [*GUIDED_SETUP, *CUSTOM_MODELS, *CUSTOM_WORKERS]
 TOOLS = """
 import json
 import os
@@ -66,6 +73,9 @@ if tool == "git":
             print("fatal: Authentication failed for https://synthetic-transcript-credential@example.invalid",
                   file=sys.stderr)
             sys.exit(23)
+    if "push" in args and any("HEAD:refs/heads/hermes-project/" in arg for arg in args):
+        with open(os.environ["TRANSCRIPT_PUSHES"], "a") as sink:
+            sink.write(args[-1] + "\\n")
     os.execv(REAL_GIT, ["git", *args])
 elif tool == "hermes":
     if args == ["-p", "default", "pm", "install"]:
@@ -75,6 +85,8 @@ elif tool == "hermes":
         if failure == "hermes":
             print("Read timed out while installing from a private index", file=sys.stderr)
             sys.exit(24)
+    elif args == ["-p", "default", "kanban", "boards", "list", "--all", "--json"]:
+        print('[{"slug": "default", "archived": false}]')
     else:
         assert args[-1] == "--help", args
         if failure == "hermes-help" and args[2:4] == ["pm", "install"]:
@@ -109,6 +121,10 @@ elif tool == "python":
     elif args != ["-c", "import markdown_it"]:
         assert args[1] == "install", args
         record("workflow")
+        runtime = Path(os.environ["HERMES_HOME"]) / "kanban-workflow"
+        (runtime / "kanban.py").write_text("# Synthetic installed workflow\\n")
+        if "--codex-model" in args:
+            (runtime / "default-codex-model").write_text(args[args.index("--codex-model") + 1] + "\\n")
 else:
     raise AssertionError(tool)
 """
@@ -160,12 +176,14 @@ class InstallationTranscriptTest(unittest.TestCase):
         self.template = self.area / "template"
         self.remote = self.area / "project"
         self.calls_file = self.area / "calls.jsonl"
+        self.pushes_file = self.area / "pushes"
         self.bin = self.area / "bin"
         self.bin.mkdir()
         self.real_git = shutil.which("git")
         self.env = {
             "PATH": os.pathsep.join((str(self.bin), os.defpath)),
             "TRANSCRIPT_CALLS": str(self.calls_file),
+            "TRANSCRIPT_PUSHES": str(self.pushes_file),
             "TRANSCRIPT_TEMPLATE_URL": ORIGIN,
             "COPILOT_GITHUB_TOKEN": SECRET,
             "BOOTSTRAP_SCRIPT": str(BOOTSTRAP),
@@ -215,6 +233,47 @@ class InstallationTranscriptTest(unittest.TestCase):
 
     def calls(self):
         return [json.loads(line) for line in self.calls_file.read_text().splitlines()]
+
+    def pushes(self):
+        return self.pushes_file.read_text().splitlines() if self.pushes_file.exists() else []
+
+    def command(self, command, *args):
+        result = subprocess.run(["bash", "-c", command, "install-test", *args], cwd=self.area, env=self.env,
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+        return result.returncode, result.stdout + result.stderr
+
+    def recovery_command(self, transcript):
+        intro = "then run this command to resume setup.\n"
+        return transcript.replace("\r\n", "\n").split(intro, 1)[1].splitlines()[0].strip()
+
+    def seed_project(self, remote):
+        checkout = self.area / "project seed" if remote else self.root / PROJECT
+        checkout.mkdir(parents=True)
+        self.git(checkout, "init", "-b", SEED_BRANCH)
+        (checkout / "github-app.yaml").write_text(
+            "app_id: '123'\nslug: fixture-app\nrepositories: [example/transcript-workflow]\n")
+        (checkout / "project-sentinel.txt").write_text("Keep synthetic project files.\n")
+        self.git(checkout, "add", ".")
+        self.git(checkout, "commit", "-m", "Synthetic project settings")
+        if remote:
+            self.git(checkout, "push", str(self.remote), f"HEAD:refs/heads/{SEED_BRANCH}")
+        return self.git(checkout, "rev-parse", "HEAD")
+
+    def assert_recovered(self, checkout, seed, branch, remote, writes):
+        self.assertFalse((self.root / PENDING).exists())
+        self.assertEqual(checkout, Path((self.root / BINDING).read_text().strip()))
+        self.assertEqual(branch, self.git(checkout, "branch", "--show-current"))
+        self.assertTrue(branch.startswith("hermes-project/"))
+        self.assertEqual(seed, self.git(checkout, "merge-base", "HEAD", seed))
+        self.assertEqual("Keep synthetic project files.\n", (checkout / "project-sentinel.txt").read_text())
+        self.assertEqual("Keep the installed source.\n", (self.root / TEMPLATE / "source-sentinel.txt").read_text())
+        self.assertEqual(writes, self.pushes())
+        if remote:
+            self.assertEqual(seed, self.git(self.remote, "rev-parse", SEED_BRANCH))
+            self.assertEqual(self.git(checkout, "rev-parse", "HEAD"), self.git(self.remote, "rev-parse", branch))
+        status, transcript = self.command('bash "$1" check', str(self.root / TEMPLATE / "install.sh"))
+        self.assertEqual(0, status, transcript)
+        self.assertIn("Kanban board default is ready for scratch cards", transcript)
 
     def guided_local(self, answers, *, failure=None):
         env = self.env | ({"TRANSCRIPT_FAILURE": failure} if failure else {})
@@ -284,7 +343,21 @@ class InstallationTranscriptTest(unittest.TestCase):
                              "Installation cancelled before publishing the project workflow.")
         self.assertEqual(["template", "project"], [stage for stage, _ in self.calls()])
         self.assertEqual("", self.git(self.remote, "for-each-ref", "--format=%(refname)"))
-        self.assertFalse((self.root / ".hermes-local/kanban-workflow/workprompts-root").exists())
+        self.assertEqual([], self.pushes())
+        self.assertTrue((self.root / PENDING).is_file())
+        self.assertFalse((self.root / BINDING).exists())
+        command = self.recovery_command(transcript)
+        self.assertIn(f"--workflow-repo {PROJECT_URL} --workflow-branch main", command)
+
+        status, resumed = run_terminal_command(self.area, self.env, command, (),
+                                               [(PUBLICATION_PROMPT, "yes"), *KEEP_SETTINGS])
+        self.assertEqual(0, status, resumed)
+        self.assertNotIn("Cloning the project workflow repository", resumed)
+        self.assertIn("Project initialized.", resumed)
+        self.assertFalse((self.root / PENDING).exists())
+        branch = self.git(self.root / PROJECT, "branch", "--show-current")
+        self.assertEqual([f"HEAD:refs/heads/{branch}"], self.pushes())
+        self.assertEqual(branch, self.git(self.remote, "for-each-ref", "--format=%(refname:short)"))
 
     def test_invalid_remote_sandbox_policy_stops_confirmed_publication(self):
         seed = self.area / "policy seed"
@@ -496,6 +569,150 @@ class InstallationTranscriptTest(unittest.TestCase):
         self.assertEqual(0, status, transcript)
         self.assert_concise(transcript)
         self.assertIn("bytes of child output withheld", transcript)
+
+    def test_unattended_resume_before_binding_uses_the_original_repository_and_branch(self):
+        seed = self.seed_project(remote=True)
+        args = ("--workflow-repo", PROJECT_URL, "--workflow-branch", SEED_BRANCH)
+        status, baseline = self.unattended(*args)
+        self.assertEqual(0, status, baseline)
+        self.assertEqual(1, baseline.count("Project initialized."))
+
+        self.root = self.area / "early 'interruption' with spaces"
+        status, failed = self.unattended(*args, failure="pip")
+        self.assertEqual(25, status, failed)
+        self.assert_concise(failed)
+        self.assertIn("checkout has not been bound", failed)
+        self.assertTrue((self.root / PENDING).is_file())
+        self.assertFalse((self.root / BINDING).exists())
+        checkout = self.root / PROJECT
+        self.assertEqual(SEED_BRANCH, self.git(checkout, "branch", "--show-current"))
+        self.assertEqual(seed, self.git(checkout, "rev-parse", "HEAD"))
+        self.assertEqual(1, len(self.pushes()))
+        command = self.recovery_command(failed)
+        self.assertIn("--non-interactive", command)
+        self.assertIn(f"--workflow-repo {PROJECT_URL} --workflow-branch {SEED_BRANCH}", command)
+        (self.root / TEMPLATE / "source-sentinel.txt").write_text("Keep the installed source.\n")
+
+        status, resumed = self.command(command)
+        self.assertEqual(0, status, resumed)
+        self.assertEqual(1, (failed + resumed).count("Project initialized."))
+        self.assertNotIn("Cloning", resumed)
+        branch = self.git(checkout, "branch", "--show-current")
+        writes = [self.pushes()[0], f"HEAD:refs/heads/{branch}"]
+        self.assert_recovered(checkout, seed, branch, True, writes)
+
+    def test_cancelled_repository_prompt_can_resume_with_local_git(self):
+        status, failed = run_piped_bootstrap(
+            self.area, self.env, ("--parent", self.root),
+            [("Project workflow policy repository (", ""), ("Policy starting branch", b"\x04")],
+        )
+        self.assertEqual(1, status, failed)
+        self.assertIn("Installation cancelled.", failed)
+        self.assertTrue((self.root / PENDING).is_file())
+        self.assertFalse((self.root / PROJECT).exists())
+        command = self.recovery_command(failed)
+        self.assertIn("--workflow-repo ''", command)
+        status, resumed = run_terminal_command(self.area, self.env, command, (),
+                                               [("Policy starting branch", ""), *KEEP_SETTINGS])
+        self.assertEqual(0, status, resumed)
+        self.assertNotIn("Project workflow policy repository (", resumed)
+        self.assertEqual(1, (failed + resumed).count("Project initialized."))
+        self.assertFalse((self.root / PENDING).exists())
+
+    def test_worker_failure_after_app_import_resumes_without_repeating_saved_steps(self):
+        for remote in (False, True):
+            with self.subTest(remote=remote):
+                self.root = self.area / ("remote interruption's directory" if remote else "local interruption's directory")
+                seed = self.seed_project(remote)
+                source = PROJECT_URL if remote else ""
+                interrupted_root = self.root
+                self.root = self.area / f"normal installation {remote}"
+                flags = ("--workflow-repo", source, "--workflow-branch", SEED_BRANCH)
+                status, baseline = self.unattended(*flags)
+                self.assertEqual(0, status, baseline)
+                self.assertEqual(1, baseline.count("Project initialized."))
+                self.root = interrupted_root
+                before_pushes = self.pushes()
+                pem = self.area / "synthetic app key.pem"
+                pem.write_bytes(subprocess.check_output(["openssl", "genrsa", "1024"], stderr=subprocess.DEVNULL))
+                saved_key = self.root / APP_KEY
+                field_service = self.root / ".hermes-local/kanban-workflow/field-service.yaml"
+                checkout = self.root / PROJECT
+                remaining = [
+                    *GUIDED_SETUP[3:], *CUSTOM_MODELS, ("Hermes model for the field_service profile", ""),
+                    *CUSTOM_WORKERS, ("Model for the reviewer card worker (blank inherits auto)", "synthetic-model"),
+                ]
+                consent = [(PUBLICATION_PROMPT, "yes")] if remote else []
+                guided = [
+                    *consent,
+                    ("Publish Field Service drafts to shared upstream", ""),
+                    ("Install Field Service updates here", "yes"),
+                    ("GitHub App for this deployment", "import"),
+                    ("Local GitHub App PEM path", str(pem)),
+                    *remaining,
+                ]
+                failing_env = self.env | {"TRANSCRIPT_FAILURE": "copilot"}
+                status, failed = run_piped_bootstrap(self.area, failing_env, ("--parent", self.root, *flags), guided)
+                self.assertEqual(1, status, failed)
+                self.assert_concise(failed, limit=8000)
+                self.assert_in_order(
+                    failed, "Installed the GitHub App PEM", "Proposed model and worker settings",
+                    "reviewer — copilot / synthetic-model", "Synthetic Copilot preflight failed",
+                    "Worker preset changes are still unsaved.", "Project workflow binding saved",
+                    "Field Service settings are saved.", "A GitHub App key is installed locally.",
+                    "Dashboard settings are still unsaved.", "The default Codex model is still unsaved.",
+                    "GitHub App publication access is unverified.",
+                )
+                self.assertNotIn("-----BEGIN", failed)
+                self.assertFalse((self.root / "env.sh").exists())
+                self.assertTrue((self.root / PENDING).exists())
+                self.assertEqual(saved_key.read_bytes(), pem.read_bytes())
+                key_inode = saved_key.stat().st_ino
+                self.assertIn("downstream: true", field_service.read_text())
+                field_inode = field_service.stat().st_ino
+                self.assertFalse((checkout / WORKER).exists())
+                self.assertFalse((checkout / "developer/worker.yaml").exists())
+                branch = self.git(checkout, "branch", "--show-current")
+                writes = before_pushes + ([f"HEAD:refs/heads/{branch}"] if remote else [])
+                self.assertEqual(writes, self.pushes())
+                (self.root / TEMPLATE / "source-sentinel.txt").write_text("Keep the installed source.\n")
+
+                command = self.recovery_command(failed)
+                self.assertNotIn("--workflow-repo", command)
+                self.assertNotIn("--workflow-branch", command)
+                pem.unlink()
+                status, failed_again = run_terminal_command(self.area, failing_env, command, (),
+                                                            [*consent, *remaining])
+                self.assertEqual(1, status, failed_again)
+                self.assertTrue((self.root / PENDING).exists())
+                self.assertFalse((checkout / WORKER).exists())
+                self.assertEqual(writes, self.pushes())
+
+                if remote:
+                    status, unattended_failure = self.unattended("--copilot-worker", "reviewer", failure="copilot",
+                                                                 installer=True)
+                    self.assertEqual(1, status, unattended_failure)
+                    command = self.recovery_command(unattended_failure)
+                    self.assertIn("--non-interactive --copilot-worker reviewer", command)
+                    self.assertFalse((checkout / WORKER).exists())
+                    self.assertEqual(writes, self.pushes())
+                    status, resumed = self.command(command + " <&-")
+                else:
+                    status, resumed = run_terminal_command(self.area, self.env, self.recovery_command(failed_again), (),
+                                                           remaining)
+                self.assertEqual(0, status, resumed)
+                self.assertEqual(1, (failed + failed_again + resumed).count("Project initialized."))
+                for transcript in (failed_again, resumed):
+                    self.assertNotIn("GitHub App for this deployment", transcript)
+                    self.assertNotIn("Publish Field Service drafts to shared upstream", transcript)
+                    self.assertNotIn("Install Field Service updates here", transcript)
+                self.assertEqual(key_inode, saved_key.stat().st_ino)
+                self.assertEqual(field_inode, field_service.stat().st_ino)
+                preset = (checkout / WORKER).read_text()
+                self.assertIn("agent: copilot", preset)
+                if not remote:
+                    self.assertIn("model: synthetic-model", preset)
+                self.assert_recovered(checkout, seed, branch, remote, writes)
 
     def test_child_failures_report_the_stage_and_stop_setup(self):
         for failure, status, stage, cause, calls in (

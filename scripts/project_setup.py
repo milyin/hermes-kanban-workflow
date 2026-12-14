@@ -101,7 +101,12 @@ def save_workers(home, checkout, updates, *, check_only=False, host_mode=None, n
         if copilot_models:
             explain_copilot_check()
         for model, use_host in sorted(copilot_models):
-            check_copilot(home, checkout, model, host_mode=use_host)
+            try:
+                check_copilot(home, checkout, model, host_mode=use_host)
+            except ValueError as error:
+                if check_only:
+                    raise
+                raise ValueError(f"{error}\nWorker preset changes are still unsaved.") from error
         for path, content, mode in changes:
             write_atomic(path, content, mode)
     if copilot_models:

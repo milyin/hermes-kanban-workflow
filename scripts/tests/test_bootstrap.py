@@ -24,11 +24,15 @@ OLD_TEMPLATE = "HERMES_KANBAN_TEMPLATE"
 
 
 def run_piped_bootstrap(directory, env, args, answers):
+    return run_terminal_command(directory, env, 'set -o pipefail; cat "$BOOTSTRAP_SCRIPT" | bash -s -- "$@"',
+                                args, answers)
+
+
+def run_terminal_command(directory, env, command, args, answers):
     child, terminal = pty.fork()
     if child == 0:
         os.chdir(directory)
-        os.execvpe("bash", ["bash", "-c", 'set -o pipefail; cat "$BOOTSTRAP_SCRIPT" | bash -s -- "$@"',
-                            "bootstrap-test", *map(str, args)], env)
+        os.execvpe("bash", ["bash", "-c", command, "terminal-test", *map(str, args)], env)
     output = bytearray()
     responses = iter(answers)
     answer = next(responses, None)
@@ -53,7 +57,7 @@ def run_piped_bootstrap(directory, env, args, answers):
                 position = output.find(marker.encode(), matched)
                 if position >= 0:
                     matched = position + len(marker)
-                    os.write(terminal, f"{response}\n".encode())
+                    os.write(terminal, response if isinstance(response, bytes) else f"{response}\n".encode())
                     answer = next(responses, None)
         if time.monotonic() >= deadline:
             try:
