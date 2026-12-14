@@ -365,16 +365,19 @@ def commit_github_app(path, settings, *, key_installation):
             raise ValueError("Initialize the project workflow repository before configuring its GitHub App")
         _check_targets(path, head, (name,))
         entry = _entry(path, head, name)
+        had_repositories = False
         if entry:
             stored = _git(path, "cat-file", "blob", entry[1]).stdout
             try:
-                previous = validate_project_config(yaml.safe_load(stored))
+                config = yaml.safe_load(stored)
+                previous = validate_project_config(config)
+                had_repositories = "repositories" in config
             except (ValueError, yaml.YAMLError):
                 previous = None
         else:
             previous = None
         with key_installation(previous) as install_key:
-            revision = head if previous == settings else _commit_prompts(
+            revision = head if previous == settings and not had_repositories else _commit_prompts(
                 path, head, {name: desired}, "Configure project GitHub App",
             )
             install_key()
@@ -382,6 +385,24 @@ def commit_github_app(path, settings, *, key_installation):
 
             sync_project_branch(path, pull=False)
             return revision
+
+
+def migrate_github_app_repositories(path):
+    """Commit removal of the obsolete setting without staging other project edits."""
+    from github_app import validate_project_config
+    from project_policy import read_yaml
+    import yaml
+
+    path = _checkout(path)
+    name = "github-app.yaml"
+    with edit_lock(path):
+        config = read_yaml(path / name)
+        if config is None or "repositories" not in config:
+            return None
+        head = _head(path)
+        _check_targets(path, head, (name,))
+        desired = yaml.safe_dump(validate_project_config(config), sort_keys=False).encode("utf-8")
+        return _commit_prompts(path, head, {name: desired}, "Use GitHub App installation repository grants")
 
 
 def recorded_repository(runtime):

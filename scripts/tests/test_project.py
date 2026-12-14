@@ -230,7 +230,7 @@ class ProjectPublicationConsentTest(unittest.TestCase):
 
 
 class GitHubAppWizardTest(unittest.TestCase):
-    settings = {"app_id": "123", "slug": "original-app", "repositories": ["example/workspace"]}
+    settings = {"app_id": "123", "slug": "original-app"}
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -242,15 +242,12 @@ class GitHubAppWizardTest(unittest.TestCase):
         self.host_key = self.home / install.PROJECT_KEY
         self.pem = plan / "local app-key.pem"
 
-    def choose(self, answers, *, current=None, has_key=False, repositories=("example/workspace",)):
+    def choose(self, answers, *, current=None, has_key=False):
         if has_key:
             self.host_key.parent.mkdir(parents=True, exist_ok=True)
             self.host_key.write_text("Existing key fixture")
         out = StringIO()
         with patch.object(install, "read_project_config", return_value=current), \
-                patch.object(install, "project_repositories", return_value={
-                    "repositories": [{"url": repo} for repo in repositories]
-                }), \
                 patch.object(install, "configure_github_app", return_value="a" * 40) as save, \
                 patch.object(install, "validate_private_key", return_value=self.pem) as validate, \
                 patch("builtins.input", side_effect=answers) as prompt, redirect_stdout(out):
@@ -285,16 +282,17 @@ class GitHubAppWizardTest(unittest.TestCase):
         self.assertIn("publication is unavailable", output)
 
     def test_configure_keeps_known_app_and_key(self):
-        prompt, save, validate, _ = self.choose(("configure", "", "", "", ""),
-                                                current=self.settings, has_key=True)
+        settings = {**self.settings, "installation_id": 789}
+        prompt, save, validate, _ = self.choose(("configure", "", "", ""),
+                                                current=settings, has_key=True)
+        self.assertEqual(4, prompt.call_count)
         self.assertIn("[original-app]", prompt.call_args_list[2].args[0])
-        self.assertIn("[example/workspace]", prompt.call_args_list[3].args[0])
-        self.assertIn("PEM path", prompt.call_args_list[4].args[0])
-        save.assert_called_once_with(self.home, self.settings, key_path=None, key_only=False)
+        self.assertIn("PEM path", prompt.call_args_list[3].args[0])
+        save.assert_called_once_with(self.home, settings, key_path=None, key_only=False)
         validate.assert_not_called()
 
     def test_replacing_configured_app_without_its_own_pem_skips_change(self):
-        _, save, validate, output = self.choose(("configure", "999", "another-app", "", ""),
+        _, save, validate, output = self.choose(("configure", "999", "another-app", ""),
                                                  current=self.settings, has_key=True)
         self.assertIn("A different App ID requires its own PEM", output)
         save.assert_not_called()
@@ -307,8 +305,7 @@ class GitHubAppWizardTest(unittest.TestCase):
         out, err = StringIO(), StringIO()
         with patch.object(install, "read_project_config", side_effect=ValueError("Invalid JSON")), \
                 patch.object(install, "configure_github_app") as save, \
-                patch.object(install, "project_repositories", return_value={"repositories": [{"url": "example/workspace"}]}), \
-                patch("builtins.input", side_effect=("configure", "456", "new-app", "", "")) as prompt, \
+                patch("builtins.input", side_effect=("configure", "456", "new-app", "")) as prompt, \
                 redirect_stdout(out), redirect_stderr(err):
             install.select_github_app(self.home)
         self.assertIn("Invalid JSON", err.getvalue())
@@ -319,14 +316,15 @@ class GitHubAppWizardTest(unittest.TestCase):
         self.assertEqual("Existing key fixture", self.host_key.read_text())
 
     def test_reconfiguring_same_app_accepts_a_new_pem(self):
-        _, save, validate, _ = self.choose(("configure", "", "", "", str(self.pem)),
+        _, save, validate, _ = self.choose(("configure", "", "", str(self.pem)),
                                            current=self.settings, has_key=True)
         validate.assert_called_once_with(self.pem)
         save.assert_called_once_with(self.home, self.settings, key_path=self.pem, key_only=False)
 
     def test_create_guides_browser_steps_and_saves_metadata_when_key_is_deferred(self):
-        prompt, save, validate, output = self.choose(("create", "456", "new-app", "", ""), repositories=("example/component-fork", "example/workspace"))
-        self.assertIn("[example/component-fork, example/workspace]", prompt.call_args_list[3].args[0])
+        prompt, save, validate, output = self.choose(("create", "456", "new-app", ""))
+        self.assertEqual(4, prompt.call_count)
+        self.assertIn("PEM path", prompt.call_args_list[3].args[0])
         self.assertIn("https://github.com/settings/apps/new", output)
         self.assertIn("Contents and Pull requests read/write", output)
         self.assertIn("Turn off the webhook", output)
@@ -334,14 +332,17 @@ class GitHubAppWizardTest(unittest.TestCase):
         self.assertIn("https://github.com/apps/new-app/installations/new", output)
         self.assertIn("publication is unavailable", output)
         validate.assert_not_called()
-        save.assert_called_once_with(self.home, {"app_id": "456", "slug": "new-app",
-                                                 "repositories": ["example/component-fork", "example/workspace"]},
+        save.assert_called_once_with(self.home, {"app_id": "456", "slug": "new-app"},
                                      key_path=None, key_only=False)
 
-    def test_app_setup_suggests_configured_repositories(self):
-        prompt, save, _, _ = self.choose(("configure", "456", "new-app", "", ""))
-        self.assertIn("[example/workspace]", prompt.call_args_list[3].args[0])
-        save.assert_called_once()
+    def test_configure_explains_where_to_find_the_app_id_and_grant_access(self):
+        prompt, save, _, output = self.choose(("configure", "456", "new-app", ""))
+        self.assertEqual(4, prompt.call_count)
+        self.assertIn("Settings → Developer settings → GitHub Apps", output)
+        self.assertIn("Select Edit next to the App and copy the numeric App ID", output)
+        self.assertIn("App's GitHub installation settings", output)
+        save.assert_called_once_with(self.home, {"app_id": "456", "slug": "new-app"},
+                                     key_path=None, key_only=False)
 
 
 class DashboardSetupTest(unittest.TestCase):
@@ -354,7 +355,7 @@ class DashboardSetupTest(unittest.TestCase):
                 patch.object(install, "dashboard_running", side_effect=(occupied, False)) as probe, \
                 redirect_stderr(errors):
             install.select_dashboard_port(settings, home)
-        self.assertIn("Enter for CLI-only", prompt.call_args.args[0])
+        self.assertIn("Enter skips dashboard startup", prompt.call_args.args[0])
         self.assertEqual({"HERMES_DASHBOARD_PORT": "9121"}, settings)
         self.assertEqual([(home, 9119), (home, 9121)], [call.args for call in probe.call_args_list])
         self.assertIn("Port must be an integer", errors.getvalue())
@@ -367,9 +368,12 @@ class DashboardSetupTest(unittest.TestCase):
                  ({"HERMES_DASHBOARD_PORT": "9121"}, "off", {}, 0))
         for settings, answer, expected, probe_count in cases:
             with self.subTest(answer=answer, expected=expected):
-                with patch("builtins.input", return_value=answer), \
+                guidance = ("Enter keeps the saved port, off disables startup"
+                            if settings else "Enter skips dashboard startup")
+                with patch("builtins.input", return_value=answer) as prompt, \
                         patch.object(install, "dashboard_running", return_value=True) as probe:
                     install.select_dashboard_port(settings, home)
+                self.assertIn(guidance, prompt.call_args.args[0])
                 self.assertEqual(expected, settings)
                 self.assertEqual(probe_count, probe.call_count)
 

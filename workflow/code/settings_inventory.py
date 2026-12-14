@@ -151,7 +151,7 @@ def inventory(home, checkout, profiles):
         return {"App configuration": PRIVATE, "local key": "Inspect private_key in the legacy configuration on the host"}, "Legacy installation"
 
     add("GitHub App publication and key", "Project and host",
-        ["Project/github-app.yaml · app_id, slug, installation_id, repositories",
+        ["Project/github-app.yaml · app_id, slug, installation_id",
          f"Runtime/{PROJECT_KEY}", "Runtime/kanban-workflow/github-app.yaml (legacy without project binding)"],
         "Follow doc/GITHUB_APP.md. Have the administrator install the App on the authorized repositories "
         "and provision the key using `./install.sh init` from the retained checkout. Verify installation access in GitHub.",

@@ -206,7 +206,8 @@ def select_dashboard(settings):
 
 def select_dashboard_port(settings, home):
     current = settings.get(PORT_ENV, "")
-    choice = "Enter to keep, off for CLI-only" if current else "choose a free port, Enter for CLI-only"
+    choice = ("Enter keeps the saved port, off disables startup"
+              if current else "choose a free port, Enter skips dashboard startup")
 
     def validate(value):
         if not value or value.lower() == "off":
@@ -552,16 +553,18 @@ def show_next_steps(settings_file, launcher=None):
     print(f"  hermes -p default auth status {HERMES_PROVIDER}")
     print("If Hermes is logged out, complete device-code sign-in once for the profiles.")
     print(f"  hermes -p default auth add {HERMES_PROVIDER} --type oauth")
-    print("\nCheck the Codex CLI login used to do the work on cards.")
+    print("\nIf a card worker uses Codex, check its CLI login.")
     print("  codex login status")
     print("\nIf Codex is logged out, complete its own sign-in.")
     print("  codex login")
+    print("\nIf a card worker uses Copilot, use its separate gateway credential. "
+          "See Set up managed Copilot in doc/PROJECT.md.")
     print("\nAfter signing in, start the Hermes gateway to run the scheduled jobs.")
     print("  hermes gateway run")
 
 
 def show_model_plan(home, models, configured, codex, presets, updates):
-    print("  Hermes profile models")
+    print("  Hermes profile models (provider / model)")
     for profile in dict.fromkeys((*models, *configured)):
         current = configured.get(profile)
         if isinstance(current, str):
@@ -575,7 +578,7 @@ def show_model_plan(home, models, configured, codex, presets, updates):
         else:
             provider, model = "Hermes configured provider", "configured in Hermes"
         print(f"    {profile} — {provider} / {model}")
-    print(f"  Named card workers (Codex default {codex or 'empty'})")
+    print("  Named card workers (CLI / effective model)")
     for profile, preset in presets.items():
         overrides = {}
         if profile in updates:
@@ -583,6 +586,8 @@ def show_model_plan(home, models, configured, codex, presets, updates):
             overrides = {"agent": agent, "model": model or None}
         agent, model, _, _ = worker_launch(home, preset, overrides, codex_default=codex)
         print(f"    {profile} — {agent} / {model or '(empty model setting)'}")
+    _, copilot_default, _, _ = worker_launch(home, {"agent": "copilot"})
+    print(f"  A blank worker model uses {codex or '(empty)'} for Codex or {copilot_default} for Copilot.")
 
 
 def model_setup_choice(value):
@@ -608,11 +613,10 @@ def model_settings(home, checkout, non_interactive, copilot_workers):
         presets = {profile: read_worker(checkout, profile) for profile in assignments}
         new_profiles = [profile for profile in models if profile not in configured]
         print("Proposed model and worker settings")
-        print("Hermes profiles manage the workflow with their own models, skills, and memory.")
-        print("Named workers do the work on assigned cards.")
+        print("Each Hermes profile uses the same-named card worker preset (<profile>/worker.yaml).")
+        print(f"New Hermes profiles use the {HERMES_PROVIDER} model provider. "
+              "Workers run Codex CLI (codex) or GitHub Copilot CLI (copilot).")
         show_model_plan(home, models, configured, codex, presets, updates)
-        print("A blank worker model inherits the Codex default or Copilot auto.")
-        print("Configured models still need their own sign-in and readiness checks.")
         if (new_profiles or not saved_codex) and ask(
             "Model and card worker settings (keep/customize)", "keep", model_setup_choice
         ) == "customize":
@@ -710,17 +714,17 @@ def select_github_app(home):
     if action == "import":
         config = current
     else:
-        print("GitHub App settings: https://github.com/settings/apps")
+        print("For a personal App, open https://github.com/settings/apps.")
+        print("For an organization App, open its Settings → Developer settings → GitHub Apps.")
         if action == "create":
             print("Register the App in your browser: https://github.com/settings/apps/new")
-            print("For an organization, open its Settings, Developer settings, GitHub Apps.")
             print("Use the project policy repository's GitHub URL as the Homepage URL if it has one.")
             print("Registration guide: https://docs.github.com/en/apps/creating-github-apps/"
                   "registering-a-github-app/registering-a-github-app")
         print("Turn off the webhook. Grant Contents and Pull requests read/write under Repository permissions.")
         print("Grant Workflows write only where the App publishes changes under .github/workflows/.")
-        defaults = current or {}
-        identity = defaults if action == "configure" else {}
+        print("Select Edit next to the App and copy the numeric App ID from its settings page.")
+        identity = (current or {}) if action == "configure" else {}
 
         def app_id(value):
             if not re.fullmatch(r"[1-9][0-9]*", value) and value != identity.get("app_id"):
@@ -732,24 +736,14 @@ def select_github_app(home):
                 raise ValueError("Enter the App slug from its GitHub URL, without the [bot] suffix.")
             return value
 
-        def repositories(value):
-            entries = re.split(r"[,\s]+", value.strip())
-            repos = [github_repo(entry) for entry in entries]
-            if len(set(repos)) != len(repos):
-                raise ValueError("List each GitHub repository once.")
-            return repos
-
         config = {"app_id": ask("GitHub App ID (numeric)", identity.get("app_id", ""), app_id),
                   "slug": ask("GitHub App slug (without [bot])", identity.get("slug", ""), app_slug)}
         if config["app_id"] == identity.get("app_id") and "installation_id" in identity:
             config["installation_id"] = identity["installation_id"]
-        allowed = defaults.get("repositories") or [entry["url"] for entry in project_repositories(home)["repositories"]]
-        config["repositories"] = ask("GitHub repositories for App publication (owner/repo, comma-separated)",
-                                     ", ".join(allowed), repositories)
 
         config = validate_project_config(config)
-        print(f"Install the App for the chosen repositories: https://github.com/apps/{config['slug']}/installations/new")
-        print(f"In Install App, select only these repositories: {', '.join(config['repositories'])}.")
+        print(f"Install the App: https://github.com/apps/{config['slug']}/installations/new")
+        print("Choose the repositories the workflow needs in the App's GitHub installation settings.")
 
     replacing = key_exists and (current is None or config["app_id"] != current["app_id"])
     if not key_exists or replacing or action == "import":

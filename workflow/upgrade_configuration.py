@@ -9,10 +9,12 @@ import shutil
 from command_approvals import (SETTINGS, check_native_rules, desired_approvals, read_allowlist,
                                read_owned_approvals, report_approval_prerequisites, save_allowlist)
 from deployment import environment
+from github_app import private_file
 from profile_names import PROFILE_NAME, installed_profile_names
 from project import write_runtime_text
 from project_policy import read_project_setting, read_yaml
-from runtime_packages import check_parents
+from runtime_packages import check_parents, info, write_atomic
+from workprompts import migrate_github_app_repositories, registered_repository
 
 
 AUTHORIZATION = "kanban-workflow/upgrade-command-approvals.json"
@@ -111,6 +113,21 @@ def _reconcile_command_approvals(root, home, explicit):
 
 def reconcile_upgrade(root, home, *, approve_command=None):
     """Check project requirements with the deployment installation lock held."""
+    project = registered_repository(home)
+    if project is not None:
+        if migrate_github_app_repositories(project):
+            print(f"Removed the repository list from {project / 'github-app.yaml'} and committed the update.")
+    else:
+        config_path = home / "kanban-workflow/github-app.yaml"
+        check_parents(home, config_path)
+        if info(config_path) is not None:
+            config = read_yaml(private_file(config_path))
+            if config is not None and "repositories" in config:
+                import yaml
+
+                del config["repositories"]
+                write_atomic(config_path, yaml.safe_dump(config, sort_keys=False).encode("utf-8"), 0o600)
+                print(f"Removed the repository list from {config_path}.")
     missing = _missing_executables(root, home)
     for name, action in missing.items():
         print(f"Missing project executable `{name}`. {action}")

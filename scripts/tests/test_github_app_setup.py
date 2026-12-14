@@ -11,10 +11,11 @@ from unittest.mock import patch
 
 import github_app
 import github_app_setup
+from upgrade_configuration import reconcile_upgrade
 import workprompts
 
 
-SETTINGS = {"app_id": "123", "slug": "workflow-app", "repositories": ["example/project"]}
+SETTINGS = {"app_id": "123", "slug": "workflow-app"}
 
 
 def git(checkout, *args):
@@ -39,6 +40,42 @@ class GitHubAppSetupTest(unittest.TestCase):
 
     def setup_app(self, config=SETTINGS, **kwargs):
         return github_app_setup.configure_github_app(self.home, config, **kwargs)
+
+    def test_migration_preserves_staged_edits_and_is_idempotent(self):
+        self.settings.write_text(json.dumps({**SETTINGS, "repositories": ["example/old"]}))
+        git(self.repository, "add", "github-app.yaml")
+        git(self.repository, "commit", "-m", "Record legacy App settings")
+        staged = self.repository / "staged.txt"
+        staged.write_text("Operator work")
+        git(self.repository, "add", staged.name)
+        revision = workprompts.migrate_github_app_repositories(self.repository)
+        self.assertEqual("github-app.yaml", git(self.repository, "diff-tree", "--no-commit-id", "--name-only", "-r", revision))
+        self.assertEqual(SETTINGS, yaml.safe_load(self.settings.read_text()))
+        self.assertEqual(staged.name, git(self.repository, "diff", "--cached", "--name-only"))
+        self.assertIsNone(workprompts.migrate_github_app_repositories(self.repository))
+        self.assertEqual(revision, git(self.repository, "rev-parse", "HEAD"))
+
+    def test_migration_does_not_overwrite_uncommitted_app_settings(self):
+        original = {**SETTINGS, "repositories": ["example/old"]}
+        self.settings.write_text(json.dumps(original))
+        git(self.repository, "add", "github-app.yaml")
+        git(self.repository, "commit", "-m", "Record legacy App settings")
+        draft = {**original, "installation_id": 789}
+        self.settings.write_text(json.dumps(draft))
+        with self.assertRaisesRegex(ValueError, "local or staged changes"):
+            workprompts.migrate_github_app_repositories(self.repository)
+        self.assertEqual(draft, json.loads(self.settings.read_text()))
+        self.assertEqual(original, json.loads(git(self.repository, "show", "HEAD:github-app.yaml")))
+
+    def test_reconfiguring_same_app_removes_saved_repository_list(self):
+        self.setup_app(key_path=self.source)
+        self.settings.write_text(json.dumps({**SETTINGS, "repositories": ["example/old"]}))
+        git(self.repository, "add", "github-app.yaml")
+        git(self.repository, "commit", "-m", "Record legacy App settings")
+        key_inode = self.host_key.stat().st_ino
+        self.setup_app()
+        self.assertEqual(SETTINGS, yaml.safe_load(git(self.repository, "show", "HEAD:github-app.yaml")))
+        self.assertEqual(key_inode, self.host_key.stat().st_ino)
 
     def test_import_commits_only_public_settings_and_only_copies_key_to_host(self):
         staged = self.repository / "staged.txt"
@@ -84,7 +121,7 @@ class GitHubAppSetupTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "RSA private key") as error:
             self.setup_app(changed, key_path=invalid_key)
         self.assertNotIn("DO NOT LOG ME", str(error.exception))
-        with self.assertRaisesRegex(ValueError, "accepts app_id, slug, and repositories"):
+        with self.assertRaisesRegex(ValueError, "accepts app_id and slug"):
             self.setup_app({**changed, "private_key": str(self.source)}, key_path=self.source)
         self.assertEqual(original_settings, self.settings.read_bytes())
         self.settings.write_text('{"operator":"draft"}')
@@ -140,3 +177,18 @@ class GitHubAppSetupTest(unittest.TestCase):
         self.assertEqual(changed, yaml.safe_load(git(self.repository, "show", "HEAD:github-app.yaml")))
         self.assertEqual(revision, self.setup_app(changed, key_path=self.source, key_only=True))
         self.assertTrue(self.host_key.read_bytes() == self.source.read_bytes())
+
+
+class LegacyAppUpdateTest(unittest.TestCase):
+    def test_update_removes_only_the_repo_list_from_active_host_config(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            home = root / ".hermes-local"
+            path = home / "kanban-workflow/github-app.yaml"
+            path.parent.mkdir(parents=True)
+            settings = {**SETTINGS, "private_key": str(root / "test.pem"), "installation_id": 789}
+            path.touch(mode=0o600)
+            path.write_text(json.dumps({**settings, "repositories": ["example/old"]}))
+            reconcile_upgrade(root, home)
+            self.assertEqual(settings, yaml.safe_load(path.read_text()))
+            self.assertEqual(0o600, stat.S_IMODE(path.stat().st_mode))

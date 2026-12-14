@@ -26,7 +26,7 @@ GUIDED_SETUP = [
     ("Install Field Service updates here (yes/no) [no]: ", ""),
     ("GitHub App for this deployment", "skip"),
     ("Dashboard access (local/ssh) [local]: ", ""),
-    ("Dashboard port on this host (choose a free port, Enter for CLI-only): ", ""),
+    ("Dashboard port on this host (choose a free port, Enter skips dashboard startup): ", ""),
 ]
 MODEL_REVIEW = "Model and card worker settings (keep/customize) [keep]: "
 KEEP_SETTINGS = [*GUIDED_SETUP, (MODEL_REVIEW, "")]
@@ -314,9 +314,12 @@ class InstallationTranscriptTest(unittest.TestCase):
             "Project workflow branch:", "Publish Field Service drafts to shared upstream",
             "Install Field Service updates here", "GitHub App for this deployment",
             "Dashboard access (local/ssh)", "Dashboard port on this host",
-            "Proposed model and worker settings", "Named workers do the work on assigned cards",
-            "developer — openai-codex / gpt-6.1-terra", "developer — codex / gpt-6.2-sol",
-            "reviewer — codex / gpt-6.2-sol", "A blank worker model inherits", MODEL_REVIEW,
+            "Proposed model and worker settings", "same-named card worker preset (<profile>/worker.yaml)",
+            "Codex CLI (codex) or GitHub Copilot CLI (copilot)",
+            "Hermes profile models (provider / model)", "developer — openai-codex / gpt-6.1-terra",
+            "Named card workers (CLI / effective model)", "developer — codex / gpt-6.2-sol",
+            "reviewer — codex / gpt-6.2-sol",
+            "A blank worker model uses gpt-6.2-sol for Codex or auto for Copilot.", MODEL_REVIEW,
             "Project initialized.", "Hermes model readiness: unverified.", "Codex model readiness: unverified.",
         )
         self.assertEqual(1, transcript.count(MODEL_REVIEW))
@@ -327,6 +330,24 @@ class InstallationTranscriptTest(unittest.TestCase):
         branch = self.git(self.root / PROJECT, "branch", "--show-current")
         self.assertTrue(branch.startswith("hermes-project/"))
         self.assertEqual(branch, self.git(self.remote, "for-each-ref", "--format=%(refname:short)"))
+
+    def test_guided_app_setup_saves_public_identity_without_repository_list(self):
+        status, transcript = self.guided_local([
+            *GUIDED_SETUP[:2],
+            ("GitHub App for this deployment", "configure"),
+            ("GitHub App ID (numeric)", "123"),
+            ("GitHub App slug (without [bot])", "fixture-app"),
+            ("Local GitHub App PEM path", ""),
+            *GUIDED_SETUP[3:], (MODEL_REVIEW, ""),
+        ])
+        self.assertEqual(0, status, transcript)
+        self.assert_in_order(transcript, "copy the numeric App ID", "GitHub App ID (numeric)",
+                             "GitHub App slug", "https://github.com/apps/fixture-app/installations/new",
+                             "Local GitHub App PEM path", "GitHub App settings committed")
+        self.assertNotIn("GitHub repositories for App publication", transcript)
+        self.assertEqual("app_id: '123'\nslug: fixture-app",
+                         self.git(self.root / PROJECT, "show", "HEAD:github-app.yaml"))
+        self.assertNotIn("HERMES_DASHBOARD_PORT", (self.root / ".hermes-local/dashboard.env").read_text())
 
     def test_piped_guided_setup_can_cancel_before_runtime_setup_and_publication(self):
         status, transcript = run_piped_bootstrap(
@@ -416,7 +437,7 @@ class InstallationTranscriptTest(unittest.TestCase):
         answers = [*CUSTOM_SETTINGS, ("Model for the reviewer card worker", "fixture-copilot-model")]
         status, transcript = self.guided_local(answers, failure="copilot")
         self.assertEqual(1, status, transcript)
-        self.assert_concise(transcript)
+        self.assert_concise(transcript, limit=6500)
         self.assert_in_order(transcript, "reviewer — copilot / fixture-copilot-model",
                              "Copilot uses a separate login", "Synthetic managed Copilot check started.",
                              "Installation failed: Synthetic Copilot preflight failed")
@@ -456,9 +477,9 @@ class InstallationTranscriptTest(unittest.TestCase):
         self.assertEqual(0, status, guided)
         self.assert_in_order(guided, "Proposed model and worker settings", "developer — openai-codex / saved-hermes",
                              "reviewer — openrouter / saved-reviewer", "custom — openrouter / saved-custom-hermes",
-                             "Codex default saved-codex",
                              "developer — codex / saved-developer-worker", "reviewer — copilot / saved-reviewer-worker",
-                             "custom — codex / saved-codex", "Project initialized.")
+                             "custom — codex / saved-codex", "saved-codex for Codex or auto for Copilot",
+                             "Project initialized.")
         self.assertNotIn(MODEL_REVIEW, guided)
         self.assertNotIn("Synthetic managed Copilot check", guided)
         status, unattended = self.unattended("--copilot-worker", "architect", "--copilot-worker", "architect",

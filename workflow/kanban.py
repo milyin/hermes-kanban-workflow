@@ -570,12 +570,9 @@ def require_reported_ancestor(repository, url, before, head, description, *, env
 def reported_pr_links(args, work, urls, verification, *, env=None, verify_checkout=None):
     previous = {reference_url(item["pr_url"]): item for item in work["reported_prs"]}
     project_bases = work.get("project_pr_bases")
-    allowed = work.get("allowed_pr_repositories")
     pulls = []
     for url in dict.fromkeys(reference_url(link) for link in urls):
         repository = PR_PATTERN.fullmatch(url)[1]
-        if allowed is not None and repository not in allowed:
-            raise WorkflowError(f"{repository} is outside the configured GitHub App repositories")
         if project_bases is not None and repository not in project_bases:
             raise WorkflowError(f"{repository} is outside the project's approved PR repositories")
 

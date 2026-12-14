@@ -66,6 +66,32 @@ class CodexModelSelectionTest(unittest.TestCase):
                                  "card-model")
 
 
+class ReportedWorkspaceTest(unittest.TestCase):
+    def test_app_identity_without_legacy_list_still_requires_managed_authentication(self):
+        args = SimpleNamespace(card="t_a1", run_id=42)
+        manifest = {"repositories": [{"url": "https://github.com/example/project.git", "base_branch": "main"}]}
+        with patch.object(github_app, "read_project_config", return_value={"app_id": "123", "slug": "app"}):
+            work = codex_runner.prepare_reported_workspace(args, Path("/workspace"), manifest, None)
+        self.assertTrue(codex_runner.saved_app_work(None, work))
+        self.assertNotIn("allowed_pr_repositories", work)
+        self.assertEqual({"example/project": ["main"]}, work["project_pr_bases"])
+
+    def test_saved_repo_list_preserves_app_auth_but_project_policy_controls_pr_targets(self):
+        repository = "example/project"
+        url = f"https://github.com/{repository}/pull/1"
+        work = {"reported_prs": [], "allowed_pr_repositories": ["example/older"],
+                "project_pr_bases": {repository: ["main"]}}
+        pr = {"url": url, "headRefOid": "a" * 40, "baseRefName": "main",
+              "state": "OPEN", "isDraft": True, "body": "## Verification\nTests passed"}
+        self.assertTrue(codex_runner.saved_app_work(None, work))
+        with patch.object(kanban, "read_pr", return_value=pr) as read:
+            (link,) = kanban.reported_pr_links(None, work, [url], "Tests passed")
+            self.assertEqual(url, link["pr_url"])
+            with self.assertRaisesRegex(WorkflowError, "outside the project's approved PR repositories"):
+                kanban.reported_pr_links(None, work, ["https://github.com/example/older/pull/1"], "Tests passed")
+        read.assert_called_once_with(url, repository)
+
+
 @patch("codex_runner.admit_startup", lambda: nullcontext(lambda: None))
 class CompletedHandoffTest(unittest.TestCase):
     def run_completed(self, log_path, finish):

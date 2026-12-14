@@ -64,7 +64,9 @@ class InstallRefreshTest(unittest.TestCase):
         append_prompts: [local-cards.md]
 """)
         (project / "local-cards.md").write_text("Map only issues assigned to the local deployment.\n")
-        workprompts._git(project, "add", "cron.yaml", "local-cards.md")
+        app_settings = {"app_id": "123", "slug": "fixture-app", "installation_id": 321}
+        (project / "github-app.yaml").write_text(json.dumps({**app_settings, "repositories": ["example/old"]}))
+        workprompts._git(project, "add", "cron.yaml", "local-cards.md", "github-app.yaml")
         workprompts._git(project, "commit", "-m", "Set project-specific scheduling guidance")
         workprompts.register(home, project)
         project_revision = workprompts.prompt_commit(project)
@@ -76,6 +78,7 @@ class InstallRefreshTest(unittest.TestCase):
             "codex/config.toml": b'default_permissions = "operator-chosen"\n',
             "kanban-workflow/default-codex-model": b"custom-codex-model\n",
             "kanban-workflow/github-app.yaml": b'{"sentinel": "local App configuration"}\n',
+            "kanban-workflow/credentials/github-app.pem": b"synthetic App key",
             "kanban-workflow/project-ref": b"refs/remotes/origin/main\n",
             "kanban-workflow/project-source": b"example/workspace\n",
             "kanban/boards/example/board.json": b'{"project_id":"p_existing","name":"Project"}\n',
@@ -207,7 +210,9 @@ class InstallRefreshTest(unittest.TestCase):
             self.assertEqual(prompt, (home / "kanban-workflow" / "profiles" / role / "SOUL.md").read_bytes())
         runtime = home / "kanban-workflow"
         self.assertEqual(project, workprompts.registered_repository(home))
-        self.assertEqual(project_revision, workprompts.prompt_commit(project))
+        self.assertEqual(project_revision, workprompts._git_text(project, "rev-parse", "HEAD^"))
+        self.assertEqual("github-app.yaml", workprompts._git_text(project, "diff", "--name-only", project_revision))
+        self.assertEqual(app_settings, install.read_yaml(project / "github-app.yaml"))
         for role, expected in (("architect", "Plan for the local deployment."),
                                ("coordinator", "Respect the local release freeze.")):
             self.assertEqual(expected, workprompts.read_prompt(project, role).strip())

@@ -65,11 +65,11 @@ The policy starting branch defaults to `main`. If it is missing, setup starts th
 
 The initial clone and project branch sync use the Git credentials already configured for bootstrap. Set up Git read access and permission to push the installation branch before choosing GitHub. The optional deployment App supplies an identity for later managed GitHub commands. With local Git, setup makes no project push.
 
-Choose **local** if the browser runs on the Hermes host, or **ssh** if the browser connects through a tunnel from another machine. The dashboard binds to loopback in both modes. For SSH access, the installer also asks for the connection details used to build the tunnel command.
+Choose **local** if the browser runs on the Hermes host, or **ssh** if the browser connects through a tunnel from another machine. The dashboard binds to loopback in both modes. For SSH access, the installer also asks for the connection details used to build the tunnel command. Enter a free port on the Hermes host to have `./env.sh` start the dashboard. On a fresh setup, pressing Enter at the port prompt leaves the dashboard off. On a rerun, Enter keeps a saved port and `off` clears it. Give each installation its own port to run dashboards in parallel. Setup saves these settings in `.hermes-local/dashboard.env`.
 
-The installer creates four profiles using the `openai-codex` provider. The Developer uses Codex by default on assigned cards. The Reviewer checks the results. The Architect and Coordinator use the same project's workflow settings and Kanban board.
+New Hermes profiles use the `openai-codex` model provider to run the workflow. For card work and review, the assigned Hermes profile uses the named worker preset with the same profile name. For example, the `developer` profile uses `developer/worker.yaml` in the project policy checkout. The worker uses its own CLI and credentials. The choices are Codex CLI (`codex`, the default) and GitHub Copilot CLI (`copilot`).
 
-Review the proposed models and card worker assignments. Press Enter to keep them in one step, or choose **customize** to select models for new Hermes profiles, the initial Codex default, and the backend and model for new Developer and Reviewer worker presets. Hermes profiles manage the workflow with their own models. Named workers do the work on assigned cards. Leave a worker model blank to inherit the deployment's Codex default or Copilot's `auto`. Setup keeps existing profile model settings and worker presets. After installation, run `./setup.sh --help` to change worker presets or edit the project cron YAML. [Configure named workers](doc/PROJECT.md#configure-named-workers)
+Review the proposed Hermes models and effective worker models. Press Enter to keep them in one step, or choose **customize** to select models for new Hermes profiles and, during initial setup, the deployment-wide Codex model and CLI and model for new Developer and Reviewer presets. A blank Codex worker model inherits the deployment default. A blank Copilot worker model uses Copilot's `auto`. Setup keeps existing profile model settings and worker presets. After installation, use `./setup.sh worker` to change a worker preset. [Configure named workers](doc/PROJECT.md#configure-named-workers)
 
 Setup offers two independent Field Service options. Both start off, and reruns default to the saved choices.
 
@@ -77,8 +77,6 @@ Setup offers two independent Field Service options. Both start off, and reruns d
 - **Install downstream.** Stage the update on current shared upstream and replay local changes. If required local behavior verification is missing or fails, Field Service saves the snapshot, reports an incident, and leaves the installed version intact. [Field Service setup](doc/PROJECT.md#maintain-the-installed-workflow)
 
 The installer prepares the runtime, creates the workflow virtual environment, and installs the profiles. Settings, credentials and Kanban data live in the installation directory’s `.hermes-local/`.
-
-Choose a free dashboard port on the Hermes host, or press Enter for a CLI-only shell. Give each installation its own port to run dashboards in parallel. The installer saves the port and access settings in `.hermes-local/dashboard.env`. To change the port, rerun `./install.sh init` from the installed workflow checkout. Enter `off` to clear the saved port.
 
 ## 3. Open the shell and sign in
 

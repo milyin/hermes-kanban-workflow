@@ -66,22 +66,17 @@ def private_file(path):
 
 
 def validate_project_config(config):
-    required = {"app_id", "slug", "repositories"}
-    if not isinstance(config, dict) or not required <= config.keys() <= required | {"installation_id"}:
-        raise ValueError("Project github-app.yaml accepts app_id, slug, and repositories, with optional installation_id")
+    required = {"app_id", "slug"}
+    # Accept the obsolete repositories field while deployments migrate their saved file.
+    if not isinstance(config, dict) or not required <= config.keys() <= required | {"installation_id", "repositories"}:
+        raise ValueError("Project github-app.yaml accepts app_id and slug, with optional installation_id")
     app_id = config["app_id"]
     slug = config["slug"]
-    allowed = config["repositories"]
     if type(app_id) not in (str, int) or not APP_ID.fullmatch(str(app_id)):
         raise ValueError("Provide the public GitHub App ID or client ID")
     if not isinstance(slug, str) or not APP_SLUG.fullmatch(slug):
         raise ValueError("Provide the GitHub App slug for its bot identity")
-    if not isinstance(allowed, list) or not allowed or any(not valid_repo(repo) for repo in allowed):
-        raise ValueError("List the GitHub App repositories as owner/repo entries")
-    repositories = sorted({repo.casefold() for repo in allowed})
-    if len(repositories) != len(allowed):
-        raise ValueError("List each GitHub App repository once")
-    settings = {"app_id": str(app_id), "slug": slug, "repositories": repositories}
+    settings = {"app_id": str(app_id), "slug": slug}
     if "installation_id" in config:
         installation_id = config["installation_id"]
         if type(installation_id) not in (str, int) or not re.fullmatch(r"[1-9][0-9]*", str(installation_id)):
@@ -204,11 +199,9 @@ def load_config(path=None):
         raise ValueError(f"GitHub App configuration disappeared: {path}")
     if not isinstance(config.get("slug"), str) or not APP_SLUG.fullmatch(config["slug"]):
         raise ValueError("Configure the GitHub App slug")
-    repos = config.get("repositories")
-    if not isinstance(repos, list) or not repos or any(not valid_repo(repo) for repo in repos):
-        raise ValueError("Configure the GitHub App repository allowlist as owner/repo entries")
     if not isinstance(config.get("private_key"), str) or not Path(config["private_key"]).expanduser().is_absolute():
         raise ValueError("Configure an absolute path to the host-only GitHub App private key")
+    config.pop("repositories", None)
     return config
 
 
@@ -265,16 +258,10 @@ def api(path, bearer, payload=None, *, method=None):
 
 
 def installation_token(config, repository, *, required_permissions=("contents", "pull_requests")):
-    host_only()
-    if not valid_repo(repository) or repository.casefold() not in {repo.casefold() for repo in config["repositories"]}:
-        raise ValueError("Repository is outside the GitHub App allowlist")
-    jwt = sign(config)
-    slug = config["slug"]
-    if api("/app", jwt).get("slug") != slug:
-        raise ValueError("The private key did not authenticate the configured GitHub App identity")
-    installation = api(f"/repos/{repository}/installation", jwt)
-    if installation.get("app_slug") != slug or installation.get("suspended_at"):
-        raise ValueError("The configured GitHub App installation is inactive for this repository")
+    if not valid_repo(repository):
+        raise ValueError("Provide the GitHub repository as owner/repo")
+    jwt = deployment_jwt(config)
+    installation = deployment_installation(config, jwt, repository)
     requested = dict.fromkeys(required_permissions, "write")
     return request_installation_token(jwt, installation, [repository], requested)
 
@@ -305,13 +292,31 @@ def deployment_jwt(config):
     return jwt
 
 
+def active_installations(config, jwt):
+    installations = []
+    page_number = 1
+    while True:
+        page = api(f"/app/installations?per_page=100&page={page_number}", jwt)
+        installations.extend(item for item in page
+                             if item.get("app_slug") == config["slug"] and not item.get("suspended_at"))
+        if len(page) < 100:
+            break
+        page_number += 1
+    if not installations:
+        raise ValueError("Install the configured GitHub App on a GitHub account with the repositories it needs")
+    return installations
+
+
 def deployment_installation(config, jwt, repository=None):
     installation_id = config.get("installation_id")
-    if repository is not None or installation_id is None:
-        repository = repository or config["repositories"][0]
+    if repository is not None:
+        if not valid_repo(repository):
+            raise ValueError("Provide the GitHub repository as owner/repo")
         path = f"/repos/{repository}/installation"
-    else:
+    elif installation_id is not None:
         path = f"/app/installations/{int(installation_id)}"
+    else:
+        return min(active_installations(config, jwt), key=lambda item: item["id"])
     installation = api(path, jwt)
     if installation.get("app_slug") != config["slug"] or installation.get("suspended_at"):
         raise ValueError("The configured GitHub App installation is inactive")
@@ -329,24 +334,21 @@ def deployment_token(config, repository=None):
 
 
 def deployment_tokens(config):
-    repositories = {repo.split("/")[0].lower(): repo for repo in reversed(config["repositories"])}
-    if len(repositories) == 1 and config.get("installation_id") is None:
-        return deployment_token(config), {}
     jwt = deployment_jwt(config)
-    default = deployment_installation(config, jwt)
-    tokens = {default["id"]: full_installation_token(jwt, default["id"])}
-    default_owner = (default.get("account") or {}).get("login", "").lower()
-    if not default_owner and config.get("installation_id") is None:
-        default_owner = config["repositories"][0].split("/")[0].lower()
-    by_owner = {}
-    for owner, repo in repositories.items():
-        if owner == default_owner:
-            continue
-        installation_id = deployment_installation(config, jwt, repo)["id"]
-        if installation_id not in tokens:
-            tokens[installation_id] = full_installation_token(jwt, installation_id)
-        by_owner[owner] = tokens[installation_id]
-    return tokens[default["id"]], by_owner
+    installations = active_installations(config, jwt)
+    installation_id = config.get("installation_id")
+    if installation_id is None:
+        installation_id = min(item["id"] for item in installations)
+    else:
+        installation_id = int(installation_id)
+    if not any(item["id"] == installation_id for item in installations):
+        raise ValueError("The configured GitHub App installation is inactive")
+    default = full_installation_token(jwt, installation_id)
+    by_owner = {
+        item["account"]["login"].lower(): full_installation_token(jwt, item["id"])
+        for item in installations if item["id"] != installation_id
+    }
+    return default, by_owner
 
 
 def configured(home):

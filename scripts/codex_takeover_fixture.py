@@ -227,7 +227,7 @@ def prepare_fixture(root, source_home):
     fixture_project = workprompts.register(fixture_home, workprompts.initialize(root / "project-workflow"))
     for name in ("codex-sandbox.yaml", "scratch-credentials.yaml"):
         shutil.copyfile(source_project / name, fixture_project / name)
-    github_app_setup.configure_github_app(fixture_home, {**public, "repositories": [repository]},
+    github_app_setup.configure_github_app(fixture_home, public,
                                          key_path=github_app.project_key_location(source_home))
     codex_home = fixture_home / "codex"
     codex_home.mkdir(mode=0o700)
