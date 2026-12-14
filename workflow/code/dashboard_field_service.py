@@ -14,10 +14,11 @@ from project import github_repo
 from project_branches import INSTALLATION_ID
 from runtime_packages import read_file
 from runtime_sources import REVISION, _capture_changes, capture_runtime
-from template_update import (INSTALLED_REF, MERGE_IDENTITY, PENDING_REF, PUBLICATION_REPOSITORY, SOURCE_REF,
-                             MergeConflict, PublicationRefChanged, ancestor, current_branch, fetch_upstream, git, git_path,
-                             publication_tip, publish_pull_request, require_clean, revision, run_update,
-                             template_lease, unmerged_paths, upstream_settings)
+from template_update import (INSTALLED_REF, PENDING_REF, PUBLICATION_REPOSITORY, SOURCE_REF, MergeConflict,
+                             PublicationRefChanged, ReconciliationPaused, current_branch, fetch_upstream, git,
+                             git_path, import_staged, publication_tip, publish_pull_request, require_clean, revision,
+                             rollback_snapshot, run_update, staged_candidate, template_lease, tree, unmerged_paths,
+                             upstream_settings)
 from workprompts import registered_repository
 
 
@@ -61,8 +62,8 @@ def overview(home):
     incident = conflicts.current(home)
     if incident:
         incident = {**incident, "files": file_list(incident["paths"]),
-                    "can_prepare": bool(incident["captured"] and incident["aborted"] and not state["dirty"]
-                                        and not state["runtime"] and incident["local"] == state["head"]
+                    "can_prepare": bool(incident.get("snapshot") and incident["aborted"] and not state["dirty"]
+                                        and not state["pending"] and incident["local"] == state["head"]
                                         and (enabled["downstream"] or enabled["upstream"]))}
     return {
         "source": "Runtime/kanban-workflow/source", "permissions": f"Runtime/{SETTINGS}",
@@ -117,7 +118,7 @@ def plan(home, checkout, action):
     incident = conflicts.current(home)
     if not conflicts.match(incident, state["head"], upstream, rules if enabled["downstream"] else ()):
         incident = None
-    prepared = incident and incident["candidate"] if not state["runtime"] else None
+    prepared = incident and incident["candidate"] if not state["pending"] else None
     value = version(home, checkout, action, settings, state, url, upstream, remote_head, rules, prepared)
     preview = {"version": value, "target": target, "action": action, "source_branch": source.removeprefix("refs/heads/"),
                "branch": publish_branch if action == "push" else branch,
@@ -145,7 +146,11 @@ def prepare_reconciliation(home, data):
         enabled = directions(home)
         action = "pull" if enabled["downstream"] else "push"
         _, state, _, _, incident = plan(home, checkout, action)
-        if not incident or incident["id"] != data["incident"] or state["runtime"] or state["pending"]:
+        if not incident or incident["id"] != data["incident"] or state["pending"]:
+            raise Conflict
+        captured = capture_runtime(checkout, home, state["baseline"])
+        if (state["baseline"] != revision(checkout, incident["snapshot"] + "/baseline")
+                or tree(checkout, captured) != tree(checkout, incident["captured"]) or state != snapshot(home, checkout)):
             raise Conflict
         if incident["candidate"]:
             return {"prepared": True}
@@ -157,22 +162,23 @@ def push(home, checkout, state, settings, upstream, captured, rules, expected_he
     head = state["head"]
     if fetch_upstream(checkout, remote, source, tracking, head, current_branch(checkout)) != upstream:
         raise Conflict
-    if state["pending"] or (incident is None and not ancestor(checkout, upstream, head)):
-        raise MaintenanceFailed("Pull the current base and complete any pending install before pushing a draft.")
+    if state["pending"]:
+        raise MaintenanceFailed("Complete the pending install before pushing a draft.")
     if incident is not None:
         head = conflicts.import_candidate(home, checkout, incident, upstream, captured)
-    elif captured != state["baseline"]:
-        if head == state["baseline"]:
-            head = captured
-        else:
-            merged = git(checkout, "merge-tree", "--write-tree", head, captured, check=False)
-            if merged.returncode:
-                raise MaintenanceFailed("Runtime changes conflict with committed changes in the source checkout.")
-            tree = merged.stdout.strip()
-            if not REVISION.fullmatch(tree):
-                raise MaintenanceFailed("Could not verify the combined publication tree.")
-            head = git(checkout, *MERGE_IDENTITY, "commit-tree", tree, "-p", head,
-                       "-m", "Capture installed workflow edits for the upstream draft").stdout.strip()
+    else:
+        pins = rules if directions(home)["downstream"] else ()
+        saved = rollback_snapshot(checkout, head, state["baseline"], captured, state["installed"] or "", "")
+        try:
+            with staged_candidate(checkout, head, state["baseline"], revision(checkout, saved + "/captured"),
+                                  upstream, pins, saved, home=home, verifier=conflicts.verifier(home)) as (staging, tip, _):
+                head = upstream if tip == upstream else import_staged(checkout, staging, tip)
+        except ReconciliationPaused as pause:
+            conflicts.record(home, pause, pins)
+            raise
+    if (not directions(home)["upstream"] or state != snapshot(home, checkout)
+            or merge_rules(registered_repository(home)) != rules):
+        raise Conflict
     candidate = publication_tip(checkout, upstream, head, rules)
     try:
         return publish_pull_request(
@@ -206,16 +212,24 @@ def apply(home, action, data):
         if action == "push":
             return push(home, checkout, state, settings, preview["upstream"], captured, rules, preview["remote_head"],
                         incident=prepared)
-        tree = git(checkout, "rev-parse", captured + "^{tree}").stdout.strip()
-        def reconcile(repo, upstream, source):
-            conflicts.adopt(home, repo, prepared, upstream, source)
-
         try:
+            proposal = None
+            if prepared:
+                proposal = checkout, conflicts.import_candidate(home, checkout, prepared, preview["upstream"], captured)
+            verifier = conflicts.verifier(home)
+            if prepared and verifier is None:
+                raise MaintenanceFailed("Restore the Field Service behavior verifier before applying the candidate.")
+
+            def check_permissions():
+                if not directions(home)["downstream"] or merge_rules(registered_repository(home)) != rules:
+                    raise Conflict
+
             status = run_update(checkout, home.parent, home, downstream=True, keep_local=rules,
-                                expected_upstream=preview["upstream"], expected_tree=tree, quiet=True,
-                                reconcile=reconcile if prepared else None)
-        except MergeConflict as conflict:
-            conflicts.record(home, conflict, rules)
+                                expected_upstream=preview["upstream"], expected_tree=tree(checkout, captured),
+                                quiet=True, proposed=proposal, verifier=verifier, check_permissions=check_permissions,
+                                expected_snapshot=prepared["snapshot"] if prepared else None)
+        except ReconciliationPaused as pause:
+            conflicts.record(home, pause, rules)
             raise
         installed = revision(checkout, INSTALLED_REF)
         if status or not installed or installed != revision(checkout) or revision(checkout, PENDING_REF):

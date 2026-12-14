@@ -289,14 +289,14 @@ Use the card’s Worker links section to point the worker at the current task. P
 
 Setup asks whether to enable each Field Service direction. Both default to off. If either is enabled, setup installs the `field_service` profile. The schedule proxy runs maintenance every five minutes. Run `./update.sh` from the installation directory to run the enabled operations and synchronize the project branch immediately.
 
-- **Upstream** captures edits to managed profile prompts, skill packages, plugins, and shared code. Field Service reviews the changes and writes a title and description. The script opens or updates a draft PR in `milyin/hermes-kanban-workflow` using the host’s Git and GitHub CLI credentials. Sign in with an account that can push a branch and open a PR on the repository.
-- **Downstream** merges the upstream branch and local managed edits, then installs the result. Field Service first tries to combine independent text edits. An unresolved conflict pauses the update and appears on **Workflow → Profiles → Field Service** with its revisions and affected files. Retries with the same inputs retain that incident and any prepared candidate. Restart the gateway after active runs finish if the refresh calls for it.
+- **Upstream** captures edits to managed profile prompts, skill packages, plugins, and shared code. Field Service uses the configured GitHub App to open or update a draft in `milyin/hermes-kanban-workflow` when the staged candidate has a shareable source diff against current upstream. Independent reviewers review the draft through the normal project workflow.
+- **Downstream** captures the installed source and managed runtime edits, then stages the local delta in a clean checkout at the current upstream commit. It keeps compatible changes and tries to combine independent text edits. Before installing a staged update involving local changes, Field Service requires the local behavior verifier even when Git applies every edit cleanly. Missing or failed verification appears on **Workflow → Profiles → Field Service** with the pinned revisions, affected paths, diagnostic, and snapshot ref. The managed updater rechecks the source, runtime edits, upstream, and permissions before switching the installation to the verified tree. Restart the gateway after active runs finish if the refresh calls for it.
 
 To change directions, rerun `.hermes-local/kanban-workflow/source/install.sh init` from the installation directory. Once the profile is installed, you can also set `upstream` and `downstream` to `true` or `false` in `.hermes-local/kanban-workflow/field-service.yaml`.
 
-On the Field Service page, choose **Prepare with Field Service** to send the conflicting managed text files to its model. Field Service replays the merge in a disposable checkout, validates the proposed file resolutions, and shows the candidate's changes to the conflicting files against both parents. Inspect the proposal and use a fresh **Pull** or **Push** preview to confirm installation or publication under the configured direction. Each scheduled pass continues to use the ordinary deterministic rules. Project cards and Coordinator routing are for project work.
+With a local behavior verifier installed, choose **Prepare with Field Service** to ask the model to adapt conflicting managed text files to the upstream version. Inspect the verified proposal and use a fresh **Pull** or **Push** preview to confirm the action under the configured direction. For changes that span files or need an operator decision, use the terminal procedure below. Field Service incidents stay on the installation's profile page.
 
-Conflicts involving unsupported file types, an unfinished source merge, ambiguous behavior, or a stale proposal require operator action on the Field Service page. Resolve the edits locally and retry `./update.sh`, or configure an explicit local retention rule. To retain local files for future merges, put their source paths or glob patterns in the front matter of `.hermes-kanban-project-workflow/field_service/prompt.md`.
+Finish any active source Git operation before running maintenance. To retain installation-specific source files, put their paths or glob patterns in the front matter of `.hermes-kanban-project-workflow/field_service/prompt.md`.
 
 ```yaml
 ---
@@ -305,15 +305,33 @@ keep_local:
 ---
 ```
 
-These files keep their local versions when upstream changes them. Field Service excludes the pinned differences from upstream PRs. Any prose after the closing `---` remains the project prompt for the profile. Run `./update.sh` to commit a direct edit to this file and retry the merge.
+These files keep their local versions when upstream changes them. Field Service excludes the pinned differences and the installed branch's history from upstream PRs. Keep deployment settings and credentials outside the shared source tree. Any prose after the closing `---` remains the project prompt for the profile. Run `./update.sh` to commit a direct edit to this file and retry staging.
 
 Shared workflow code is installed under `.hermes-local/kanban-workflow/code/`. Field Service captures changes there, including new shared helpers. Each installed managed skill is a complete directory under its Hermes profile. Add scripts, references, or assets inside the skill directory to carry them through updates. The capture excludes credentials, job state, project overrides, and generated bytecode.
 
 To migrate an older installation with a separate shared workflow checkout, run the bootstrap again and select the existing installation directory. The bootstrap preserves the existing checkout history while moving it into the runtime. Future setup runs reuse the checkout. Field Service handles subsequent updates.
 
+### Prepare a verified reconciliation
+
+Use the incident's upstream commit and snapshot ref. The snapshot refs in the managed source repository preserve the original source `head`, runtime `baseline`, and `captured` tree, plus the `installed` and `pending` revisions when present. Inspect `git diff "$snapshot/baseline" "$snapshot/captured"` to see captured runtime edits. To retain a private portable copy, bundle the snapshot refs from the managed source checkout. Restore or inspect the bundle in a disposable checkout. A failed stage leaves the installed source and runtime checkpoint intact. A failed managed refresh continues to use the pending-install checkpoint for retry.
+
+Put a protected executable at `.hermes-local/kanban-workflow/field-service-verify`. The operator maintains this executable and gives it checks for the local behavior at issue. It runs with the staged checkout as its working directory and receives `HERMES_FIELD_SERVICE_LOCAL`, `HERMES_FIELD_SERVICE_CAPTURED`, and `HERMES_FIELD_SERVICE_UPSTREAM` as commit IDs. It must leave the checkout clean and exit zero only when all required behavior passes. A failing check should name the behavior it could not verify. Read `.hermes-local/kanban-workflow/field-service-verifier.log` on the deployment to see the last failure's exit status and up to 64 KiB of verifier output. The dashboard incident points to this private log.
+
+For terminal preparation after a Git conflict or a verification failure, clone the managed source into a separate checkout and check out the incident's exact upstream commit. Inspect the captured edits and the incoming implementation. Record which requirements upstream absorbs, which you adapt, and which you retain. Commit the shareable adaptations in that checkout and review the diff from the pinned upstream commit. Once authorized to apply, run `./update.sh --reconcile-from "$staging_checkout"` from the deployment directory. The updater verifies the committed candidate again in a clean stage, checks the incident's snapshot against the current installation, and reports when upstream has advanced. When upstream already provides every requirement, use its commit as the candidate. A matching source tree produces no draft.
+
+For independent regression verification, use a disposable checkout of the exact PR head. Fetch `main` and `refs/pull/129/head` over the normal configured Git route first so the two pinned replay commits are available locally. Run the fixture with the absolute path of the workflow venv interpreter.
+
+```bash
+"$workflow_python" -IB scripts/tests/verify_field_service_reconciliation.py
+```
+
+The fixture runs the updater suite, the pinned #160 replay, and the Field Service tests in order. It uses system Git with file-only transport, a temporary home, and only the selected interpreter's dependencies. Each step is bounded and names the test in progress. A failing step reports recent child commands and available stacks, then stops the run. Use the normal configured Git route for remote operations.
+
 ### Prepare a candidate after a squash landing
 
-If the installed source still conflicts after a reviewed reconciliation was squash-merged, open **Prepare a candidate after a squash landing** in the conflict panel. The command below uses the original independent approval and the reviewed and landed Git trees to prepare a candidate. Get the local commit from the Field Service page or maintenance output. Work from a disposable copy or backup of the clean installed **source** checkout at that exact commit. Confirm the snapshot represents the managed files at capture time. A Git bundle does not capture uncommitted changes or edits that Field Service has yet to capture.
+The following standalone procedure remains available for examining legacy reconciliation evidence from a reviewed squash landing.
+
+The command below uses the original independent approval and the reviewed and landed Git trees to prepare a candidate. Get the local commit from the Field Service page or maintenance output. Work from a disposable copy or backup of the clean installed **source** checkout at that exact commit. Confirm the snapshot represents the managed files at capture time. A Git bundle captures committed source, so capture any runtime edits first.
 
 In a checkout of this repository, use Git with `git merge-tree --write-tree` support and a signed-in `gh` with `gh api --paginate --slurp` support. Record the upstream GitHub repository and branch, the reconciliation PR number, the independent maintainer's GitHub review ID, and the full installed, reviewed and landed commit IDs. Use the original PR’s squash commit as the landing even if upstream has advanced. The review ID is the numeric suffix of the approval's `#pullrequestreview-…` link.
 

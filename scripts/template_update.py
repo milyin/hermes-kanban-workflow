@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from difflib import SequenceMatcher
 import fcntl
 from fnmatch import fnmatchcase
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ import tempfile
 from urllib.parse import urlencode
 
 from deployment import UNINSTALLED, deployment_home, installation_lock, source_checkout
-from project import github_repo
+from project import github_repo, write_runtime_text
 from template_guard import protect, protect_if_deployed, tracked_paths
 
 
@@ -25,11 +26,15 @@ SOURCE_REF = "refs/hermes/runtime-source"
 INSTALLED_REF = "refs/hermes/runtime-installed"
 PENDING_REF = "refs/hermes/runtime-update-pending"
 PUBLICATION_REF = "refs/hermes/field-service-publication"
+SNAPSHOT_REFS = "refs/hermes/field-service-snapshots"
+VERIFIER_LOG = Path("kanban-workflow/field-service-verifier.log")
+MAX_VERIFIER_OUTPUT = 64 * 1024
 PUBLICATION_REPOSITORY = "milyin/hermes-kanban-workflow"
 UPSTREAM_KEY = "hermes.templateUpstream"
 UPDATE_ENV = "HERMES_TEMPLATE_UPDATE_COMMIT"
 MERGE_IDENTITY = ("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
                   "-c", "user.name=Hermes workflow update", "-c", "user.email=hermes@localhost")
+CREDENTIAL = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_)[a-zA-Z0-9_]{20,}")
 
 
 def git(template, *args, check=True, data=None, raw=False, index=None):
@@ -50,6 +55,14 @@ def revision(template, ref="HEAD"):
 
 def ancestor(template, older, newer):
     return git(template, "merge-base", "--is-ancestor", older, newer, check=False).returncode == 0
+
+
+def tree(template, commit):
+    return git(template, "rev-parse", commit + "^{tree}").stdout.strip()
+
+
+def changed_paths(template, *args):
+    return git(template, "diff", "--name-only", "--no-renames", "-z", *args, "--").stdout.split("\0")[:-1]
 
 
 def git_path(template, filename):
@@ -110,16 +123,26 @@ def upstream_settings(template, current_branch, installation_name, *, save=True)
     return settings
 
 
-class MergeConflict(ValueError):
-    def __init__(self, repository, target, paths, *, aborted=False):
+class ReconciliationPaused(ValueError):
+    def __init__(self, message, local, target, paths, *, captured=None, snapshot=None):
+        super().__init__(message)
         self.target = target
-        self.local = revision(repository)
+        self.local = local
         self.paths = paths
+        self.pinned_from = captured
+        self.snapshot = snapshot
+
+
+class MergeConflict(ReconciliationPaused):
+    def __init__(self, repository, target, paths, *, aborted=False):
         self.aborted = aborted
-        self.pinned_from = None
         message = ("Field Service could not merge without dropping changes. The active workflow is unchanged."
                    if aborted else conflict_instructions(repository, "workflow"))
-        super().__init__(message)
+        super().__init__(message, revision(repository), target, paths)
+
+
+class StageVerificationFailed(ReconciliationPaused):
+    """A staged tree failed verification and can be repaired from its saved inputs."""
 
 
 def unmerged_paths(repository):
@@ -189,49 +212,174 @@ def matching_paths(names, patterns):
     return [path for path in names.split("\0") if path and any(fnmatchcase(path, rule) for rule in patterns)]
 
 
-def merge(repository, target, *, keep_local=None, pinned_from="HEAD", resolve_remaining=None):
-    if ancestor(repository, target, "HEAD"):
-        return
-    needs_pins = keep_local and (pinned_from != target or not ancestor(repository, "HEAD", target))
-    staged = ("--no-ff", "--no-commit") if needs_pins else ()
-    result = git(repository, *MERGE_IDENTITY, "merge", "--no-edit", "--no-overwrite-ignore",
-                 *staged, "--", target, check=False)
-    if result.stdout:
-        print(result.stdout, end="", flush=True)
-    if not git_path(repository, "MERGE_HEAD").exists():
-        if result.returncode:
-            raise ValueError(f"Git could not merge the template while preserving local files. {result.stderr.strip()}")
-        return
-    paths = unmerged_paths(repository)
-    if keep_local is None:
-        raise MergeConflict(repository, target, paths)
-    try:
-        if keep_local:
-            changed = git(repository, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD").stdout
-            pinned = matching_paths(changed, keep_local)
-            if pinned:
-                git(repository, "--literal-pathspecs", "restore", "--source=" + pinned_from,
-                    "--staged", "--worktree", "--", *pinned)
-        unresolved = [path for path in unmerged_paths(repository) if not resolve_text_conflict(repository, path)]
-        if unresolved and resolve_remaining is not None:
-            resolve_remaining(repository, unresolved)
-            unresolved = unmerged_paths(repository)
-        if not unresolved:
-            git(repository, *MERGE_IDENTITY, "commit", "--no-edit")
-            print("Merged workflow changes after resolving conflicts and applying local rules.", flush=True)
+def rollback_snapshot(template, head, baseline, captured, installed, pending):
+    """Keep the original commits and captured runtime reachable without changing live checkpoints."""
+    identity = sha256(" ".join((head, baseline, tree(template, captured), installed, pending)).encode()).hexdigest()
+    snapshot = f"{SNAPSHOT_REFS}/{identity}"
+    sources = {"head": head, "baseline": baseline, "captured": captured, "installed": installed, "pending": pending}
+    git(template, "update-ref", "--stdin", data="".join(
+        f"create {snapshot}/{name} {oid}\n"
+        for name, oid in sources.items() if oid and not revision(template, f"{snapshot}/{name}")
+    ))
+    return snapshot
+
+
+def import_staged(template, checkout, candidate):
+    git(template, "fetch", "--no-tags", "--no-recurse-submodules", "--", str(checkout), candidate)
+    if revision(template, "FETCH_HEAD") != candidate:
+        raise ValueError("The staged Field Service candidate changed during import.")
+    return candidate
+
+
+def restore_pins(checkout, captured, rules, *paths):
+    pinned = matching_paths("\0".join(paths), rules)
+    if pinned:
+        git(checkout, "--literal-pathspecs", "restore", "--source=" + captured, "--staged", "--worktree",
+            "--", *pinned)
+
+
+def replay_delta(checkout, base, local, *, resolve, pins=(), captured=None):
+    """Replay the tree delta from a single synthetic commit onto the staging tree."""
+    if tree(checkout, base) == tree(checkout, local):
+        return []
+    delta = git(checkout, *MERGE_IDENTITY, "commit-tree", tree(checkout, local), "-p", base,
+                "-m", "Extract installation source changes").stdout.strip()
+    result = git(checkout, *MERGE_IDENTITY, "cherry-pick", "--no-commit", delta, check=False)
+    paths = unmerged_paths(checkout)
+    if result.returncode and not paths:
+        result.check_returncode()
+    restore_pins(checkout, captured, pins, *paths)
+    unresolved = [path for path in unmerged_paths(checkout) if not resolve_text_conflict(checkout, path)]
+    if unresolved and resolve is not None:
+        resolve(checkout, unresolved)
+    return paths
+
+
+def commit_index(checkout, message):
+    if changed_paths(checkout, "--cached", "HEAD"):
+        git(checkout, *MERGE_IDENTITY, "commit", "-m", message)
+    return revision(checkout)
+
+
+def run_verifier(checkout, verifier, home, *, local, upstream, captured):
+    env = {
+        "PATH": os.environ.get("PATH", os.defpath), "HERMES_FIELD_SERVICE_LOCAL": local,
+        "HERMES_FIELD_SERVICE_UPSTREAM": upstream, "HERMES_FIELD_SERVICE_CAPTURED": captured,
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    with tempfile.TemporaryFile() as output:
+        try:
+            subprocess.run([str(verifier)], cwd=checkout, timeout=180, env=env, check=True,
+                           stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
+        except subprocess.CalledProcessError as error:
+            problem = f"Field Service verifier exited {error.returncode}."
+        except subprocess.TimeoutExpired as error:
+            problem = f"Field Service verifier timed out after {error.timeout} seconds."
+        else:
             return
-    except (OSError, ValueError, subprocess.SubprocessError):
-        git(repository, "merge", "--abort")
-        raise
-    git(repository, "merge", "--abort")
-    raise MergeConflict(repository, target, unresolved, aborted=True)
+        size = output.seek(0, os.SEEK_END)
+        output.seek(max(0, size - MAX_VERIFIER_OUTPUT))
+        tail = output.read(MAX_VERIFIER_OUTPUT).decode("utf-8", errors="replace")
+        notice = "[Showing the last 64 KiB of verifier output.]\n" if size > MAX_VERIFIER_OUTPUT else ""
+        try:
+            write_runtime_text(home / VERIFIER_LOG, f"{problem}\n\n{notice}{tail}")
+        except OSError:
+            raise ValueError(f"{problem} Could not save the private verifier log at {VERIFIER_LOG}.") from None
+        raise ValueError(f"{problem} See {VERIFIER_LOG} in the deployment runtime for the verifier output.")
 
 
-def retain_local_files(repository, captured, rules):
-    changed = git(repository, "diff", "--name-only", "--no-renames", "-z", captured, "HEAD").stdout
-    if pinned := matching_paths(changed, rules):
-        git(repository, "--literal-pathspecs", "restore", "--source=" + captured, "--staged", "--worktree", "--", *pinned)
-        git(repository, *MERGE_IDENTITY, "commit", "-m", "Retain installation-specific workflow files")
+def verify_stage(checkout, upstream, candidate, verifier, *, home, local, captured):
+    if not ancestor(checkout, upstream, candidate):
+        raise ValueError("The Field Service candidate is not based on the pinned upstream revision.")
+    if git(checkout, "diff", "--check", upstream, candidate, "--", check=False).returncode:
+        raise ValueError("The staged source diff failed whitespace or conflict-marker checks.")
+    installer = checkout / "install.sh"
+    if installer.is_symlink() or not installer.is_file():
+        raise ValueError("The staged workflow has no regular install.sh.")
+    for path in changed_paths(checkout, upstream, candidate):
+        source = checkout / path
+        if source.suffix == ".py" and source.is_file() and source.resolve() == source:
+            try:
+                ast.parse(source.read_bytes(), filename=path)
+            except (SyntaxError, ValueError) as error:
+                raise ValueError(f"Staged Python source {path} failed syntax verification: {error}") from error
+    if verifier is not None:
+        run_verifier(checkout, verifier, home, local=local, upstream=upstream, captured=captured)
+    require_clean(checkout, kind="staged workflow")
+    if revision(checkout) != candidate:
+        raise ValueError("The Field Service verifier changed the candidate revision.")
+
+
+@contextmanager
+def staged_candidate(template, head, baseline, captured, upstream, rules, snapshot, *,
+                     home, resolve=None, verifier=None, proposed=None):
+    """Stage local behavior on upstream; the installation remains untouched."""
+    if (resolve is not None or proposed is not None) and verifier is None:
+        raise ValueError(f"An explicit reconciliation requires a behavior verifier. Snapshot: {snapshot}")
+
+    def check_conflicts(target):
+        if unresolved := unmerged_paths(checkout):
+            conflict = MergeConflict(template, upstream, unresolved, aborted=True)
+            conflict.pinned_from = captured
+            conflict.snapshot = snapshot
+            conflict.args = (f"Field Service could not merge without dropping changes while {target}: "
+                             f"{', '.join(unresolved)}. Snapshot: {snapshot}",)
+            raise conflict
+
+    with tempfile.TemporaryDirectory(prefix="hermes-field-service-") as directory:
+        checkout = Path(directory).resolve()
+        git(checkout, "init", "--quiet", "--template=", "--object-format=" +
+            git(template, "rev-parse", "--show-object-format").stdout.strip())
+        git(checkout, "fetch", "--no-tags", "--no-recurse-submodules", "--", str(template),
+            *sorted({head, baseline, captured, upstream}))
+        git(checkout, *MERGE_IDENTITY, "switch", "--detach", upstream)
+        if proposed is None:
+            local = head
+            if tree(checkout, captured) != tree(checkout, baseline):
+                git(checkout, *MERGE_IDENTITY, "switch", "--detach", head)
+                replay_delta(checkout, baseline, captured, resolve=None, pins=rules, captured=captured)
+                check_conflicts("combining captured runtime and committed source edits")
+                local = commit_index(checkout, "Capture local installation changes")
+                git(checkout, *MERGE_IDENTITY, "switch", "--detach", upstream)
+            common = git(checkout, "merge-base", "--all", local, upstream, check=False).stdout.split()
+            if len(common) != 1:
+                conflict = MergeConflict(template, upstream, changed_paths(checkout, upstream, local), aborted=True)
+                conflict.pinned_from = captured
+                conflict.snapshot = snapshot
+                conflict.args = (f"Cannot identify one source for the local delta. "
+                                 f"Prepare a verified reconciliation from upstream. Snapshot: {snapshot}",)
+                raise conflict
+            changed = changed_paths(checkout, common[0], local)
+            replay_delta(checkout, common[0], local, resolve=resolve, pins=rules, captured=captured)
+            check_conflicts("reapplying local changes to upstream")
+        else:
+            repo, tip = proposed
+            git(checkout, "fetch", "--no-tags", "--no-recurse-submodules", "--", str(repo), tip)
+            if not ancestor(checkout, upstream, tip):
+                raise ValueError("The proposed reconciliation is not based on current upstream.")
+            # Use only the proposed tree. Old installation history stays in the snapshot.
+            git(checkout, "read-tree", "--reset", "-u", tip)
+            common = git(checkout, "merge-base", "--all", head, upstream, check=False).stdout.split()
+            changed = set(changed_paths(checkout, common[0], head) if len(common) == 1 else ())
+            changed.update(changed_paths(checkout, baseline, captured))
+
+        restore_pins(checkout, captured, rules, *changed_paths(checkout, "--cached", captured))
+        if (proposed is not None and git(checkout, "show", "-s", "--format=%P", tip).stdout.split() == [upstream]
+                and not changed_paths(checkout, "--cached", tip)):
+            git(checkout, *MERGE_IDENTITY, "switch", "--detach", tip)
+            candidate = tip
+        else:
+            candidate = commit_index(checkout, "Reapply local workflow behavior on upstream")
+        remaining = set(changed_paths(checkout, upstream, candidate))
+        try:
+            verify_stage(checkout, upstream, candidate, verifier, home=home, local=head, captured=captured)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise StageVerificationFailed(f"{error} Snapshot: {snapshot}", head, upstream,
+                                          sorted(set(changed) | remaining), captured=captured, snapshot=snapshot) from error
+        adapted = remaining.intersection(changed_paths(checkout, local if proposed is None else head, candidate))
+        record = {"absorbed": sorted(set(changed) - remaining), "adapted": sorted(adapted),
+                  "retained": sorted(remaining - adapted)}
+        yield checkout, candidate, record
 
 
 def current_branch(repository):
@@ -266,26 +414,26 @@ def publication_tip(repository, upstream, head, keep_local):
     if keep_local:
         changed = git(repository, "diff", "--name-only", "--no-renames", "-z", upstream, head).stdout
         pinned = matching_paths(changed, keep_local)
-    if not pinned and (not previous or ancestor(repository, previous, head)):
-        return head
-    with tempfile.TemporaryDirectory(prefix="hermes-publication-") as directory:
-        index = Path(directory) / "index"
-        git(repository, "read-tree", head, index=index)
-        if pinned:
+    publish_tree = tree(repository, head)
+    if pinned:
+        with tempfile.TemporaryDirectory(prefix="hermes-publication-") as directory:
+            index = Path(directory) / "index"
+            git(repository, "read-tree", head, index=index)
             git(repository, "--literal-pathspecs", "restore", "--source=" + upstream, "--staged",
                 "--ignore-skip-worktree-bits", "--", *pinned, index=index)
-        tree = git(repository, "write-tree", index=index).stdout.strip()
+            publish_tree = git(repository, "write-tree", index=index).stdout.strip()
 
+    if publish_tree == tree(repository, upstream):
+        return upstream
     if previous and ancestor(repository, upstream, previous):
-        old_tree = git(repository, "rev-parse", previous + "^{tree}").stdout.strip()
-        if old_tree == tree:
+        if tree(repository, previous) == publish_tree:
             return previous
     # Keep the installed branch out of the public ancestry as well as out of the patch.
     parents = ["-p", upstream]
     if previous and not ancestor(repository, previous, upstream):
         parents.extend(("-p", previous))
     return git(repository, "-c", "user.name=Hermes", "-c", "user.email=hermes@localhost",
-               "commit-tree", tree, *parents, "-m", "Prepare shared workflow changes for publication").stdout.strip()
+               "commit-tree", publish_tree, *parents, "-m", "Prepare shared workflow changes for publication").stdout.strip()
 
 
 def publication_token(home, checkout, repository, head, previous, *required_permissions):
@@ -359,6 +507,10 @@ def publish_pull_request(checkout, home, upstream, head, remote, source, branch,
         return {"head": head, "draft": None} if draft_only else None
     if diff.returncode != 1:
         diff.check_returncode()
+    patch = git(checkout, "diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0",
+                upstream, head, "--", raw=True).stdout.decode("utf-8", errors="replace")
+    if any(line.startswith("+") and CREDENTIAL.search(line) for line in patch.splitlines()):
+        raise ValueError("The shared source diff appears to include a credential.")
 
     fetch_url = git(checkout, "remote", "get-url", remote).stdout.strip()
     push_urls = git(checkout, "remote", "get-url", "--push", "--all", remote).stdout.splitlines()
@@ -393,6 +545,7 @@ def publish_pull_request(checkout, home, upstream, head, remote, source, branch,
         if expected_head is not UNCONFIRMED_REF:
             if expected_head != head:
                 raise PublicationRefChanged("The confirmed remote branch changed. Preview the push again.")
+            ensure_upstream_current(checkout, remote, source, upstream)
             push_publication(checkout, repository, branch, head, token, expected_head=expected_head)
         git(checkout, "update-ref", PUBLICATION_REF, head)
         print(f"Workflow pull request: {pr['html_url']}")
@@ -403,6 +556,7 @@ def publish_pull_request(checkout, home, upstream, head, remote, source, branch,
         pr = find_open_pr()
         if pr and pr.get("draft") is not True:
             raise ValueError("The open Field Service pull request must be a draft before updating it.")
+    ensure_upstream_current(checkout, remote, source, upstream)
     if expected_head is UNCONFIRMED_REF:
         push_publication(checkout, repository, branch, head, token)
     else:
@@ -423,8 +577,15 @@ def publish_pull_request(checkout, home, upstream, head, remote, source, branch,
     return readback(find_open_pr()) if draft_only else None
 
 
+def ensure_upstream_current(template, remote, source, upstream):
+    observed = git(template, "ls-remote", "--refs", "--", remote, source).stdout.strip()
+    if observed != f"{upstream}\t{source}":
+        raise ValueError("The upstream revision changed during Field Service verification. Preview again.")
+
+
 def run_update(template, root, home, *, downstream, describe=None, keep_local=(), approve_command=None,
-               expected_upstream=None, expected_tree=None, quiet=False, reconcile=None):
+               expected_upstream=None, expected_tree=None, quiet=False, verifier=None,
+               proposed=None, expected_snapshot=None, check_permissions=None):
     from runtime_sources import capture_runtime
     from upgrade_configuration import approval_args, reconcile_upgrade
 
@@ -448,18 +609,49 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
     if pending and not saved:
         raise ValueError("The unfinished update is missing its runtime source checkpoint.")
     baseline = saved or head
-    previously_installed = revision(template, INSTALLED_REF)
-    if not previously_installed:
-        previously_installed = baseline
-        git(template, "update-ref", INSTALLED_REF, previously_installed)
+    installed_ref = revision(template, INSTALLED_REF)
+    previously_installed = installed_ref or baseline
     captured = capture_runtime(template, home, baseline, also_installed=pending or None)
-    if expected_tree is not None and git(template, "rev-parse", captured + "^{tree}").stdout.strip() != expected_tree:
+    captured_tree = tree(template, captured)
+    if expected_tree is not None and captured_tree != expected_tree:
         raise ValueError("Managed runtime edits changed. Preview the pull again.")
     if (home / UNINSTALLED).exists() or (home / UNINSTALLED).is_symlink():
         raise ValueError("Workflow is uninstalled.")
-    if revision(template, captured) != captured:
-        raise ValueError("Could not verify the captured runtime source commit.")
-    git(template, "update-ref", SOURCE_REF, captured)
+    rules = keep_local if downstream else ()
+    candidate = head
+    if (proposed is not None or captured != baseline or head != previously_installed or (downstream and pending)
+            or not ancestor(template, upstream, head) or rules):
+        snapshot = rollback_snapshot(template, head, baseline, captured, installed_ref, pending)
+        if expected_snapshot is not None and snapshot != expected_snapshot:
+            raise ValueError("The installed source or captured runtime has changed since the reconciliation was prepared.")
+        captured = revision(template, snapshot + "/captured")
+        with staged_candidate(template, head, baseline, captured, upstream, rules, snapshot,
+                              home=home, verifier=verifier, proposed=proposed) as (checkout, staged, record):
+            if tree(checkout, staged) == tree(template, head) and ancestor(template, upstream, head):
+                candidate = head
+            else:
+                candidate = staged
+            affected = sorted({path for paths in record.values() for path in paths})
+            if downstream and (candidate != previously_installed or pending) and verifier is None and affected:
+                details = ("Field Service requires a behavior verifier before installing local changes. "
+                           f"Affected paths: {', '.join(affected)}. Snapshot: {snapshot}")
+                raise StageVerificationFailed(details, head, upstream, affected, captured=captured, snapshot=snapshot)
+            if candidate != head and candidate != upstream:
+                import_staged(template, checkout, candidate)
+            if affected:
+                print(f"Field Service reconciliation {json.dumps(record, sort_keys=True)}", flush=True)
+
+    ensure_upstream_current(template, remote, source, upstream)
+    recaptured = capture_runtime(template, home, baseline, also_installed=pending or None)
+    if (revision(template) != head or current_branch(template) != checkout_branch
+            or revision(template, SOURCE_REF) != saved or revision(template, INSTALLED_REF) != installed_ref
+            or revision(template, PENDING_REF) != pending or tree(template, recaptured) != captured_tree
+            or deployment_home(root) != home or (home / UNINSTALLED).exists() or (home / UNINSTALLED).is_symlink()
+            or upstream_settings(template, checkout_branch, installation_id(home), save=False) != settings):
+        raise ValueError("Field Service inputs changed during verification. Preview again.")
+    require_clean(template)
+    if check_permissions is not None:
+        check_permissions()
 
     guarded = not template.stat().st_mode & 0o222
     try:
@@ -467,22 +659,12 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
             directories, files = tracked_paths(template)
             for path in [*directories, *files]:
                 path.chmod(stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR)
-        if checkout_branch != branch:
-            start = baseline if not saved else head
-            git(template, "-c", "core.hooksPath=/dev/null", "switch", "--no-track", "-c", branch, start)
-        rules = keep_local if downstream else ()
-        merge(template, captured, keep_local=rules, pinned_from=captured)
-        if reconcile is None:
-            try:
-                merge(template, upstream, keep_local=rules, pinned_from=captured)
-            except MergeConflict as conflict:
-                conflict.pinned_from = captured
-                raise
-        else:
-            reconcile(template, upstream, captured)
-        if downstream and keep_local:
-            # An upstream-only pass may have merged changes before these rules were configured.
-            retain_local_files(template, captured, keep_local)
+        if candidate != head or checkout_branch != branch:
+            result = git(template, *MERGE_IDENTITY, "switch", "--no-overwrite-ignore", "--no-track",
+                         "-C", branch, candidate, check=False)
+            if result.returncode:
+                raise ValueError(f"Git could not switch to the staged workflow while preserving local files. "
+                                 f"{result.stderr.strip()}")
         require_clean(template)
     finally:
         if guarded and not git_path(template, "MERGE_HEAD").exists():
@@ -491,7 +673,13 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
 
     if deployment_home(root) != home:
         raise ValueError("The deployment changed during the update.")
-    installed = revision(template)
+    installed = candidate
+    if revision(template) != installed:
+        raise ValueError("The source changed before managed installation.")
+    git(template, "update-ref", "--stdin", data=(
+        f"update {SOURCE_REF} {captured}\n"
+        + (f"update {INSTALLED_REF} {previously_installed}\n" if not installed_ref else "")
+    ))
     if downstream and (installed != previously_installed or pending):
         installer = template / "install.sh"
         if installer.is_symlink() or not installer.is_file():
@@ -512,8 +700,10 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
         with installation_lock(root):
             reconcile_upgrade(root, home, approve_command=approve_command)
     if describe is not None:
+        if check_permissions is not None:
+            check_permissions()
         candidate = publication_tip(template, upstream, installed, keep_local)
-        publish_pull_request(template, home, upstream, candidate, remote, source, branch, describe)
+        publish_pull_request(template, home, upstream, candidate, remote, source, branch, describe, draft_only=True)
     return 0
 
 
@@ -539,21 +729,24 @@ def template_lease(template, home, *, blocking=True):
 
 
 def update(template, root, *, downstream, describe=None, keep_local=(), on_conflict=None, on_complete=None,
-           approve_command=None):
+           approve_command=None, verifier=None, proposed=None, expected_snapshot=None, expected_upstream=None,
+           check_permissions=None):
     template, root = Path(template).resolve(), Path(root).resolve()
     try:
         home = deployment_home(root)
         with template_lease(template, home):
             try:
                 status = run_update(template, root, home, downstream=downstream, describe=describe, keep_local=keep_local,
-                                    approve_command=approve_command)
+                                    approve_command=approve_command, verifier=verifier, proposed=proposed,
+                                    expected_snapshot=expected_snapshot, expected_upstream=expected_upstream,
+                                    check_permissions=check_permissions)
                 if status == 0 and on_complete is not None:
                     on_complete()
                 return status
-            except MergeConflict as conflict:
-                print(f"Update paused: {conflict}", file=sys.stderr)
+            except ReconciliationPaused as pause:
+                print(f"Update paused: {pause}", file=sys.stderr)
                 if on_conflict is not None:
-                    on_conflict(conflict)
+                    on_conflict(pause)
                 return 1
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         if isinstance(error, subprocess.CalledProcessError) and error.stderr:

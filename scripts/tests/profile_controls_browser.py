@@ -26,7 +26,7 @@ from hermes_fixture import CONTEXT_LENGTH, MODEL, Provider, local_provider
 from profile_history import database_path, history
 from project_branches import configure_branch
 from runtime_packages import PROFILE_DISTRIBUTIONS, deploy, distribution_yaml, prepare
-from template_update import INSTALLED_REF, SOURCE_REF, UPSTREAM_KEY
+from template_update import INSTALLED_REF, SOURCE_REF, UPSTREAM_KEY, VERIFIER_LOG
 from workprompts import initialize, register
 
 
@@ -114,6 +114,10 @@ def field_fixture(root, home):
         put(home / "kanban-workflow" / "profiles" / name / "distribution.yaml", distribution_yaml(name))
         shutil.copyfile(source / "workflow" / f"{name}.md", home / "profiles" / name / "SOUL.md")
     put(home / "kanban-workflow/field-service.yaml", "downstream: true\n")
+    verifier = home / "kanban-workflow/field-service-verify"
+    put(verifier, "#!/bin/sh\nset -eu\ngrep -qx 'value = installation and inbound' field-demo.txt\n"
+                  "echo 'Synthetic verifier passed'\n")
+    verifier.chmod(0o700)
     # Keep the real Git operations on a local bare remote. The only App RPCs go to this fixture adapter.
     adapter = Path(__file__).with_name("profile_controls_app_fixture.py")
     shutil.copyfile(adapter, root / "helper.py")
@@ -319,9 +323,9 @@ def field_checks(browser, base, token, home, fixture):
     assert not git(remote, "for-each-ref", "refs/heads/hermes-local")
 
     browser.expect("Conflicting files (1)")
-    browser.expect("Prepare a candidate after a squash landing")
+    browser.expect("Prepare a verified reconciliation")
     assert browser.evaluate("document.querySelector('[aria-label=\"Field Service conflict\"] "
-                            "a[href$=\"#prepare-a-candidate-after-a-squash-landing\"]') !== null")
+                            "a[href$=\"#prepare-a-verified-reconciliation\"]') !== null")
     incident = api()["incident"]
     operation(base, None, url + "/reconcile", method="POST", status=401, data={"incident": incident["id"]})
     browser.click("Prepare with Field Service")
@@ -335,7 +339,7 @@ def field_checks(browser, base, token, home, fixture):
     browser.click("Confirm pull")
     browser.expect("Installed " + candidate)
     assert git(source, "rev-parse", INSTALLED_REF) == candidate
-    assert git(source, "rev-parse", "HEAD^2") == inbound
+    assert git(source, "rev-parse", "HEAD^") == inbound
     assert (source / "field-demo.txt").read_text() == "value = installation and inbound\n"
     assert api()["incident"] is None
     assert not git(remote, "for-each-ref", "refs/heads/hermes-local")
@@ -377,6 +381,34 @@ def field_checks(browser, base, token, home, fixture):
     browser.expect("Confirm push")
     browser.click("Confirm push")
     browser.expect("Verified draft head " + head)
+
+    verifier = home / "kanban-workflow/field-service-verify"
+    put(verifier, "#!/bin/sh\necho 'Synthetic verifier started'\n"
+                  "echo 'Synthetic private diagnostic' >&2\nexit 24\n")
+    browser.click("Pull")
+    browser.expect("Confirm pull")
+    browser.click("Confirm pull")
+    browser.expect("Staged verification paused")
+    browser.expect(str(VERIFIER_LOG))
+    incident = api()["incident"]
+    assert "exited 24" in incident["problem"]
+    assert "Synthetic private diagnostic" not in incident["problem"]
+    assert "Synthetic private diagnostic" in (home / VERIFIER_LOG).read_text()
+
+    verifier.unlink()
+    browser.click("Pull")
+    browser.expect("Confirm pull")
+    browser.click("Confirm pull")
+    browser.expect("Staged verification paused")
+    browser.expect("requires a behavior verifier")
+    incident = api()["incident"]
+    assert incident["verification_failed"] and not incident["can_prepare"]
+    assert git(source, "rev-parse", "HEAD") == candidate
+    assert git(source, "rev-parse", INSTALLED_REF) == candidate
+    assert git(source, "rev-parse", SOURCE_REF) == candidate
+    assert git(source, "rev-parse", incident["snapshot"] + "/head") == candidate
+    assert git(remote, "rev-parse", "refs/heads/hermes-local/fixture") == head
+
     put(home / "kanban-workflow/uninstalled", "fixture only\n")
     api(status=404)
     (home / "kanban-workflow/uninstalled").unlink()
