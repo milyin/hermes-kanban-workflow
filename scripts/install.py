@@ -32,7 +32,8 @@ from deployment import (BOARD_SLUG, UNINSTALLED, board_database, configured_boar
                         installation_lock, installation_root, prepare_board, read_board, source_checkout)
 from project import (github_repo, require_dedicated_install_parent, validate_git_checkout,
                      write_runtime_text)
-from project_policy import project_repositories
+from project_policy import project_repositories, read_yaml
+from worker_sandbox import DEFAULT_POLICY, POLICY_PATH, validate_policy
 from worker_settings import CODEX_MODEL_FILE
 from field_service_settings import SETTINGS as FIELD_SERVICE_SETTINGS, directions
 from profile_names import installed_profile_names, profile_name
@@ -603,26 +604,40 @@ def check_managed_runtime(home):
 
 
 def default_sandbox_policy():
-    module_path = Path(__file__).resolve().parents[1] / "workflow" / "worker_sandbox.py"
-    spec = importlib.util.spec_from_file_location("worker_sandbox", module_path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    policy = module.DEFAULT_POLICY
-    return {**policy, "network": {**policy["network"], "enabled": True,
-                                  "domains": dict.fromkeys(DEFAULT_NETWORK_DOMAINS, "allow")}}
+    return {**DEFAULT_POLICY, "network": {**DEFAULT_POLICY["network"], "enabled": True,
+                                         "domains": dict.fromkeys(DEFAULT_NETWORK_DOMAINS, "allow")}}
 
 
-def configure_workprompts(root, home, new_checkout=None):
+def validate_setup_sandbox(checkout):
+    path = checkout / POLICY_PATH
+    try:
+        policy = read_yaml(path)
+        if policy is not None:
+            try:
+                validate_policy(policy)
+            except ValueError as error:
+                raise ValueError(f"{path}: {error}") from error
+    except ValueError as error:
+        raise ValueError(
+            f"Invalid shared sandbox policy for managed Codex and Copilot workers. {error}. "
+            "Edit the policy and rerun init. If outbound access is unnecessary, use "
+            "network.enabled: false, network.direct: false, and network.domains: {}."
+        ) from error
+
+
+def configure_workprompts(root, home, new_checkout=None, *, validate_sandbox=False):
     current = registered_repository(home)
     destination = workprompts_destination(root, TEMPLATE)
     if current is not None:
         if current != destination:
             raise ValueError(f"This deployment uses a different project workflow checkout: {current}")
-        return current
-    if new_checkout != destination:
-        raise ValueError(f"No project workflow checkout is bound to the deployment at {home}")
-    validate_git_checkout(destination)
-    return register_workprompts(home, destination)
+    else:
+        if new_checkout != destination:
+            raise ValueError(f"No project workflow checkout is bound to the deployment at {home}")
+        validate_git_checkout(destination)
+    if validate_sandbox:
+        validate_setup_sandbox(destination)
+    return current or register_workprompts(home, destination)
 
 
 def select_github_app(home):
@@ -848,7 +863,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
             check_managed_runtime(home)
             load_workflow_site(home)
 
-        checkout = configure_workprompts(root, home, workprompts)
+        checkout = configure_workprompts(root, home, workprompts, validate_sandbox=setup)
         if setup:
             prepare_workflow_branch(home, checkout)
             configure_field_service(home, non_interactive, field_service or {})

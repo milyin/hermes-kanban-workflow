@@ -100,6 +100,18 @@ During interactive setup, you can select Copilot when customizing the named work
 
 The installer seeds new worker sandbox policies with limited network access to GitHub, Cargo, and Gradle plugin hosts. Edit `.hermes-kanban-project-workflow/codex-sandbox.yaml` to allow another required host. Set its hostname to `"allow"` under `network.domains` and ensure `network.enabled` is true. The next worker launch reads those settings and translates them into a native Codex permission profile. The next schedule proxy run commits and pushes direct edits on the installation branch, or run `./update.sh` to synchronize immediately. [Project settings](doc/PROJECT.md#edit-project-settings) · [Codex permission profiles](https://learn.chatgpt.com/docs/permissions)
 
+Guided and unattended init validate the existing `codex-sandbox.yaml` shared by managed Codex and Copilot workers before preparing the installation branch. For example, if init reports a missing `network.domains` or an unsupported `network.mode` and the workers need no outbound access, use this `network` block and keep your existing `version` and `filesystem` settings.
+
+```yaml
+network:
+  enabled: false
+  direct: false
+  allow_local_binding: false
+  domains: {}
+```
+
+Review the repair in your project checkout and rerun the same init command. Keep any host rules the project requires when repairing a policy that intentionally permits network access.
+
 Use the optional App wizard during interactive setup to give all profiles a GitHub identity, including scheduled runs. You can register a new App in your browser, configure one you already own, or skip setup. Rerun `./install.sh init` from the installed template checkout to open the wizard later and keep or change the current settings. `update` and non-interactive installation skip the wizard. The wizard commits the public settings on the installation branch and pushes them if there is a remote. The settings file is `.hermes-kanban-project-workflow/github-app.yaml`. Give it the path to the PEM on the Hermes host, or defer the key until you need publication. [GitHub App setup](doc/GITHUB_APP.md)
 
 If a project prompt or scheduled job needs a terminal command that Hermes gates, declare the command in the project workflow repository. Guided and unattended setup apply the declared rules to the selected profiles. See [Project command approvals](doc/PROJECT.md#configure-command-approvals).

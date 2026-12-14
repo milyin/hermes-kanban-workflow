@@ -111,7 +111,7 @@ class WorkerSandboxTest(unittest.TestCase):
         network = {"enabled": False, "allow_local_binding": False, "domains": {}}
         for mode in ("limited", "full", "direct"):
             policy = {**DEFAULT_POLICY, "network": {**network, "mode": mode}}
-            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "optional direct"):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, r"network\.mode is unsupported"):
                 validate_policy(policy)
 
     def test_worker_rereads_settings_without_a_commit_and_defaults_when_absent(self):

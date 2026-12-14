@@ -21,7 +21,7 @@ def read_yaml(path):
             raise ValueError(f"{path} must be a regular YAML file")
         try:
             settings = yaml.safe_load(file)
-        except (UnicodeError, yaml.YAMLError) as error:
+        except (ValueError, RecursionError, yaml.YAMLError) as error:
             raise ValueError(f"{path} must contain valid YAML") from error
     if not isinstance(settings, dict):
         raise ValueError(f"{path} must contain a YAML mapping")
