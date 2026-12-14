@@ -1,6 +1,6 @@
 # Copyright (c) 2026
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from io import StringIO
 import os
 from pathlib import Path
@@ -68,6 +68,7 @@ class InstallerWizardTest(unittest.TestCase):
     def test_initializes_hermes_before_probing_dashboard_and_kanban(self):
         env = {"HERMES_HOME": str(self.root / ".hermes-local")}
         workflow = self.root / ".hermes-kanban-project-workflow"
+        git(self.root, "init", "-b", "main", str(workflow))
 
         def check_features(probe_env):
             initialize.assert_called_once_with(self.root, probe_env, verbose=False)
@@ -85,6 +86,147 @@ class InstallerWizardTest(unittest.TestCase):
             install.main(["init", "--workspace-repo", "example/code"])
         self.assertEqual(2, result.exception.code)
         self.assertIn("unrecognized arguments", errors.getvalue())
+
+
+class ProjectPublicationConsentTest(unittest.TestCase):
+    repository = "example/policy"
+    url = f"https://github.com/{repository}.git"
+
+    def setUp(self):
+        area = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = area / "installation"
+        self.home = deployment.deployment_home(self.root)
+        self.source = deployment.source_checkout(self.home)
+        self.project = self.root / install.WORKPROMPTS_NAME
+        self.remote = area / "policy.git"
+        self.source.mkdir(parents=True)
+        self.enterContext(patch.dict(os.environ, {
+            "PATH": "/usr/bin:/bin",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": f"url.{self.remote.as_uri()}.insteadOf",
+            "GIT_CONFIG_VALUE_0": self.url,
+            "GIT_ALLOW_PROTOCOL": "file",
+            "HERMES_INSTALL_PARENT": str(self.root),
+        }, clear=True))
+        checkout(self.source, "https://github.com/example/shared.git")
+        git(area, "init", "--bare", "-b", "main", str(self.remote))
+        seed = area / "seed"
+        checkout(seed, self.url)
+        git(seed, "push", "origin", "main")
+        git(seed, "switch", "-c", "policy-start")
+        (seed / "github-app.yaml").write_text(
+            "app_id: '123'\nslug: fixture-app\nrepositories: [example/code]\n"
+        )
+        git(seed, "add", "github-app.yaml")
+        git(seed, "commit", "-m", "Record public App settings")
+        git(seed, "push", "origin", "policy-start")
+        self.enterContext(patch.object(install, "TEMPLATE", self.source))
+
+    def refs(self):
+        return dict(line.split() for line in git(
+            self.root, "--git-dir", str(self.remote), "for-each-ref", "--format=%(refname) %(objectname)",
+        ).splitlines())
+
+    def run_init(self, args=(), *, answers=None, status=0):
+        output = StringIO()
+        with ExitStack() as context:
+            for name in ("check_prerequisites", "initialize_workflow", "check_hermes_features", "refresh_workflow",
+                         "select_dashboard_port", "configure_approvals", "configure_cron_jobs",
+                         "configure_native_dispatch", "protect_if_deployed", "show_next_steps"):
+                context.enter_context(patch.object(install, name))
+            context.enter_context(patch.object(install, "prepare_board", return_value="default"))
+            context.enter_context(patch.object(sys.stdin, "isatty", return_value=answers is not None))
+            prompt = context.enter_context(patch("builtins.input", side_effect=answers or ()))
+            context.enter_context(redirect_stdout(output))
+            context.enter_context(redirect_stderr(output))
+            self.assertEqual(status, install.main(["init", *args]), output.getvalue())
+        self.assertEqual(len(answers or ()), prompt.call_count, output.getvalue())
+        return output.getvalue(), [call.args[0] for call in prompt.call_args_list]
+
+    def test_enter_selects_local_git_and_leaves_both_directions_off(self):
+        before = self.refs()
+        output, prompts = self.run_init(answers=["", "", "", "", "", "local", ""])
+        self.assertIn("policy repository", prompts[0])
+        self.assertIn("repositories.yaml", output)
+        self.assertIn("Setup makes no project push", output)
+        self.assertIn("publication is unavailable", output)
+        self.assertEqual({"upstream": False, "downstream": False}, install.directions(self.home))
+        self.assertEqual("", git(self.project, "remote"))
+        self.assertEqual(before, self.refs())
+
+    def test_default_no_cancels_then_authorized_sync_only_updates_installation_branch(self):
+        before = self.refs()
+        output, prompts = self.run_init(answers=[self.repository, "policy-start", ""], status=1)
+        self.assertIn("publish this policy branch (yes/no) [no]", prompts[-1])
+        self.assertIn(f"GitHub {self.repository}", output)
+        self.assertIn("Starting branch — policy-start", output)
+        self.assertIn("Installation cancelled before publishing", output)
+        self.assertIsNone(workprompts.registered_repository(self.home))
+        self.assertEqual(before, self.refs())
+
+        output, prompts = self.run_init(answers=[self.repository, "policy-start", "yes", "yes", "", "", "", "local", ""])
+        self.assertIn("(create/configure/import/skip) [import]", prompts[5])
+        self.assertIn("PEM path (Enter to defer)", prompts[6])
+        self.assertIn("publication is unavailable", output)
+        self.assertIn("current shared upstream", output)
+        self.assertFalse((self.home / install.PROJECT_KEY).exists())
+        branch = git(self.project, "branch", "--show-current")
+        head = git(self.project, "rev-parse", "HEAD")
+        self.assertIn(f"Installation branch — {branch}", output)
+        self.assertEqual(before["refs/heads/policy-start"], git(self.project, "rev-parse", "HEAD^"))
+        self.assertEqual(before | {f"refs/heads/{branch}": head}, self.refs())
+        self.assertEqual({"upstream": True, "downstream": False}, install.directions(self.home))
+
+        _, prompts = self.run_init(answers=["yes", "", "", "", "", ""])
+        self.assertIn("[yes]", prompts[1])
+        self.assertIn("[no]", prompts[2])
+        self.assertEqual({"upstream": True, "downstream": False}, install.directions(self.home))
+        self.assertEqual(before | {f"refs/heads/{branch}": head}, self.refs())
+        self.assertEqual(branch, git(self.project, "branch", "--show-current"))
+
+    def test_unattended_remote_and_downstream_choices_need_no_prompt(self):
+        before = self.refs()
+        self.run_init(["--non-interactive", "--workflow-repo", self.repository, "--enable-field-service-downstream"])
+        branch = git(self.project, "branch", "--show-current")
+        head = git(self.project, "rev-parse", "HEAD")
+        self.assertEqual(before | {f"refs/heads/{branch}": head}, self.refs())
+        self.assertEqual({"upstream": False, "downstream": True}, install.directions(self.home))
+        self.run_init(["--non-interactive"])
+        self.assertEqual({"upstream": False, "downstream": True}, install.directions(self.home))
+        self.assertEqual(before | {f"refs/heads/{branch}": head}, self.refs())
+
+    def test_missing_bootstrap_write_access_stops_without_app_setup_or_secret_output(self):
+        secret = "synthetic-credential-marker"
+        hook = self.remote / "hooks/pre-receive"
+        hook.write_text(f"#!/bin/sh\necho {secret} >&2\nexit 1\n")
+        hook.chmod(0o700)
+        before = self.refs()
+        output, _ = self.run_init(answers=[self.repository, "", "yes"], status=1)
+        self.assertIn("Could not publish", output)
+        self.assertNotIn(secret, output)
+        self.assertNotIn("deployment GitHub App supplies", output)
+        self.assertEqual(before, self.refs())
+        self.assertFalse((self.home / install.FIELD_SERVICE_SETTINGS).exists())
+
+    def test_mismatched_push_url_cannot_publish_or_echo_credentials(self):
+        checkout(self.project, self.url)
+        secret = "synthetic-url-password"
+        git(self.project, "config", "remote.origin.pushurl", f"https://example:{secret}@github.com/example/policy.git")
+        before = self.refs()
+        output, _ = self.run_init(answers=[self.repository, ""], status=1)
+        self.assertIn("Use one credential-free GitHub repository", output)
+        self.assertNotIn(secret, output)
+        self.assertEqual(before, self.refs())
+
+    def test_explicit_local_git_rejects_an_unbound_existing_installation_branch_with_origin(self):
+        checkout(self.project, self.url)
+        install.configure_branch(self.project, self.home)
+        before = self.refs()
+        output, _ = self.run_init(["--non-interactive", "--workflow-repo", ""], status=1)
+        self.assertIn("occupied by a different checkout", output)
+        self.assertEqual(before, self.refs())
 
 
 class GitHubAppWizardTest(unittest.TestCase):

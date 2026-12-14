@@ -203,7 +203,7 @@ main() {
             '  The shared workflow is installed inside .hermes-local/.' \
             '  Hermes creates a scratch directory for each card to clone the repositories it needs.' \
             '  The project workflow supplies repository settings, role prompts, and memory in .hermes-kanban-project-workflow/' \
-            '    Setup commits missing workflow files and pushes them if you choose a GitHub workflow repository.' \
+            '  Setup shows the policy branch and asks before publishing it to GitHub.' \
             '  At the repository prompt, press Enter to start with local Git.' \
             '  The workflow starting branch defaults to main. Setup creates a branch for this installation.' >&2
     fi

@@ -15,14 +15,15 @@ from test_bootstrap import BOOTSTRAP, ORIGIN, TEMPLATE, run_piped_bootstrap, run
 PROJECT_URL = "https://github.com/example/transcript-workflow.git"
 PROJECT = ".hermes-kanban-project-workflow"
 SECRET = "synthetic-transcript-credential"
+PUBLICATION_PROMPT = "Allow setup to sync and publish this policy branch (yes/no) [no]: "
 SEED_BRANCH = "project/seed"
 PENDING = ".hermes-local/kanban-workflow/fresh-install-pending"
 BINDING = ".hermes-local/kanban-workflow/workprompts-root"
 APP_KEY = ".hermes-local/kanban-workflow/credentials/github-app.pem"
 WORKER = "reviewer/worker.yaml"
 GUIDED_SETUP = [
-    ("Publish Field Service pull requests upstream (yes/no) [no]: ", ""),
-    ("Apply Field Service workflow updates downstream (yes/no) [no]: ", ""),
+    ("Publish Field Service drafts to shared upstream (yes/no) [no]: ", ""),
+    ("Install Field Service updates here (yes/no) [no]: ", ""),
     ("GitHub App for this deployment", "skip"),
     ("Dashboard access (local/ssh) [local]: ", ""),
     ("Dashboard port on this host (choose a free port, Enter for CLI-only): ", ""),
@@ -186,6 +187,7 @@ class InstallationTranscriptTest(unittest.TestCase):
             "TRANSCRIPT_TEMPLATE_URL": ORIGIN,
             "COPILOT_GITHUB_TOKEN": SECRET,
             "BOOTSTRAP_SCRIPT": str(BOOTSTRAP),
+            "GIT_ALLOW_PROTOCOL": "file",
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_COUNT": "2",
@@ -279,7 +281,8 @@ class InstallationTranscriptTest(unittest.TestCase):
                                                    "--workflow-branch", "main"), answers)
 
     def assert_concise(self, transcript, *, limit=6000):
-        self.assertLess(len(transcript), limit, transcript[:limit])
+        normalized = transcript.replace(str(self.area), "<fixture>")
+        self.assertLess(len(normalized), limit, normalized[:limit])
         for raw in (SECRET, "raw-child-log", "Receiving objects:", "Installing Python dependencies",
                     "Collecting workflow dependencies", "Successfully installed workflow dependencies"):
             self.assertNotIn(raw, transcript)
@@ -293,20 +296,23 @@ class InstallationTranscriptTest(unittest.TestCase):
         status, transcript = run_piped_bootstrap(
             self.area, self.env, (),
             [("Installation directory > ", self.root.name),
-             ("Project workflow repository (", PROJECT_URL),
-             ("Project workflow starting branch [main]: ", ""), *KEEP_SETTINGS],
+             ("Project workflow policy repository (", PROJECT_URL),
+             ("Policy starting branch [main]: ", ""),
+             (PUBLICATION_PROMPT, "yes"), *KEEP_SETTINGS],
         )
         self.assertEqual(0, status, transcript)
         self.assert_concise(transcript)
         self.assert_in_order(
             transcript, "Installation directory > ", f"Cloning the shared workflow template into {self.root / TEMPLATE}",
-            "Project workflow repository (", "Project workflow starting branch [main]: ",
+            "Project workflow policy repository (", "Policy starting branch [main]: ",
             f"Cloning the project workflow repository into {self.root / PROJECT}",
-            "The remote repository is empty.",
+            "The remote repository is empty.", "Project workflow policy repository — GitHub example/transcript-workflow",
+            "Starting branch — main", "Installation branch — hermes-project/",
+            "Setup commits missing policy defaults", "Allow setup to sync and publish this policy branch",
             f"Installing Hermes runtime dependencies in {self.root / '.hermes-local'}",
             "Creating the workflow Python environment", "Installing workflow Python dependencies",
-            "Project workflow branch:", "Publish Field Service pull requests upstream",
-            "Apply Field Service workflow updates downstream", "GitHub App for this deployment",
+            "Project workflow branch:", "Publish Field Service drafts to shared upstream",
+            "Install Field Service updates here", "GitHub App for this deployment",
             "Dashboard access (local/ssh)", "Dashboard port on this host",
             "Proposed model and worker settings", "Named workers do the work on assigned cards",
             "developer — openai-codex / gpt-6.1-terra", "developer — codex / gpt-6.2-sol",
@@ -321,6 +327,67 @@ class InstallationTranscriptTest(unittest.TestCase):
         branch = self.git(self.root / PROJECT, "branch", "--show-current")
         self.assertTrue(branch.startswith("hermes-project/"))
         self.assertEqual(branch, self.git(self.remote, "for-each-ref", "--format=%(refname:short)"))
+
+    def test_piped_guided_setup_can_cancel_before_runtime_setup_and_publication(self):
+        status, transcript = run_piped_bootstrap(
+            self.area, self.env, (),
+            [("Installation directory > ", self.root.name),
+             ("Project workflow policy repository (", PROJECT_URL),
+             ("Policy starting branch [main]: ", ""),
+             (PUBLICATION_PROMPT, "")],
+        )
+        self.assertEqual(1, status, transcript)
+        self.assert_concise(transcript)
+        self.assert_in_order(transcript, "Setup commits missing policy defaults",
+                             "Allow setup to sync and publish this policy branch",
+                             "Installation cancelled before publishing the project workflow.")
+        self.assertEqual(["template", "project"], [stage for stage, _ in self.calls()])
+        self.assertEqual("", self.git(self.remote, "for-each-ref", "--format=%(refname)"))
+        self.assertEqual([], self.pushes())
+        self.assertTrue((self.root / PENDING).is_file())
+        self.assertFalse((self.root / BINDING).exists())
+        command = self.recovery_command(transcript)
+        self.assertIn(f"--workflow-repo {PROJECT_URL} --workflow-branch main", command)
+
+        status, resumed = run_terminal_command(self.area, self.env, command, (),
+                                               [(PUBLICATION_PROMPT, "yes"), *KEEP_SETTINGS])
+        self.assertEqual(0, status, resumed)
+        self.assertNotIn("Cloning the project workflow repository", resumed)
+        self.assertIn("Project initialized.", resumed)
+        self.assertFalse((self.root / PENDING).exists())
+        branch = self.git(self.root / PROJECT, "branch", "--show-current")
+        self.assertEqual([f"HEAD:refs/heads/{branch}"], self.pushes())
+        self.assertEqual(branch, self.git(self.remote, "for-each-ref", "--format=%(refname:short)"))
+
+    def test_invalid_remote_sandbox_policy_stops_confirmed_publication(self):
+        seed = self.area / "policy seed"
+        seed.mkdir()
+        self.git(seed, "init", "-b", "main")
+        (seed / "codex-sandbox.yaml").write_text(
+            f"version: 1\nfilesystem: read-only\nnetwork:\n  enabled: {SECRET}\n  domains: {{}}\n",
+            encoding="utf-8",
+        )
+        self.git(seed, "add", "codex-sandbox.yaml")
+        self.git(seed, "commit", "-m", "Seed invalid synthetic policy")
+        self.git(seed, "push", PROJECT_URL, "main")
+        refs = ("for-each-ref", "--format=%(refname) %(objectname)")
+        before = self.git(self.remote, *refs)
+
+        status, transcript = run_piped_bootstrap(
+            self.area, self.env, (),
+            [("Installation directory > ", self.root.name),
+             ("Project workflow policy repository (", PROJECT_URL),
+             ("Policy starting branch [main]: ", ""),
+             (PUBLICATION_PROMPT, "yes")],
+        )
+        self.assertEqual(1, status, transcript)
+        self.assert_concise(transcript)
+        self.assert_in_order(transcript, PUBLICATION_PROMPT, "Installing workflow Python dependencies",
+                             "Installation failed", "network.enabled must be a boolean")
+        self.assertEqual(["template", "project", "hermes", "venv", "pip"],
+                         [stage for stage, _ in self.calls()])
+        self.assertEqual(before, self.git(self.remote, *refs))
+        self.assertFalse((self.root / ".hermes-local/kanban-workflow/workprompts-root").exists())
 
     def test_customize_a_codex_developer_and_copilot_reviewer(self):
         status, transcript = self.guided_local([*CUSTOM_SETTINGS, ("Model for the reviewer card worker", "")])
@@ -413,7 +480,7 @@ class InstallationTranscriptTest(unittest.TestCase):
         for transcript in (first, repeat):
             self.assert_concise(transcript)
             self.assertNotIn("Installation directory >", transcript)
-            self.assertNotIn("Project workflow repository (", transcript)
+            self.assertNotIn("Project workflow policy repository (", transcript)
             self.assertNotIn("withheld", transcript)
             self.assert_in_order(transcript, "Installing Hermes runtime dependencies",
                                  "Installing workflow Python dependencies", "Project initialized.")
@@ -537,7 +604,7 @@ class InstallationTranscriptTest(unittest.TestCase):
     def test_cancelled_repository_prompt_can_resume_with_local_git(self):
         status, failed = run_piped_bootstrap(
             self.area, self.env, ("--parent", self.root),
-            [("Project workflow repository (", ""), ("Project workflow starting branch", b"\x04")],
+            [("Project workflow policy repository (", ""), ("Policy starting branch", b"\x04")],
         )
         self.assertEqual(1, status, failed)
         self.assertIn("Installation cancelled.", failed)
@@ -546,9 +613,9 @@ class InstallationTranscriptTest(unittest.TestCase):
         command = self.recovery_command(failed)
         self.assertIn("--workflow-repo ''", command)
         status, resumed = run_terminal_command(self.area, self.env, command, (),
-                                               [("Project workflow starting branch", ""), *KEEP_SETTINGS])
+                                               [("Policy starting branch", ""), *KEEP_SETTINGS])
         self.assertEqual(0, status, resumed)
-        self.assertNotIn("Project workflow repository (", resumed)
+        self.assertNotIn("Project workflow policy repository (", resumed)
         self.assertEqual(1, (failed + resumed).count("Project initialized."))
         self.assertFalse((self.root / PENDING).exists())
 
@@ -575,9 +642,11 @@ class InstallationTranscriptTest(unittest.TestCase):
                     *GUIDED_SETUP[3:], *CUSTOM_MODELS, ("Hermes model for the field_service profile", ""),
                     *CUSTOM_WORKERS, ("Model for the reviewer card worker (blank inherits auto)", "synthetic-model"),
                 ]
+                consent = [(PUBLICATION_PROMPT, "yes")] if remote else []
                 guided = [
-                    ("Publish Field Service pull requests upstream", ""),
-                    ("Apply Field Service workflow updates downstream", "yes"),
+                    *consent,
+                    ("Publish Field Service drafts to shared upstream", ""),
+                    ("Install Field Service updates here", "yes"),
                     ("GitHub App for this deployment", "import"),
                     ("Local GitHub App PEM path", str(pem)),
                     *remaining,
@@ -612,7 +681,8 @@ class InstallationTranscriptTest(unittest.TestCase):
                 self.assertNotIn("--workflow-repo", command)
                 self.assertNotIn("--workflow-branch", command)
                 pem.unlink()
-                status, failed_again = run_terminal_command(self.area, failing_env, command, (), remaining)
+                status, failed_again = run_terminal_command(self.area, failing_env, command, (),
+                                                            [*consent, *remaining])
                 self.assertEqual(1, status, failed_again)
                 self.assertTrue((self.root / PENDING).exists())
                 self.assertFalse((checkout / WORKER).exists())
@@ -634,8 +704,8 @@ class InstallationTranscriptTest(unittest.TestCase):
                 self.assertEqual(1, (failed + failed_again + resumed).count("Project initialized."))
                 for transcript in (failed_again, resumed):
                     self.assertNotIn("GitHub App for this deployment", transcript)
-                    self.assertNotIn("Publish Field Service pull requests upstream", transcript)
-                    self.assertNotIn("Apply Field Service workflow updates downstream", transcript)
+                    self.assertNotIn("Publish Field Service drafts to shared upstream", transcript)
+                    self.assertNotIn("Install Field Service updates here", transcript)
                 self.assertEqual(key_inode, saved_key.stat().st_ino)
                 self.assertEqual(field_inode, field_service.stat().st_ino)
                 preset = (checkout / WORKER).read_text()

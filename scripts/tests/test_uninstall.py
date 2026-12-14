@@ -107,6 +107,7 @@ class UninstallTest(unittest.TestCase):
                 patch.object(install, "check_hermes_features"), \
                 patch.object(install, "registered_repository", return_value=self.project), \
                 patch.object(install, "configure_workprompts", return_value=self.project), \
+                patch.object(install, "review_project_workflow"), \
                 patch.object(install, "prepare_workflow_branch"), patch.object(install, "configure_field_service"), \
                 patch.object(install, "project_repositories"), patch.object(install, "prepare_board", return_value="default"), \
                 patch.object(install, "setup_settings", return_value={"HERMES_DASHBOARD_ACCESS": "local"}), \
@@ -170,6 +171,7 @@ class UninstallTest(unittest.TestCase):
         self.write(self.source / "note", "unknown source file")
         self.write(self.project / "note", "project settings from interrupted setup")
         with patch.object(install, "select_project_workflow", return_value=(self.project, "main")), \
+                patch.object(install, "review_project_workflow"), \
                 patch.object(install, "check_prerequisites", side_effect=RuntimeError("fixture dependency unavailable")):
             self.assertIn("fixture dependency unavailable", self.cli("init", "--non-interactive", status=1))
         before = self.snapshot()
