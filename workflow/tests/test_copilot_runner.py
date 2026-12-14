@@ -23,37 +23,38 @@ class CopilotDispatchTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.home = self.root / "runtime"
         self.checkout = self.root / "settings"
         self.workspace = self.root / "card"
         self.run_dir = self.root / "run"
         self.bin = self.root / "bin"
-        for path in (self.home / "kanban-workflow", self.checkout / "developer", self.workspace,
-                     self.run_dir, self.bin):
+        (self.home / "kanban-workflow").mkdir(mode=0o700, parents=True)
+        self.enterContext(patch("kanban.hermes_home", return_value=self.home))
+        for path in (self.checkout / "developer", self.workspace, self.run_dir, self.bin):
             path.mkdir(parents=True)
         (self.home / WORKPROMPTS_ROOT_FILE).write_text(f"{self.checkout}\n")
         (self.home / "kanban-workflow/default-codex-model").write_text("fixture-default\n")
         self.env = {"PATH": str(self.bin), "COPILOT_GITHUB_TOKEN": "synthetic-token"}
         self.policy = self.root / "managed-settings.json"
+        self.policy_root = self.root / "policies"
         self.policy.write_text(json.dumps({"sandbox": {
             "enabled": True, "failIfUnavailable": True, "allowBypass": False,
         }}))
-        policy_path = patch.object(copilot_runner, "MANAGED_SETTINGS", self.policy)
-        policy_path.start()
-        self.addCleanup(policy_path.stop)
+        self.policy.chmod(0o644)
+        self.enterContext(patch.object(copilot_runner, "MANAGED_SETTINGS", self.policy))
         lstat = Path.lstat
 
-        def device_policy_metadata(path):
+        def admin_policy_metadata(path):
             entry = lstat(path)
-            if path == self.policy or path in self.policy.parents:
-                # The fixture stands in for the root-owned device policy in /etc.
+            if path in self.root.parents:
+                # External ancestors such as /tmp stand in for protected system directories.
                 return SimpleNamespace(st_uid=0, st_mode=entry.st_mode & ~0o022)
+            if path in (self.root, self.policy) or path.is_relative_to(self.policy_root):
+                return SimpleNamespace(st_uid=0, st_mode=entry.st_mode)
             return entry
 
-        ownership = patch.object(Path, "lstat", device_policy_metadata)
-        ownership.start()
-        self.addCleanup(ownership.stop)
+        self.enterContext(patch.object(Path, "lstat", admin_policy_metadata))
         self.executable("bwrap", "#!/bin/sh\nexit 0\n")
         self.executable("copilot", f"""#!{sys.executable}
 import json
@@ -236,29 +237,19 @@ else:
         self.assertFalse(private.exists())
 
     def bind_policies(self):
-        root = self.root / "policies"
+        root = self.policy_root
+        root.mkdir(mode=0o755)
         for mode, contents in (
                 ("host", '{"sandbox":{"enabled":false}}'),
                 ("sandbox", self.policy.read_text())):
             directory = root / mode
-            directory.mkdir(parents=True)
-            (directory / self.policy.name).write_text(contents)
+            directory.mkdir(mode=0o755)
+            settings = directory / self.policy.name
+            settings.write_text(contents)
+            settings.chmod(0o644)
         binding = self.home / "kanban-workflow" / "copilot-policy-root"
         binding.write_text(f"{root}\n")
-        lstat = Path.lstat
-
-        def policy_metadata(path):
-            entry = lstat(path)
-            if path.is_relative_to(root):
-                return SimpleNamespace(st_uid=0, st_mode=entry.st_mode)
-            return entry
-
-        ownership = patch.object(Path, "lstat", policy_metadata)
-        ownership.start()
-        self.addCleanup(ownership.stop)
-        home = patch("kanban.hermes_home", return_value=self.home)
-        home.start()
-        self.addCleanup(home.stop)
+        binding.chmod(0o600)
         return binding, root
 
     def test_native_launch_uses_selected_policy_when_device_policy_is_absent(self):
@@ -298,13 +289,13 @@ echo 'synthetic malformed response'
             self.assertEqual(2, wrapper.call_count)
             correction, _, _ = wrapper.call_args.args
             self.assertIn("--deny-tool=shell", correction)
-            (selected / self.policy.name).write_text('{"sandbox":{"enabled":false}}')
+            settings = selected / self.policy.name
+            settings.write_text('{"sandbox":{"enabled":false,"failIfUnavailable":true,"allowBypass":false}}')
             wrapper.reset_mock()
             with self.assertRaisesRegex(WorkflowError, "requires an administrator policy"):
                 self.run_copilot()
             wrapper.assert_not_called()
-            (selected / self.policy.name).write_text(
-                '{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowBypass":false}}')
+            settings.write_text('{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowBypass":false}}')
             self.executable("bwrap", "#!/bin/sh\necho 'fixture kernel refused namespaces' >&2\nexit 1\n")
             with self.assertRaisesRegex(WorkflowError, "isolation is unavailable: fixture kernel refused namespaces"):
                 self.run_copilot()
@@ -322,18 +313,35 @@ echo 'synthetic malformed response'
         self.assertIn("private", wrapped)
         self.assertEqual([str(selected), str(self.policy.parent), str(self.home), "--", "/bin/true"], wrapped[-5:])
 
-    def test_invalid_binding_and_selected_directory_fail_closed(self):
-        binding, root = self.bind_policies()
-        selected = root / "sandbox"
-        binding.chmod(0o666)
+    def test_writable_binding_fails_closed(self):
+        binding, _ = self.bind_policies()
+        binding.chmod(0o620)
         with self.assertRaisesRegex(WorkflowError, "protected regular file"):
             copilot_runner.project_policy_directory(host_mode=False)
-        binding.chmod(0o600)
-        (selected / "extra.json").touch()
+
+    def test_malformed_binding_fails_closed(self):
+        binding, _ = self.bind_policies()
+        binding.write_text("relative-policy-root\n")
+        with self.assertRaisesRegex(WorkflowError, "Copilot policy root must be a canonical absolute path"):
+            copilot_runner.project_policy_directory(host_mode=False)
+
+    def test_selected_policy_directory_with_extra_file_fails_closed(self):
+        _, root = self.bind_policies()
+        (root / "sandbox" / "extra.json").touch(mode=0o600)
         with self.assertRaisesRegex(WorkflowError, "Expected only managed-settings.json"):
             copilot_runner.project_policy_directory(host_mode=False)
-        binding.unlink()
-        binding.symlink_to(self.root / "missing")
+
+    def test_writable_selected_policy_directory_fails_closed(self):
+        _, root = self.bind_policies()
+        (root / "sandbox").chmod(0o775)
+        with self.assertRaisesRegex(
+                WorkflowError, "Expected a root-owned policy path protected from group and other writes"):
+            copilot_runner.project_policy_directory(host_mode=False)
+
+    def test_symlink_binding_fails_closed(self):
+        binding, _ = self.bind_policies()
+        target = binding.rename(binding.with_name("selector-target"))
+        binding.symlink_to(target)
         with self.assertRaisesRegex(WorkflowError, "Invalid deployment Copilot policy binding"):
             copilot_runner.project_policy_directory(host_mode=False)
 
@@ -362,6 +370,7 @@ echo 'synthetic malformed response'
         self.assertEqual(result, json.loads((self.run_dir / "worker-response.json").read_text()))
 
     def test_card_unsafe_mode_passes_environment_and_uses_structured_response(self):
+        device_policy = self.policy.read_text()
         self.policy.unlink()
         self.executable("copilot", f"""#!{sys.executable}
 import json
@@ -402,7 +411,8 @@ print(json.dumps({{"type": "assistant.message", "data": {{"content": content}}}}
                 self.workspace, "", "model", self.run_dir, lease, **arguments)
             self.assertEqual("  Line one\nLine two.  ", result["reason"])
             self.assertEqual(result, json.loads(raw))
-            self.policy.write_text('{"sandbox":{"enabled":true,"allowBypass":false}}')
+            self.policy.write_text(device_policy)
+            self.policy.chmod(0o644)
             with self.assertRaisesRegex(WorkflowError, "requires sandboxing"):
                 copilot_runner.run_copilot(self.workspace, "", "model", self.run_dir, lease, **arguments)
 
@@ -697,13 +707,14 @@ exit 1
 """)
         with self.assertRaisesRegex(WorkflowError, "authentication failed. Check COPILOT_GITHUB_TOKEN"):
             self.run_copilot()
+        self.assertIn("Authentication failed: fixture token rejected", (self.run_dir / "copilot.log").read_text())
 
     def test_refuses_to_launch_without_a_valid_device_policy(self):
-        for contents in (None, "[]", '{"sandbox":{"enabled":true,"allowBypass":false}}',
+        for contents in ("[]", '{"sandbox":{"enabled":true,"allowBypass":false}}',
                          '{"sandbox":{"enabled":true,"failIfUnavailable":"true","allowBypass":false}}',
                          '{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowBypass":true}}',
                          '{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowBypass":false},'
-                         '"invalid":NaN}'):
+                         '"invalid":NaN}', None):
             with self.subTest(contents=contents):
                 if contents is None:
                     self.policy.unlink()
