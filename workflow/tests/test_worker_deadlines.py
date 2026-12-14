@@ -193,6 +193,16 @@ class DeadlineContinuationTest(unittest.TestCase):
                 with self.subTest(provider=provider, stop=stop):
                     self.continue_worker(provider, stop=stop)
 
+    def test_explicit_codex_restart_can_get_a_fresh_budget_on_the_same_saved_checkout(self):
+        clock = InjectedClock()
+        clock.now = 2500
+        workspace = Path("/synthetic-checkout")
+        checkpoint = {"context": ["old"], "workspace": [str(workspace)], "state": "exhausted", "expires": clock.time() - 10}
+        with patch.object(worker, "time", clock), patch.object(worker_contract, "time", clock), \
+                patch.object(worker, "workspace_identity", return_value=[str(workspace)]):
+            budget, _ = worker.deadline_budget(checkpoint, ["new"], workspace, restarting=True)
+            self.assertEqual(2400, budget.remaining())
+
     def continue_worker(self, provider, stop=None, published_before_timeout=True):
         with TemporaryDirectory() as temporary, ExitStack() as stack:
             root = Path(temporary).resolve()

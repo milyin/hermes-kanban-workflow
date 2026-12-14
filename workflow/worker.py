@@ -375,10 +375,11 @@ def deadline_budget(checkpoint, context, workspace, restarting):
     absolute, startup, idle = worker_limits()
     expires = time.time() + absolute
     if checkpoint:
-        if (restarting or checkpoint["context"] != context or checkpoint["workspace"] is None
+        if ((not restarting and checkpoint["context"] != context) or checkpoint["workspace"] is None
                 or checkpoint["workspace"] != workspace_identity(workspace)):
             raise WorkflowError("Worker settings, named links, or the workspace changed since the saved deadline. "
                                 "Reconcile the checkout and publication before continuing.")
+    if checkpoint and not restarting:
         if checkpoint["state"] == "cancelled":
             raise WorkflowError("The continuation was explicitly cancelled. Inspect its saved checkout and session.")
         expires = min(expires, checkpoint["expires"])
@@ -459,10 +460,10 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                 save(directory / COPILOT_RUN, {**previous, "run_id": args.run_id, "host_mode": host_mode})
         else:
             budget, expires = deadline_budget(checkpoint, recovery_context, workspace, restarting)
-            recovering = checkpoint is not None and checkpoint["state"] == "timeout"
-            continuing = recovering or bool(checkpoint and checkpoint.get("continued"))
+            recovering = checkpoint is not None and (restarting or checkpoint["state"] == "timeout")
+            continuing = bool(checkpoint and not restarting and (recovering or checkpoint.get("continued")))
             history = directory / COPILOT_HISTORY
-            session = checkpoint.get("session_id") if recovering else None
+            session = checkpoint.get("session_id") if recovering and not restarting else None
             copilot_id = ((continuation or {}).get("session_id") or session) if agent == "copilot" else None
             session_id = UUID(copilot_id) if copilot_id else uuid4()
             if recovering and session and agent == "codex" and (thread or {}).get("thread_id") != session:

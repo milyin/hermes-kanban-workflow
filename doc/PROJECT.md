@@ -237,6 +237,8 @@ The worker stops its owned provider on a deadline and keeps the checkout and any
 
 A saved verified publication uses the existing handoff recovery route. With no verified receipt, the continuation reads the current links and checks the saved branches for matching GitHub PRs, then reconciles linked discussions and durable evidence before making external writes. It reuses any existing publication and requests independent review through the usual handoff.
 
+An explicitly authorized Codex session restart on the same saved checkout starts a new budget after the existing restart workflow checks for a pending publication. It still reconciles the remote evidence before resuming the task.
+
 ### Set up managed Copilot
 
 Install GitHub Copilot CLI 1.0.124 or later and make it available on the Hermes gateway's PATH. The gateway host must support Linux user namespaces and bubblewrap. For a project with outbound tool networking enabled, also install `slirp4netns`, `unshare`, `nsenter`, `iptables`, `ip6tables`, and the corresponding restore binaries, and make `/dev/net/tun` accessible to the gateway user. [GitHub Copilot sandbox requirements](https://docs.github.com/en/copilot/concepts/security-governance-and-network-settings/about-cloud-and-local-sandboxes)
