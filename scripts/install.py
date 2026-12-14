@@ -24,6 +24,7 @@ from github_app_setup import (PROJECT_KEY, configure_github_app, read_project_co
                               validate_private_key, validate_project_config)
 from hermes_dashboard import (PORT_ENV, DashboardPortInUse, dashboard_running, parse_port,
                               read_dashboard_settings, ssh_defaults)
+from install_progress import InstallStageError, failure_cause, matching_failures, progress, run_stage
 
 
 from deployment import (BOARD_SLUG, UNINSTALLED, board_database, configured_board, deployment_home, environment,
@@ -87,10 +88,12 @@ def check_prerequisites(root):
 
 
 def probe(env, *command):
-    result = subprocess.run(command, env=env, text=True, stdout=subprocess.PIPE,
+    result = subprocess.run(command, env=env, text=True, errors="replace", stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     if result.returncode:
-        raise RuntimeError(f"{shlex.join(command)} failed:\n{result.stdout.strip()}")
+        cause = failure_cause(matching_failures(result.stdout.encode()),
+                              "Check the installed command's prerequisites and configuration.")
+        raise InstallStageError(shlex.join(command), result.returncode, cause)
     return result.stdout
 
 
@@ -249,13 +252,13 @@ def save_settings(settings_file, settings):
             temp.unlink(missing_ok=True)
 
 
-def refresh_workflow(root, env, models=None, codex_model=None):
+def refresh_workflow(root, env, models=None, codex_model=None, *, verbose=False):
     home = deployment_home(root)
     venv_python = home / "workflow-venv" / "bin" / "python"
     if not venv_python.is_file():
         raise ValueError(f"Workflow Python is missing at {venv_python}. Run ./install.sh init.")
     if subprocess.run([str(venv_python), "-c", "import markdown_it"], env=env, capture_output=True).returncode:
-        install_workflow_requirements(venv_python, env)
+        install_workflow_requirements(venv_python, env, verbose=verbose)
         load_workflow_site(home)
     command = [str(venv_python), str(TEMPLATE / "workflow" / "kanban.py"), "install"]
     if models is None:
@@ -267,21 +270,32 @@ def refresh_workflow(root, env, models=None, codex_model=None):
     subprocess.run(command, cwd=root, env=env, check=True)
 
 
-def initialize_workflow(root, env):
+def initialize_workflow(root, env, *, verbose=False):
     home = deployment_home(root)
-    subprocess.run(["hermes", "-p", "default", "pm", "install"], cwd=root, env=env, check=True)
+    run_stage(
+        "Installing Hermes runtime dependencies", f"in {home}",
+        ["hermes", "-p", "default", "pm", "install"], cwd=root, env=env, verbose=verbose,
+        fallback="Check Hermes package manager prerequisites and access to its package sources.",
+    )
     venv = home / "workflow-venv"
     venv_python = venv / "bin" / "python"
     if not venv_python.is_file():
-        subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
-    install_workflow_requirements(venv_python, env)
+        run_stage(
+            "Creating the workflow Python environment", f"at {venv}",
+            [sys.executable, "-m", "venv", str(venv)], verbose=verbose,
+            fallback="Check Python venv support and write permissions.",
+        )
+    else:
+        progress(f"Using the existing workflow Python environment at {venv}.")
+    install_workflow_requirements(venv_python, env, verbose=verbose)
     load_workflow_site(home)
 
 
-def install_workflow_requirements(venv_python, env):
-    subprocess.run(
+def install_workflow_requirements(venv_python, env, *, verbose=False):
+    run_stage(
+        "Installing workflow Python dependencies", f"in {venv_python.parents[1]}",
         [str(venv_python), "-m", "pip", "install", "-r", str(TEMPLATE / "workflow" / "requirements.txt")],
-        env=env, check=True,
+        env=env, verbose=verbose, fallback="Check the workflow requirements and access to the package index.",
     )
 
 
@@ -617,8 +631,7 @@ def configure_workprompts(root, home, new_checkout=None):
 
 
 def select_github_app(home):
-    print("The deployment GitHub App supplies the bot identity for later managed GitHub commands. "
-          "Initial project checkout and synchronization use the Git access already configured for setup.")
+    print("Bootstrap uses existing Git access. The deployment GitHub App supplies the bot identity for later commands.")
     try:
         current = read_project_config(home)
     except (OSError, ValueError) as error:
@@ -737,13 +750,11 @@ def configure_cron_jobs(root):
 def configure_field_service(home, non_interactive, requested):
     settings = directions(home)
     if not non_interactive:
-        print("Field Service draft publication and installation updates are independent choices. Both start off.")
-        print(f"Publication opens or updates a draft for independent review in {PUBLICATION_REPOSITORY} "
-              "from a shareable workflow change. It requires the deployment App's Contents and Pull requests "
-              "write grants, plus Contents write on the policy repository if it has pending commits to publish.")
-        print("Installation stages changes on current shared upstream and replays local edits. "
-              "When required behavior verification is missing or fails, Field Service saves the snapshot "
-              "and pauses with the installed version intact.")
+        print("Field Service publication and installation are independent. Both start off.")
+        print(f"Shareable changes go to draft PRs in {PUBLICATION_REPOSITORY} for independent review. "
+              "The App needs Contents and Pull requests write grants, plus Contents write for pending policy commits.")
+        print("Installation stages on current shared upstream and replays local edits. "
+              "If required behavior checks are missing or fail, Field Service saves a snapshot and keeps the installed version.")
         for direction, label in (("upstream", "Publish Field Service drafts to shared upstream"),
                                  ("downstream", "Install Field Service updates here")):
             if direction in requested:
@@ -794,17 +805,15 @@ def review_project_workflow(home, checkout, *, interactive):
     print(f"Project workflow policy repository — {policy}")
     print(f"Starting branch — {starting}")
     print(f"Installation branch — {branch}")
-    print(f"The shared workflow comes from {PUBLICATION_REPOSITORY}. "
-          "Cards use the code repositories and branches listed in the policy checkout's repositories.yaml.")
-    print("Setup commits missing policy defaults on the installation branch. "
-          "The optional App wizard can commit public App settings there too.")
+    print(f"Shared workflow source — {PUBLICATION_REPOSITORY}")
+    print("Card code repositories and branches come from the policy checkout's repositories.yaml.")
+    print("Setup commits missing policy defaults and any public App settings you save on the installation branch.")
     if repository:
-        print(f"Setup can push any pending commits to {branch} in {repository}. "
-              "Git uses its existing bootstrap credentials before the deployment App is set up.")
+        print(f"Setup can push pending commits to {branch} in {repository} using existing Git access.", flush=True)
         if interactive and not ask("Allow setup to sync and publish this policy branch (yes/no)", "no", yes_no):
             raise ProjectPublicationCancelled
     else:
-        print("The policy commits stay local. Setup makes no project push.")
+        print("The policy commits stay local. Setup makes no project push.", flush=True)
 
 
 def prepare_workflow_branch(home, checkout):
@@ -816,7 +825,7 @@ def prepare_workflow_branch(home, checkout):
     initialize(checkout, sandbox_policy=default_sandbox_policy())
     with edit_lock(checkout):
         sync_project_branch(checkout)
-    print(f"Project workflow branch: {branch}")
+    progress(f"Project workflow branch: {branch}")
 
 
 def setup_settings(home, env, non_interactive):
@@ -836,6 +845,7 @@ def setup_settings(home, env, non_interactive):
 
 def install(root, mode, non_interactive, *, workprompts=None, field_service=None, approve_command=None, args=None):
     home = deployment_home(root)
+    verbose = getattr(args, "verbose", False)
     require_dedicated_install_parent(home)
     if mode == "check":
         if uninstall_marker(home) is not None:
@@ -878,18 +888,20 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
                 return
             if installed and installed != revision(TEMPLATE):
                 raise ValueError("Field Service has pending workflow changes. Apply them downstream before rerunning setup.")
-            current_checkout = registered_repository(home)
-            if args is not None and current_checkout is None:
+            registered = registered_repository(home)
+            if args is not None and registered is None:
                 workprompts, _ = select_project_workflow(args, root, interactive=not non_interactive)
             elif supplied_repo:
                 raise ValueError("Repository and branch flags are for fresh init. Existing deployments keep their workflow.")
-            project = current_checkout or workprompts
+            elif registered is not None:
+                progress(f"Using the existing project workflow repository at {registered}.")
+            project = registered or workprompts
             if project is not None:
                 review_project_workflow(home, project, interactive=not non_interactive)
             if workprompts is not None:
                 write_runtime_text(pending, "pending\n")
             env = check_prerequisites(root)
-            initialize_workflow(root, env)
+            initialize_workflow(root, env, verbose=verbose)
             check_hermes_features(env)
         else:
             check_managed_runtime(home)
@@ -917,12 +929,12 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
                 from project_setup import select_initial_workers
 
                 select_initial_workers(home, checkout, ask, yes_no)
-            refresh_workflow(root, env, models, codex_model)
+            refresh_workflow(root, env, models, codex_model, verbose=verbose)
             configure_approvals(root, approvals)
             if not settings_file.is_file() or read_dashboard_settings(settings_file) != settings:
                 save_settings(settings_file, settings)
         else:
-            refresh_workflow(root, env)
+            refresh_workflow(root, env, verbose=verbose)
             reconcile_upgrade(root, home, approve_command=approve_command)
         launcher = install_root_launcher(home)
         for script in ROOT_LAUNCHERS[1:]:
@@ -966,8 +978,8 @@ def select_project_workflow(args, root, *, interactive):
     source, branch = args.workflow_repo, args.workflow_branch
     if interactive:
         if source is None:
-            print("Choose where this installation gets its project policy, prompts, and memory. "
-                  "Cards get their code targets from that policy checkout's repositories.yaml.")
+            print("Choose the repository for project policy, prompts, and memory. "
+                  "Its repositories.yaml lists the code targets.")
             source = ask("Project workflow policy repository (GitHub owner/repo or URL, Enter for local Git)", "",
                          lambda value: github_clone_url(value) if value else "")
         if branch is None:
@@ -978,8 +990,9 @@ def select_project_workflow(args, root, *, interactive):
     destination = workprompts_destination(root, TEMPLATE)
     if destination.is_dir() and project_branch(destination):
         destination_state(destination, github_clone_url(source) if source else None)
+        progress(f"Using the existing project workflow repository at {destination}.")
     else:
-        acquire_workprompts(destination, source or None, branch)
+        acquire_workprompts(destination, source or None, branch, verbose=getattr(args, "verbose", False))
     return destination, branch
 
 
@@ -993,6 +1006,8 @@ def main(argv=None):
     parser.add_argument("--copilot-worker", type=profile_name, action="append", default=[],
                         help="enable Copilot with its default model for this named profile during init (repeatable)")
     parser.add_argument("--non-interactive", action="store_true", help="use defaults for new settings")
+    parser.add_argument("--verbose", action="store_true", default=os.environ.get("HERMES_INSTALL_VERBOSE") == "1",
+                        help="show sanitized transfer and installation diagnostics")
     add_upgrade_options(parser)
     argv = list(sys.argv[1:] if argv is None else argv)
     # The updater running during the first refresh may still pass its previous positional path.
@@ -1028,7 +1043,9 @@ def main(argv=None):
             raise ValueError(f"Finish the interrupted setup with ./install.sh init at {root} first")
         if args.mode == "update" and not os.environ.get("HERMES_TEMPLATE_UPDATE_COMMIT"):
             launcher = home / "kanban-workflow/update.sh"
-            return subprocess.run([str(launcher), "--deployment-root", str(root), *approval_args(args.approve_command)], cwd=root).returncode
+            env = {**os.environ, "HERMES_INSTALL_VERBOSE": "1"} if args.verbose else None
+            return subprocess.run([str(launcher), "--deployment-root", str(root), *approval_args(args.approve_command)],
+                                  cwd=root, env=env).returncode
         interactive = not args.non_interactive and sys.stdin.isatty()
         supplied = args.workflow_repo is not None or args.workflow_branch is not None
         if supplied and args.mode != "init":
@@ -1045,6 +1062,9 @@ def main(argv=None):
     except (EOFError, KeyboardInterrupt):
         print("\nInstallation cancelled.", file=sys.stderr)
         return 1
+    except InstallStageError as error:
+        print(f"Installation failed: {error}", file=sys.stderr)
+        return error.status
     except (OSError, RuntimeError, ValueError, sqlite3.Error, subprocess.CalledProcessError) as error:
         print(f"Installation failed: {error}", file=sys.stderr)
         return 1

@@ -111,7 +111,7 @@ class UninstallTest(unittest.TestCase):
                 patch.object(install, "prepare_workflow_branch"), patch.object(install, "configure_field_service"), \
                 patch.object(install, "project_repositories"), patch.object(install, "prepare_board", return_value="default"), \
                 patch.object(install, "setup_settings", return_value=({"HERMES_DASHBOARD_ACCESS": "local"}, {}, "fixture")), \
-                patch.object(install, "refresh_workflow", side_effect=lambda *args: self.simulated_setup()), \
+                patch.object(install, "refresh_workflow", side_effect=lambda *args, **kwargs: self.simulated_setup()), \
                 patch.object(install, "configure_cron_jobs"), patch.object(install, "configure_native_dispatch"), \
                 patch.object(install, "configure_approvals"), patch.object(install, "protect_if_deployed"):
             self.cli("init", "--non-interactive")

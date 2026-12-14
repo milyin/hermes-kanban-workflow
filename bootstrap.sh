@@ -23,12 +23,48 @@ cleanup() {
 }
 
 clone_template() {
-    local parent=$1 template=$2 ref=$3
+    local parent=$1 template=$2 ref=$3 report cause status
     local GIT_TERMINAL_PROMPT=0
     export GIT_TERMINAL_PROMPT
+    printf 'Cloning the shared workflow template into %s.\n' "$template" >&2
     staging=$(mktemp -d "$parent/.hermes-template.XXXXXXXX")
-    git -c core.hooksPath=/dev/null clone --no-tags --single-branch --branch "$ref" -- \
-        "$repository" "$staging/checkout" </dev/null
+    # This script runs before the installer is available. Report only fixed
+    # diagnostics from Git output, which can include credential-bearing URLs.
+    if report=$(LC_ALL=C git -c core.hooksPath=/dev/null clone --no-tags --single-branch --branch "$ref" -- \
+        "$repository" "$staging/checkout" </dev/null 2>&1 | LC_ALL=C awk '
+        {
+            line = tolower($0)
+            if (line ~ /remote branch .* not found|could not find remote branch/) branch = 1
+            if (line ~ /authentication failed|permission denied \(publickey|could not read (username|password)|repository not found|access denied|returned error: (401|403)/) access = 1
+            if (line ~ /could not resolve|failed to connect|connection (reset|timed out|refused)/) network = 1
+            if (line ~ /ssl certificate|certificate verification/) tls = 1
+            if (line ~ /no space left on device|disk quota exceeded/) space = 1
+            if (line ~ /permission denied|read-only file system/) permission = 1
+        }
+        END {
+            if (branch) cause = "The selected branch was not found. Check --ref."
+            else if (access) cause = "Check access to the shared workflow repository."
+            else if (tls) cause = "Check Git TLS certificates and proxy settings."
+            else if (network) cause = "Check the network connection and Git proxy settings."
+            else if (space) cause = "Free space in the installation directory."
+            else if (permission) cause = "Check write permissions in the installation directory."
+            else cause = "Check Git access and write permissions in the installation directory."
+            print cause
+            printf "%d output records withheld", NR
+        }'); then
+        status=0
+    else
+        status=$?
+    fi
+    if [[ ${HERMES_INSTALL_VERBOSE:-0} == 1 ]]; then
+        printf '  Shared template git clone exited with status %s (%s).\n' "$status" "${report#*$'\n'}" >&2
+    fi
+    if (( status != 0 )); then
+        cause=${report%%$'\n'*}
+        printf 'Bootstrap failed: shared workflow template clone exited with status %s. %s\n' \
+            "$status" "${cause:-Check Git access and the installation directory.}" >&2
+        return "$status"
+    fi
     mkdir -- "$template" || fail "The template path appeared during download: $template"
     reserved=$template
     python3 -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$staging/checkout" "$template"
@@ -127,14 +163,18 @@ main() {
                 non_interactive=true
                 installer_args+=("$1")
                 shift ;;
+            --verbose)
+                export HERMES_INSTALL_VERBOSE=1
+                shift ;;
             --parent|--ref)
                 [[ $# -ge 2 && -n $2 ]] || fail "$1 requires a value"
                 if [[ $1 == --parent ]]; then parent=$2; else ref=$2; fi
                 shift 2 ;;
             -h|--help)
                 printf '%s\n' \
-                    "Usage: bootstrap.sh [--non-interactive] [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH] [--enable-field-service-upstream] [--enable-field-service-downstream] [--copilot-worker PROFILE]" \
-                    "Use --parent with --non-interactive. For a fresh project, pass --workflow-repo '' for local Git."
+                    "Usage: bootstrap.sh [--non-interactive] [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH] [--enable-field-service-upstream] [--enable-field-service-downstream] [--copilot-worker PROFILE] [--verbose]" \
+                    "Use --parent with --non-interactive. For a fresh project, pass --workflow-repo '' for local Git." \
+                    "Use --verbose for sanitized transfer and installation diagnostics."
                 return ;;
             *) fail "Unknown option: $1" ;;
         esac
@@ -191,6 +231,7 @@ main() {
     mkdir -p -- "${template%/*}"
     if [[ -e $template || -L $template ]]; then
         validate_checkout "$template"
+        printf 'Using the existing shared workflow template at %s.\n' "$template" >&2
     elif [[ -e $legacy || -L $legacy ]]; then
         migrate_checkout "$legacy" "$template" "$parent"
     elif [[ -f "${template%/*}/workprompts-root" ]]; then

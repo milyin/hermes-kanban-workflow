@@ -23,6 +23,49 @@ LEGACY_TEMPLATE = ".hermes-kanban-workflow"
 OLD_TEMPLATE = "HERMES_KANBAN_TEMPLATE"
 
 
+def run_piped_bootstrap(directory, env, args, answers):
+    child, terminal = pty.fork()
+    if child == 0:
+        os.chdir(directory)
+        os.execvpe("bash", ["bash", "-c", 'set -o pipefail; cat "$BOOTSTRAP_SCRIPT" | bash -s -- "$@"',
+                            "bootstrap-test", *map(str, args)], env)
+    output = bytearray()
+    responses = iter(answers)
+    answer = next(responses, None)
+    matched = 0
+    deadline = time.monotonic() + 15
+    try:
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([terminal], [], [], max(0, deadline - time.monotonic()))
+            if not ready:
+                break
+            try:
+                data = os.read(terminal, 4096)
+            except OSError as exc:
+                if exc.errno != errno.EIO:
+                    raise
+                break
+            if not data:
+                break
+            output.extend(data)
+            if answer is not None:
+                marker, response = answer
+                position = output.find(marker.encode(), matched)
+                if position >= 0:
+                    matched = position + len(marker)
+                    os.write(terminal, f"{response}\n".encode())
+                    answer = next(responses, None)
+        if time.monotonic() >= deadline:
+            try:
+                os.killpg(child, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    finally:
+        os.close(terminal)
+        _, status = os.waitpid(child, 0)
+    return os.waitstatus_to_exitcode(status), output.decode(errors="replace")
+
+
 class BootstrapTest(unittest.TestCase):
     def setUp(self):
         area = tempfile.TemporaryDirectory()
@@ -77,46 +120,10 @@ class BootstrapTest(unittest.TestCase):
         self.git(self.remote, "commit", "-m", message)
 
     def run_bootstrap(self, *args, parent_input=None):
-        child, terminal = pty.fork()
-        if child == 0:
-            os.chdir(self.area)
-            os.execvpe("bash", ["bash", "-c", 'cat "$BOOTSTRAP_SCRIPT" | bash -s -- "$@"',
-                                "bootstrap-test", *map(str, args)], self.env)
-        output = bytearray()
-        responses = iter(parent_input if isinstance(parent_input, list) else
-                         [] if parent_input is None else [parent_input])
-        prompts_answered = 0
-        deadline = time.monotonic() + 15
-        try:
-            while time.monotonic() < deadline:
-                ready, _, _ = select.select([terminal], [], [], max(0, deadline - time.monotonic()))
-                if not ready:
-                    break
-                try:
-                    data = os.read(terminal, 4096)
-                except OSError as exc:
-                    if exc.errno != errno.EIO:
-                        raise
-                    data = b""
-                if not data:
-                    break
-                output.extend(data)
-                if output.count(b"Installation directory > ") > prompts_answered:
-                    prompts_answered += 1
-                    response = next(responses, None)
-                    if response is not None:
-                        os.write(terminal, f"{response}\n".encode())
-            else:
-                os.kill(child, signal.SIGKILL)
-            if time.monotonic() >= deadline:
-                try:
-                    os.kill(child, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-        finally:
-            os.close(terminal)
-            _, status = os.waitpid(child, 0)
-        return os.waitstatus_to_exitcode(status), output.decode(errors="replace")
+        responses = (parent_input if isinstance(parent_input, list) else
+                     [] if parent_input is None else [parent_input])
+        return run_piped_bootstrap(self.area, self.env, args,
+                                   [("Installation directory > ", response) for response in responses])
 
     def test_pipe_prompts_and_hands_interactive_terminal_to_selected_parent(self):
         parent = self.area / "a new parent"
@@ -371,6 +378,7 @@ class BootstrapTest(unittest.TestCase):
         missing = self.area / "missing"
         code, output = self.run_bootstrap("--parent", missing, "--ref", "nonexistent")
         self.assertNotEqual(code, 0, output)
+        self.assertIn("The selected branch was not found. Check --ref.", output)
         self.assertFalse((missing / TEMPLATE).exists())
         self.assertFalse(list(missing.glob(".hermes-template.*")))
 

@@ -74,7 +74,7 @@ class CommandApprovalsTest(unittest.TestCase):
             self.assertTrue(capture)
             self.set_allowlist(profile, json.loads(args[3]))
 
-    def refresh(self, root, env, models=None, model=None):
+    def refresh(self, root, env, models=None, model=None, *, verbose=False):
         def command(argv, *, env):
             if argv[1:3] == ["profile", "install"]:
                 source = Path(argv[3])

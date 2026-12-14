@@ -54,7 +54,7 @@ class InstallerWizardTest(unittest.TestCase):
         self.assertEqual(self.root / ".hermes-kanban-project-workflow", checkout_path)
         self.assertEqual("main", branch)
         self.assertEqual(2, prompt.call_count)
-        acquire.assert_called_once_with(checkout_path, "https://github.com/example/prompts.git", "main")
+        acquire.assert_called_once_with(checkout_path, "https://github.com/example/prompts.git", "main", verbose=False)
 
     def test_unattended_blank_workflow_creates_only_local_workflow_checkout(self):
         args = SimpleNamespace(workflow_repo="", workflow_branch="project/experiment")
@@ -71,7 +71,7 @@ class InstallerWizardTest(unittest.TestCase):
         git(self.root, "init", "-b", "main", str(workflow))
 
         def check_features(probe_env):
-            initialize.assert_called_once_with(self.root, probe_env)
+            initialize.assert_called_once_with(self.root, probe_env, verbose=False)
 
         with patch.object(install, "check_prerequisites", return_value=env), \
                 patch.object(install, "initialize_workflow") as initialize, \
