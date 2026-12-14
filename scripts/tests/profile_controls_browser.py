@@ -319,6 +319,9 @@ def field_checks(browser, base, token, home, fixture):
     assert not git(remote, "for-each-ref", "refs/heads/hermes-local")
 
     browser.expect("Conflicting files (1)")
+    browser.expect("Prepare a candidate after a squash landing")
+    assert browser.evaluate("document.querySelector('[aria-label=\"Field Service conflict\"] "
+                            "a[href$=\"#prepare-a-candidate-after-a-squash-landing\"]') !== null")
     incident = api()["incident"]
     operation(base, None, url + "/reconcile", method="POST", status=401, data={"incident": incident["id"]})
     browser.click("Prepare with Field Service")

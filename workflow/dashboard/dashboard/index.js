@@ -755,6 +755,9 @@
           h("p", { className: "break-all text-sm" }, "Paused reconciliation between ",
             h("code", null, state.incident.local), " and ", h("code", null, state.incident.incoming)),
           h(ChangedPaths, { label: "Conflicting files", data: state.incident.files }),
+          h("a", { className: historyLink,
+            href: "https://github.com/milyin/hermes-kanban-workflow/blob/main/doc/PROJECT.md#prepare-a-candidate-after-a-squash-landing" },
+            "Prepare a candidate after a squash landing"),
           state.incident.problem && h("p", { role: "alert" }, state.incident.problem),
           state.incident.candidate
             ? h(SDK.React.Fragment, null,

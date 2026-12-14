@@ -291,6 +291,30 @@ Shared workflow code is installed under `.hermes-local/kanban-workflow/code/`. F
 
 To migrate an older installation with a separate shared workflow checkout, run the bootstrap again and select the existing installation directory. The bootstrap preserves the existing checkout history while moving it into the runtime. Future setup runs reuse the checkout. Field Service handles subsequent updates.
 
+### Prepare a candidate after a squash landing
+
+If the installed source still conflicts after a reviewed reconciliation was squash-merged, open **Prepare a candidate after a squash landing** in the conflict panel. The command below uses the original independent approval and the reviewed and landed Git trees to prepare a candidate. Get the local commit from the Field Service page or maintenance output. Work from a disposable copy or backup of the clean installed **source** checkout at that exact commit. Confirm the snapshot represents the managed files at capture time. A Git bundle does not capture uncommitted changes or edits that Field Service has yet to capture.
+
+In a checkout of this repository, use Git with `git merge-tree --write-tree` support and a signed-in `gh` with `gh api --paginate --slurp` support. Record the upstream GitHub repository and branch, the reconciliation PR number, the independent maintainer's GitHub review ID, and the full installed, reviewed and landed commit IDs. Use the original PR’s squash commit as the landing even if upstream has advanced. The review ID is the numeric suffix of the approval's `#pullrequestreview-…` link.
+
+```bash
+reconciliation_dir=$(mktemp -d)
+git -C "$disposable_source" bundle create "$reconciliation_dir/installed.bundle" HEAD
+python3 scripts/prepare_field_service_reconciliation.py \
+  --repository "$upstream_repository" --branch "$upstream_branch" \
+  --pr "$reconciliation_pr" --review "$approval_id" \
+  --installed "$installed_sha" --reviewed "$reviewed_sha" --landed "$landed_sha" \
+  --snapshot "$reconciliation_dir/installed.bundle" --output "$reconciliation_dir/candidate.bundle"
+```
+
+The command checks the exact head, landing and approval against GitHub and checks that the landing is in the fetched upstream history. The approval must predate the landing. At preparation time, GitHub must report effective Write access or higher for the approving account on the upstream repository. The command stops if the permission lookup is unavailable. The [GitHub repository permissions API](https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user) requires repository Metadata read access for fine-grained tokens.
+
+The command confirms the original conflict against the landing and requires the installed commit to merge cleanly with the reviewed head, producing the exact tree of both the review and the landing. A different tree, uncovered change or real conflict stops preparation and leaves the relevant Git diagnostics visible. Use ordinary reconciliation for conflicts that still need a content decision.
+
+On success, the command prints the candidate commit, its two parents in order (installed, landed), the tree, the upstream tip tested and the approval link. The bundle contains the candidate commit and requires the installed and landed histories. Keep both bundles in the authorized review workspace. In a separate disposable Git repository containing both histories, the independent reviewer can run `git bundle verify`, fetch `refs/heads/field-service-candidate` from the candidate bundle, and inspect `git show -s --format='%H %P %T' FETCH_HEAD`. Check `git merge-tree --write-tree FETCH_HEAD UPSTREAM_TIP` against the tree of the current upstream tip.
+
+Preparation and review operate on the snapshot and candidate. Applying the candidate to an installation requires separate operator authorization. Before that operation, verify that the installed commit and managed files still match the snapshot and recheck the candidate against the current upstream tip.
+
 ### Switch an existing board to scratch cards
 
 Before updating, copy any repository and branch rules the project still uses into the workflow checkout's `repositories.yaml` and commit them. For a board with a custom slug, set `board` in the same checkout's `board.yaml`. Stop the gateway and settle outstanding worktree cards. The updater converts queued worktree cards that have no checkout. If an unfinished card has a checkout, the update stops and lists the affected cards so you can finish or preserve their work first.
