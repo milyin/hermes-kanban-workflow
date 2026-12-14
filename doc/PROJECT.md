@@ -299,6 +299,14 @@ Put a protected executable at `.hermes-local/kanban-workflow/field-service-verif
 
 For terminal preparation, clone the managed source into a separate checkout and check out the incident's exact upstream commit. Inspect the captured edits and the incoming implementation. Record which requirements upstream absorbs, which you adapt, and which you retain. Commit the shareable adaptations in that checkout and review the diff from the pinned upstream commit. Once authorized to apply, run `./update.sh --reconcile-from "$staging_checkout"` from the deployment directory. The updater verifies the committed candidate again in a clean stage, checks the incident's snapshot against the current installation, and reports when upstream has advanced. When upstream already provides every requirement, use its commit as the candidate. A matching source tree produces no draft.
 
+For independent regression verification, use a disposable checkout of the exact PR head. Fetch `main` and `refs/pull/129/head` over the normal configured Git route first so the two pinned replay commits are available locally. Run the fixture with the absolute path of the workflow venv interpreter.
+
+```bash
+"$workflow_python" -IB scripts/tests/verify_field_service_reconciliation.py
+```
+
+The fixture runs the updater suite, the pinned #160 replay, and the Field Service tests in order. It uses system Git with file-only transport, a temporary home, and only the selected interpreter's dependencies. Each step is bounded and names the test in progress. A failing step reports recent child commands and available stacks, then stops the run. Use the normal configured Git route for remote operations.
+
 ### Prepare a candidate after a squash landing
 
 The following standalone procedure remains available for examining legacy reconciliation evidence from a reviewed squash landing.

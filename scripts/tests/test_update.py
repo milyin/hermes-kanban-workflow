@@ -94,12 +94,13 @@ class TemplateUpdateTest(unittest.TestCase):
         for directory, _, _ in os.walk(self.template):
             Path(directory).chmod(0o700)
 
-    def git(self, directory, *args):
+    def git(self, directory, *args, bare=False):
+        location = ("--git-dir", str(directory)) if bare else ("-C", str(directory))
         return subprocess.check_output(
-            ["git", "-C", str(directory), "-c", "user.name=Update Test",
+            ["git", *location, "-c", "user.name=Update Test",
              "-c", "user.email=update@example.invalid", "-c", "commit.gpgsign=false",
              "-c", "core.hooksPath=/dev/null", *args],
-            stderr=subprocess.DEVNULL, text=True,
+            stderr=subprocess.PIPE, text=True, timeout=15,
         ).strip()
 
     def commit(self, title):
@@ -114,21 +115,21 @@ class TemplateUpdateTest(unittest.TestCase):
         self.git(self.area, "clone", "--bare", self.source, remote)
         branch = "hermes-local/receipt"
         ref = f"refs/heads/{branch}"
-        self.git(remote, "update-ref", ref, self.old)
+        self.git(remote, "update-ref", ref, self.old, bare=True)
 
         def send(*arguments):
             return self.git(self.template, *arguments)
 
         with self.assertRaises(PublicationRefChanged):
             push_publication_ref(self.template, send, str(remote), branch, self.old, None)
-        self.assertEqual(self.old, self.git(remote, "rev-parse", ref))
+        self.assertEqual(self.old, self.git(remote, "rev-parse", ref, bare=True))
         tree = self.git(self.template, "rev-parse", "HEAD^{tree}")
         child = self.git(self.template, "commit-tree", tree, "-p", self.old, "-m", "New draft")
         push_publication_ref(self.template, send, str(remote), branch, child, self.old)
-        self.assertEqual(child, self.git(remote, "rev-parse", ref))
+        self.assertEqual(child, self.git(remote, "rev-parse", ref, bare=True))
         with self.assertRaises(PublicationRefChanged):
             push_publication_ref(self.template, send, str(remote), branch, self.old, child)
-        self.assertEqual(child, self.git(remote, "rev-parse", ref))
+        self.assertEqual(child, self.git(remote, "rev-parse", ref, bare=True))
 
     def install_version(self, version):
         (self.source / "install.sh").write_text(
@@ -173,7 +174,7 @@ class TemplateUpdateTest(unittest.TestCase):
              str(self.fixture_modules), str(ROOT / "scripts"), str(self.template), str(self.root),
              str(int(downstream)), str(int(publish)), json.dumps(keep_local), str(ROOT / "workflow"),
              json.dumps(approve_command), str(proposed or ""), str(verifier or "")],
-            cwd=self.area, env=env, capture_output=True, text=True,
+            cwd=self.area, env=env, capture_output=True, text=True, timeout=30,
         )
 
     def test_upstream_only_defers_installation_until_downstream_is_enabled(self):
@@ -307,7 +308,7 @@ class TemplateUpdateTest(unittest.TestCase):
         self.git(self.project, "config", "hermes.projectBranch", branch)
         self.git(self.project, "remote", "add", "origin", str(self.project_origin))
         self.git(self.project, "push", "--set-upstream", "origin", branch)
-        project_base = self.git(self.project_origin, "rev-parse", branch)
+        project_base = self.git(self.project_origin, "rev-parse", branch, bare=True)
         (self.project / "GOALS.md").write_text("Pending project override\n")
         (home / "kanban-workflow/workprompts-root").write_text(f"{self.project}\n")
         template_refs = self.git(self.source, "show-ref", "--heads")
@@ -335,7 +336,7 @@ raise SystemExit(field_service.main())
         def update(failure):
             return subprocess.run([str(ROOT / "update.sh"), "--deployment-root", str(self.root)],
                                   cwd=self.root, env=env | {"UPDATE_TEST_APP_FAILURE": failure},
-                                  capture_output=True, text=True)
+                                  capture_output=True, text=True, timeout=30)
 
         for failure, detail in (("unavailable", "No configured App"),
                                 ("project-unauthorized", "requires write permission for contents"),
@@ -344,7 +345,7 @@ raise SystemExit(field_service.main())
                 result = update(failure)
                 self.assertEqual(1, result.returncode, result.stdout)
                 self.assertIn(detail, result.stderr)
-                self.assertEqual(project_base, self.git(self.project_origin, "rev-parse", branch))
+                self.assertEqual(project_base, self.git(self.project_origin, "rev-parse", branch, bare=True))
                 self.assertEqual(template_refs, self.git(self.source, "show-ref", "--heads"))
                 self.assertFalse(self.pushes.exists())
                 self.assertFalse(self.requests.exists())
@@ -353,7 +354,7 @@ raise SystemExit(field_service.main())
         self.assertEqual("Pending project override", self.git(self.project, "show", "HEAD:GOALS.md"))
         published = update("")
         self.assertEqual(0, published.returncode, published.stderr)
-        self.assertEqual(project_head, self.git(self.project_origin, "rev-parse", branch))
+        self.assertEqual(project_head, self.git(self.project_origin, "rev-parse", branch, bare=True))
         self.assertEqual(["create"], self.requests.read_text().splitlines())
         template_branch = self.git(self.template, "branch", "--show-current")
         self.assertEqual([self.git(self.source, "rev-parse", template_branch), project_head],
