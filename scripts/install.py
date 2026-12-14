@@ -41,7 +41,7 @@ from runtime_packages import (BUILTINS, CODE_ROOT, check_parents, info, read_fil
                               profile_distributions, read_state, write_atomic)
 from template_guard import protect_if_deployed
 from workprompts import edit_lock, initialize, prompt_commit, register as register_workprompts
-from workprompts import registered_repository
+from workprompts import recorded_repository, registered_repository
 from project_branches import configure_branch, project_branch, sync_project_branch
 from upgrade_configuration import add_upgrade_options, approval_args, reconcile_upgrade
 from workspace_setup import (WORKPROMPTS_NAME, acquire_workprompts, branch_name, git_commit,
@@ -49,6 +49,7 @@ from workspace_setup import (WORKPROMPTS_NAME, acquire_workprompts, branch_name,
 
 
 FRESH_INSTALL_PENDING = Path("kanban-workflow/fresh-install-pending")
+APP_SETUP_COMPLETE = "pending\napp-setup-complete\n"
 ROOT_LAUNCHERS = ("env.sh", "update.sh", "session.sh", "quota.sh", "setup.sh")
 GATEWAY_DISPATCH = "dispatch_in_gateway"
 DISABLED_GATEWAY_CONFIG = b"kanban:\n  dispatch_in_gateway: false\n"
@@ -696,7 +697,7 @@ def select_github_app(home):
     if action == "skip":
         if not current or not key_exists:
             print("GitHub App publication is unavailable until App settings and a host PEM key are configured.")
-        return
+        return True
 
     if action == "import":
         config = current
@@ -756,18 +757,19 @@ def select_github_app(home):
             print("A different App ID requires its own PEM. Kept the existing App settings and key.")
         elif not key_exists:
             print("GitHub App publication is unavailable until a host PEM key is installed.")
-        return
+        return True
     try:
         revision = configure_github_app(home, config, key_path=key_path, key_only=action == "import")
     except (OSError, ValueError) as error:
         print(f"GitHub App setup could not finish. {error}", file=sys.stderr)
-        return
+        return False
     if action != "import":
         print(f"GitHub App settings committed at {revision}.")
     if key_path is not None:
         print("Installed the GitHub App PEM in the host credentials directory.")
     elif not key_exists:
         print("GitHub App publication is unavailable until a host PEM key is installed.")
+    return True
 
 
 def configure_approvals(root, desired):
@@ -799,7 +801,9 @@ def configure_field_service(home, non_interactive, requested):
                                       yes_no)
     settings.update(requested)
     text = "".join(f"{key}: {str(value).lower()}\n" for key, value in settings.items())
-    write_runtime_text(home / FIELD_SERVICE_SETTINGS, text)
+    path = home / FIELD_SERVICE_SETTINGS
+    if not path.is_file() or path.read_text(encoding="utf-8") != text:
+        write_runtime_text(path, text)
 
 
 def yes_no(value):
@@ -820,16 +824,19 @@ def prepare_workflow_branch(home, checkout):
     progress(f"Project workflow branch: {branch}")
 
 
-def setup_settings(home, non_interactive):
+def setup_settings(home, non_interactive, *, pending, resuming):
     settings_file = home / "dashboard.env"
     settings = read_dashboard_settings(settings_file)
     if not non_interactive:
-        select_github_app(home)
+        app_done = resuming and (pending.read_text(encoding="utf-8") == APP_SETUP_COMPLETE
+                                or (home / PROJECT_KEY).is_file())
+        if not app_done and select_github_app(home) and pending.exists():
+            write_runtime_text(pending, APP_SETUP_COMPLETE)
     if non_interactive or settings_file.is_file():
         settings.setdefault("HERMES_DASHBOARD_ACCESS", "local")
     else:
         select_dashboard(settings)
-    if not non_interactive:
+    if not non_interactive and not (resuming and settings_file.is_file()):
         select_dashboard_port(settings, home)
     return settings
 
@@ -861,6 +868,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
             raise ValueError("Workflow is uninstalled. Run ./install.sh init from the retained checkout.")
         dispatch_state = saved_gateway_dispatch(marker) if marker is not None else None
         pending = home / FRESH_INSTALL_PENDING
+        resuming = pending.exists()
         env = environment(root, home=home)
         if setup:
             from template_update import INSTALLED_REF, revision
@@ -881,12 +889,14 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
                 raise ValueError("Field Service has pending workflow changes. Apply them downstream before rerunning setup.")
             registered = registered_repository(home) if args is not None else None
             if args is not None and registered is None:
+                if not resuming:
+                    write_runtime_text(pending, "pending\n")
                 workprompts, _ = select_project_workflow(args, root, interactive=not non_interactive)
             elif supplied_repo:
                 raise ValueError("Repository and branch flags are for fresh init. Existing deployments keep their workflow.")
             elif registered is not None:
                 progress(f"Using the existing project workflow repository at {registered}.")
-            if workprompts is not None:
+            elif workprompts is not None and not resuming:
                 write_runtime_text(pending, "pending\n")
             env = check_prerequisites(root)
             initialize_workflow(root, env, verbose=verbose)
@@ -898,7 +908,9 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
         checkout = configure_workprompts(root, home, workprompts, validate_sandbox=setup)
         if setup:
             prepare_workflow_branch(home, checkout)
-            configure_field_service(home, non_interactive, field_service or {})
+            saved_directions = resuming and (home / FIELD_SERVICE_SETTINGS).is_file()
+            if not saved_directions or field_service:
+                configure_field_service(home, non_interactive or saved_directions, field_service or {})
         elif env.get("HERMES_TEMPLATE_UPDATE_COMMIT"):
             from template_update import verify_runtime_capture
 
@@ -907,7 +919,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
         board = prepare_board(root)
         settings_file = home / "dashboard.env"
         if setup:
-            settings = setup_settings(home, non_interactive)
+            settings = setup_settings(home, non_interactive, pending=pending, resuming=resuming)
             approvals = desired_approvals(home)
             models, codex_model, worker_updates = model_settings(home, checkout, non_interactive, copilot_workers)
             if worker_updates:
@@ -939,9 +951,9 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
                     data=f"update {INSTALLED_REF} {head}\nupdate {SOURCE_REF} {head}\n")
         if dispatch_state is not None:
             restore_gateway_dispatch(root, home, dispatch_state)
-        pending.unlink(missing_ok=True)
         if marker is not None:
             marker.unlink()
+        pending.unlink(missing_ok=True)
     print(f"Kanban board {board} uses per-card scratch directories.")
     if mode == "update":
         print(f"Updated managed workflow files in {home}")
@@ -960,16 +972,17 @@ def select_project_workflow(args, root, *, interactive):
             "Hermes gives each card its own scratch directory for any source checkouts it needs.",
             flush=True,
         )
-    source, branch = args.workflow_repo, args.workflow_branch
-    if interactive:
-        if source is None:
-            source = ask("Project workflow repository (GitHub owner/repo or URL, Enter for local Git)", "",
-                         lambda value: github_clone_url(value) if value else "")
-        if branch is None:
-            branch = ask("Project workflow starting branch", "main", branch_name)
+    source = args.workflow_repo
+    if source is None and interactive:
+        source = ask("Project workflow repository (GitHub owner/repo or URL, Enter for local Git)", "",
+                     lambda value: github_clone_url(value) if value else "")
     if source is None:
         raise ValueError("Unattended setup requires --workflow-repo (give an empty value for local Git)")
-    branch = branch_name(branch or "main")
+    args.workflow_repo = source = github_clone_url(source) if source else ""
+    branch = args.workflow_branch
+    if branch is None and interactive:
+        branch = ask("Project workflow starting branch", "main", branch_name)
+    args.workflow_branch = branch = branch_name(branch or "main")
     destination = workprompts_destination(root, TEMPLATE)
     if destination.is_dir() and project_branch(destination):
         if source:
@@ -978,6 +991,72 @@ def select_project_workflow(args, root, *, interactive):
     else:
         acquire_workprompts(destination, source or None, branch, verbose=getattr(args, "verbose", False))
     return destination, branch
+
+
+def init_command(root, options=()):
+    script = source_checkout(deployment_home(root)).relative_to(root) / "install.sh"
+    command = ["bash", str(script), "init", *options]
+    if "--non-interactive" in options:
+        command = ["env", "GIT_TERMINAL_PROMPT=0", *command]
+    return f"{shlex.join(['cd', '--', str(root)])} && {shlex.join(command)}"
+
+
+def report_init_recovery(root, home, args, interactive):
+    options = []
+    try:
+        checkout = recorded_repository(home)
+    except (OSError, RuntimeError, ValueError):
+        progress("Repair the recorded project workflow binding before resuming.")
+        can_run_unattended = True
+    else:
+        can_run_unattended = checkout is not None
+        if checkout is None:
+            progress("The project workflow checkout has not been bound.")
+            if args.workflow_repo is not None:
+                try:
+                    repo = github_clone_url(args.workflow_repo) if args.workflow_repo else ""
+                except ValueError:
+                    pass
+                else:
+                    options.extend(("--workflow-repo", repo))
+                    can_run_unattended = True
+            if args.workflow_branch is not None:
+                try:
+                    branch = branch_name(args.workflow_branch)
+                except (OSError, ValueError):
+                    pass
+                else:
+                    options.extend(("--workflow-branch", branch))
+        else:
+            progress(f"Project workflow binding saved at {checkout}.")
+            try:
+                branch = project_branch(checkout)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                branch = None
+            if branch:
+                progress(f"Installation branch recorded as {branch}.")
+    if (home / FIELD_SERVICE_SETTINGS).is_file():
+        progress("Field Service settings are saved.")
+    if (home / PROJECT_KEY).is_file():
+        progress("A GitHub App key is installed locally.")
+    if not (home / "dashboard.env").is_file():
+        progress("Dashboard settings are still unsaved.")
+    if not (home / "kanban-workflow" / CODEX_MODEL_FILE).is_file():
+        progress("The default Codex model is still unsaved.")
+    progress("Hermes and Codex model access is unverified. GitHub App publication access is unverified.")
+    if not interactive:
+        if can_run_unattended:
+            options.append("--non-interactive")
+        else:
+            progress("Run the command in a terminal to choose the workflow repository.")
+    for direction in ("upstream", "downstream"):
+        if getattr(args, f"enable_field_service_{direction}"):
+            options.append(f"--enable-field-service-{direction}")
+    for profile in args.copilot_worker:
+        options.extend(("--copilot-worker", profile))
+    if args.verbose:
+        options.append("--verbose")
+    progress(f"Fix the reported problem if needed, then run this command to resume setup.\n  {init_command(root, options)}")
 
 
 def main(argv=None):
@@ -1003,6 +1082,8 @@ def main(argv=None):
         parser.error("--copilot-worker requires init")
     if args.approve_command is not None and args.mode != "update":
         parser.error("--approve-command requires update")
+    interactive = not args.non_interactive and sys.stdin is not None and sys.stdin.isatty()
+    recovery_home = None
     try:
         root = installation_root(TEMPLATE)
         specified = os.environ.get("HERMES_INSTALL_PARENT")
@@ -1012,6 +1093,8 @@ def main(argv=None):
         require_dedicated_install_parent(home)
         if args.mode in ("init", "uninstall") and TEMPLATE != source_checkout(home):
             raise ValueError("Run ./bootstrap.sh to install the shared workflow inside the Hermes runtime.")
+        if args.mode == "init":
+            recovery_home = home
         if args.mode == "uninstall":
             if any((args.workflow_repo is not None, args.workflow_branch is not None,
                     args.enable_field_service_upstream, args.enable_field_service_downstream)):
@@ -1021,16 +1104,15 @@ def main(argv=None):
         if args.mode != "init" and uninstall_marker(home) is not None:
             raise ValueError("Workflow is uninstalled. Run ./install.sh init from the retained checkout.")
         pending = home / FRESH_INSTALL_PENDING
-        if pending.is_symlink():
+        if pending.is_symlink() or pending.exists() and not pending.is_file():
             raise ValueError(f"The installation recovery marker must be a regular file inside {home}")
         if pending.exists() and args.mode != "init":
-            raise ValueError(f"Finish the interrupted setup with ./install.sh init at {root} first")
+            raise ValueError(f"Finish the interrupted setup first.\n  {init_command(root)}")
         if args.mode == "update" and not os.environ.get("HERMES_TEMPLATE_UPDATE_COMMIT"):
             launcher = home / "kanban-workflow/update.sh"
             env = {**os.environ, "HERMES_INSTALL_VERBOSE": "1"} if args.verbose else None
             return subprocess.run([str(launcher), "--deployment-root", str(root), *approval_args(args.approve_command)],
                                   cwd=root, env=env).returncode
-        interactive = not args.non_interactive and sys.stdin.isatty()
         supplied = args.workflow_repo is not None or args.workflow_branch is not None
         if supplied and args.mode != "init":
             raise ValueError("Repository and branch flags are for fresh init. Existing deployments keep their workflow.")
@@ -1042,14 +1124,18 @@ def main(argv=None):
                 approve_command=args.approve_command, args=args)
     except (EOFError, KeyboardInterrupt):
         print("\nInstallation cancelled.", file=sys.stderr)
-        return 1
+        status = 1
     except InstallStageError as error:
         print(f"Installation failed: {error}", file=sys.stderr)
-        return error.status
-    except (OSError, RuntimeError, ValueError, sqlite3.Error, subprocess.CalledProcessError) as error:
+        status = error.status
+    except (OSError, RuntimeError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
         print(f"Installation failed: {error}", file=sys.stderr)
-        return 1
-    return 0
+        status = 1
+    else:
+        return 0
+    if recovery_home is not None:
+        report_init_recovery(root, recovery_home, args, interactive)
+    return status
 
 
 if __name__ == "__main__":

@@ -43,7 +43,19 @@ Setup names the shared template checkout, the project workflow checkout, the Her
 
 On success, the installer prints **Project initialized** and reports Hermes and Codex model readiness as **unverified**. The project files are ready for the separate sign-in steps below.
 
-If initialization stops, fix the reported prerequisite and retry with the same destination. Before the project workflow is bound, repeat the original command. If `.hermes-local/kanban-workflow/workprompts-root` already exists, rerun with the same `--parent` and `--non-interactive`, omitting `--workflow-repo` and `--workflow-branch` so setup uses the existing binding. Sign-in failures can be retried from the project shell without rerunning initialization.
+## Resume interrupted initialization
+
+Fix the reported problem, then copy the resume command printed by the installer. It runs the shared workflow installer from the original directory, even if `env.sh` and the other launchers are still missing. Keep both checkouts. If bootstrap stopped before downloading the shared workflow, repeat your original bootstrap command with the same destination.
+
+Before the project workflow is bound, the command keeps the repository and starting branch you already selected. An unattended retry needs `--non-interactive` and the original `--workflow-repo` value, including `''` for local Git. Once the binding is saved, omit both `--workflow-repo` and `--workflow-branch`. For example, an unattended retry of a bound installation can run with stdin closed.
+
+```bash
+cd -- "/path/to/project" && bash .hermes-local/kanban-workflow/source/install.sh init --non-interactive </dev/null
+```
+
+Resuming a pending setup reuses saved Field Service settings and any locally imported GitHub App key. If a named worker failed preflight, repair the reported problem and reenter the unsaved worker choices when prompted. A saved key and a synchronized Git branch do not verify GitHub App publication or model access. The pending marker stays in place until setup succeeds.
+
+When setup prints **Project initialized**, run `bash .hermes-local/kanban-workflow/source/install.sh check` from the installation directory to check the local installation. Retry any sign-in failures separately from the project shell.
 
 ## 2. Choose the project workflow repository
 
