@@ -100,7 +100,12 @@ print(json.dumps({{"status": "blocked", "links": None, "reason": "Synthetic resp
         original = [
             {"type": "session.start", "data": {"sessionId": session_id}},
             {"type": "user.message", "data": {"content": f'Remember "café"\n{other_token}'}},
+            {"type": "user.message", "data": {
+                "content": 'fixture --token opaque-cli-value --api-key "synthetic key value" --token-count 7',
+            }},
             {"type": "tool.execution_complete", "data": {"result": {
+                "auth": {"access_token": "opaque-nested-value", "clientSecret": "opaque-camel-case-value",
+                         "token_count": 7, "name": "synthetic account"},
                 "parts": ["Authorization: Bearer synthetic-opaque-value",
                           "https://example.test/t?access_token=synthetic-query-value&line=2",
                           'password="synthetic multiword value"', self.env["COPILOT_GITHUB_TOKEN"], 7, None],
@@ -114,9 +119,14 @@ print(json.dumps({{"status": "blocked", "links": None, "reason": "Synthetic resp
 
         self.assertEqual(original[0], retained[0])
         self.assertEqual('Remember "café"\n[redacted]', retained[1]["data"]["content"])
+        self.assertEqual('fixture --token [redacted] --api-key "[redacted]" --token-count 7',
+                         retained[2]["data"]["content"])
+        result = retained[3]["data"]["result"]
+        self.assertEqual({"access_token": "[redacted]", "clientSecret": "[redacted]",
+                          "token_count": 7, "name": "synthetic account"}, result["auth"])
         self.assertEqual(["Authorization: Bearer [redacted]", "https://example.test/t?access_token=[redacted]&line=2",
                           'password="[redacted]"', "[redacted]", 7, None],
-                         retained[2]["data"]["result"]["parts"])
+                         result["parts"])
 
     def test_resume_rebuilds_managed_settings_and_retains_only_redacted_events(self):
         _, root = self.bind_policies()
@@ -621,7 +631,8 @@ if "--version" in sys.argv:
     raise SystemExit(0)
 token = os.environ["COPILOT_GITHUB_TOKEN"]
 print(json.dumps({{"status": "blocked", "links": None, "reason": token + chr(10) + "Bearer synthetic-opaque-value"}}))
-print(token, {other_token!r}, "Authorization: Basic c3ludGhldGljCg==", sep=chr(10), file=sys.stderr)
+print(token, {other_token!r}, "Authorization: Basic c3ludGhldGljCg==",
+      'fixture --token "opaque diagnostic value"', sep=chr(10), file=sys.stderr)
 """)
         with (self.run_dir / "lease").open("w") as lease:
             result, raw = copilot_runner.run_copilot(
@@ -630,8 +641,38 @@ print(token, {other_token!r}, "Authorization: Basic c3ludGhldGljCg==", sep=chr(1
             )
         self.assertEqual("[redacted]\nBearer [redacted]", result["reason"])
         self.assertNotIn(b"synthetic-token", raw)
-        self.assertEqual("[redacted]\n[redacted]\nAuthorization: Basic [redacted]\n",
+        self.assertEqual('[redacted]\n[redacted]\nAuthorization: Basic [redacted]\nfixture --token "[redacted]"\n',
                          (self.run_dir / "copilot.log").read_text())
+
+    def test_quoted_credentials_in_host_output_do_not_break_results(self):
+        reason = 'Denied with token: "quoted fixture value", retry later.'
+        response = json.dumps({"status": "blocked", "links": None, "reason": reason})
+        self.executable("copilot", f"""#!{sys.executable}
+import json
+import sys
+
+if "--version" in sys.argv:
+    print("GitHub Copilot CLI 1.0.124.")
+    raise SystemExit(0)
+assert not any(arg.startswith("--resume=") for arg in sys.argv)
+print(json.dumps({{"type": "assistant.message", "data": {{"content": {response!r}}}}}))
+""")
+        expected = 'Denied with token: "[redacted]", retry later.'
+        with patch.object(copilot_runner, "host_copilot_command", side_effect=lambda command, *_: command) as launch:
+            result, raw = self.run_copilot(host_mode=True)
+        launch.assert_called_once()
+        self.assertEqual(expected, result["reason"])
+        self.assertEqual(result, json.loads(raw))
+        self.assertIsInstance(raw, str)
+
+        self.policy.unlink()
+        with (self.run_dir / "lease").open("w") as lease:
+            result, raw = copilot_runner.run_copilot(
+                self.workspace, "", "auto", self.run_dir, lease, policy=None, private_paths=(),
+                environment=self.env, token=self.env["COPILOT_GITHUB_TOKEN"], role="developer",
+            )
+        self.assertEqual(expected, result["reason"])
+        self.assertEqual(result, json.loads(raw))
 
     def test_network_enabled_requires_sandbox_dependencies(self):
         policy = {**DEFAULT_POLICY, "network": {"enabled": True, "direct": True, "domains": {}}}

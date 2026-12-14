@@ -72,11 +72,17 @@ AUTH_VALUE = re.compile(
     re.IGNORECASE,
 )
 URL_USERINFO = re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^/@\s\"'<>]+@", re.IGNORECASE)
+CREDENTIAL_NAME = (
+    r"(?:[a-z0-9]+[_-])*"
+    r"(?:(?:(?:access|refresh|oauth|auth|id|session)[_-]?)?token|(?:api|access|secret|private)[_-]?key"
+    r"|(?:client[_-]?)?secret|password|passwd|passphrase|credential)"
+)
+CREDENTIAL_FIELD = re.compile(rf"(?:{CREDENTIAL_NAME}|(?:proxy[_-]?)?authorization)", re.IGNORECASE)
+CAMEL_CASE_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 CREDENTIAL_VALUES = re.compile(
-    r"(\b(?:[a-z0-9]+[_-])*"
-    r"(?:token|api[_-]?key|client[_-]?secret|secret[_-]?key|password|passwd|credential)"
-    r"[ \"']*[:=][ \t]*)"
-    r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&#"'<>()\[\]{}]+)""", re.IGNORECASE
+    rf"""((?:\b{CREDENTIAL_NAME}[ "']*[:=][ \t]*|(?<![\w-])--{CREDENTIAL_NAME}(?:[ \t]*=[ \t]*|[ \t]+)))"""
+    r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?!-{1,2}[A-Za-z])[^\s,;&#"'<>()\[\]{}]+)""",
+    re.IGNORECASE,
 )
 
 
@@ -351,13 +357,15 @@ def redact(text, secrets):
     return CREDENTIAL_VALUES.sub(redact_value, text)
 
 
-def redact_event_values(value, secrets):
+def redact_json_values(value, secrets):
     if isinstance(value, str):
         return redact(value, secrets)
     if isinstance(value, dict):
-        return {key: redact_event_values(item, secrets) for key, item in value.items()}
+        return {key: "[redacted]" if isinstance(item, str) and item
+                and CREDENTIAL_FIELD.fullmatch(CAMEL_CASE_BOUNDARY.sub("_", key))
+                else redact_json_values(item, secrets) for key, item in value.items()}
     if isinstance(value, list):
-        return [redact_event_values(item, secrets) for item in value]
+        return [redact_json_values(item, secrets) for item in value]
     return value
 
 
@@ -366,8 +374,11 @@ def redact_result(raw, secrets):
         result = json.loads(raw, object_pairs_hook=unique_fields, parse_constant=reject_non_json_constant)
     except (ValueError, RecursionError, WorkflowError):
         return raw
-    filtered = redact_event_values(result, secrets)
-    return raw if filtered == result else json.dumps(filtered).encode("utf-8")
+    filtered = redact_json_values(result, secrets)
+    if filtered == result:
+        return raw
+    serialized = json.dumps(filtered)
+    return serialized.encode("utf-8") if isinstance(raw, bytes) else serialized
 
 
 def session_events(config, session_id):
@@ -396,7 +407,7 @@ def write_history(path, events):
 def retain_history(config, session_id, destination, env):
     history = read_history(session_events(config, session_id), session_id)
     if history is not None:
-        write_history(destination, redact_event_values(history, credential_values(env)))
+        write_history(destination, redact_json_values(history, credential_values(env)))
 
 
 def copilot_session_path(session_id, host_mode, session_root):
@@ -570,12 +581,11 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                     raw, errors = process.communicate(timeout=remaining_worker_time(deadline))
                 except subprocess.TimeoutExpired as error:
                     raise WorkflowError("GitHub Copilot CLI timed out. Check access to the Copilot service.") from error
-            raw_text = redact_tokens(raw.decode("utf-8", errors="surrogateescape"), secrets_to_redact).strip()
-            raw = raw_text.encode("utf-8", errors="surrogateescape")
+            raw = raw.strip()
             diagnostics = redact(errors.decode("utf-8", errors="replace"), secrets_to_redact)
             with log.open("a" if correction else "w", encoding="utf-8") as file:
                 file.write(diagnostics)
-            combined = diagnostics + "\n" + raw_text
+            combined = diagnostics + "\n" + raw.decode("utf-8", errors="replace")
             if SANDBOX_ERROR.search(diagnostics) or process.returncode and SANDBOX_ERROR.search(combined):
                 raise WorkflowError(f"GitHub Copilot CLI could not establish managed isolation. See {log}")
             if process.returncode:
@@ -586,9 +596,8 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                 if re.search(r"authenticat|not logged in|sign.in|401", combined, re.IGNORECASE):
                     raise WorkflowError(f"GitHub Copilot CLI authentication failed. Check {LOGIN_TOKEN}. See {log}")
                 raise WorkflowError(f"GitHub Copilot CLI exited with status {process.returncode}. See {log}")
-            if not native_sandbox:
-                return redact(copilot_host_response(raw), secrets_to_redact)
-            return redact_result(raw, secrets_to_redact)
+            output = raw if native_sandbox else copilot_host_response(raw)
+            return redact_result(output, secrets_to_redact)
 
         def preserve_correction(pending):
             nonlocal retained

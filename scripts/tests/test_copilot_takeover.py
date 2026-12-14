@@ -198,7 +198,7 @@ class CopilotTakeoverTest(unittest.TestCase):
         self.assertEqual(0, self.history.stat().st_mode & 0o077)
         self.assertEqual(BLOCKED, json.loads(self.invoke(self.session_command()).stdout))
 
-        synthetic_credential = "ghp_" + "Z9" * 18
+        synthetic_credential = "opaque-fixture-credential"
         with self.terminal() as (process, terminal):
             self.wait_text(terminal, "Use it as the shell working directory")
             self.assertIn("active worker or operator session", self.invoke(self.session_command("--take")).stdout)
@@ -207,7 +207,7 @@ class CopilotTakeoverTest(unittest.TestCase):
             with kanban_db_connect.connect_closing(db_path=self.database) as db:
                 self.assertIsNone(board.claim_task(db, self.card))
             self.wait_text(terminal, "Disabled tools:")
-            os.write(terminal, f"recall the notebook {synthetic_credential}".encode())
+            os.write(terminal, f"recall the notebook --token {synthetic_credential}".encode())
             self.wait_text(terminal, "recall the notebook")
             os.write(terminal, b"\r")
             self.wait_text(terminal, RECALLED)
@@ -216,7 +216,7 @@ class CopilotTakeoverTest(unittest.TestCase):
 
         retained = self.history.read_text()
         self.assertIn(RECALLED, retained)
-        self.assertIn("recall the notebook [redacted]", retained)
+        self.assertIn("recall the notebook --token [redacted]", retained)
         self.assertNotIn(synthetic_credential, retained)
         with self.terminal() as (process, terminal):
             self.wait_text(terminal, "Manual Approval")
