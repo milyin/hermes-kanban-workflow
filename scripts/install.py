@@ -619,7 +619,8 @@ def model_settings(home, checkout, non_interactive, copilot_workers):
         print("  Card work uses the profile's same-named worker preset (<profile>/worker.yaml).")
         print("  Codex CLI (codex) and GitHub Copilot CLI (copilot) use their own models and sign-ins.")
         print("  On the Hermes host, ./session.sh WORKER CARD_ID shows Codex transcripts or completed Copilot responses.")
-        print("  Use --take to join or resume eligible Codex sessions or resume saved Copilot sessions after dispatch.")
+        print("  --take joins or resumes eligible Codex sessions. "
+              "Copilot resumes eligible saved sessions on active cards after dispatch.")
         show_model_plan(home, models, configured, codex, presets, updates)
         if (new_profiles or not saved_codex) and ask(
             "Model and card worker settings (keep/customize)", "keep", model_setup_choice

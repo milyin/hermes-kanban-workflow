@@ -320,7 +320,8 @@ class InstallationTranscriptTest(unittest.TestCase):
             "same-named worker preset (<profile>/worker.yaml)",
             "Codex CLI (codex) and GitHub Copilot CLI (copilot) use their own models and sign-ins.",
             "./session.sh WORKER CARD_ID shows Codex transcripts or completed Copilot responses.",
-            "--take to join or resume eligible Codex sessions or resume saved Copilot sessions after dispatch.",
+            "--take joins or resumes eligible Codex sessions. "
+            "Copilot resumes eligible saved sessions on active cards after dispatch.",
             "Hermes profile models (provider / model)", "developer — openai-codex / gpt-6.1-terra",
             "Named card workers (CLI / effective model)", "developer — codex / gpt-6.2-sol",
             "reviewer — codex / gpt-6.2-sol",
