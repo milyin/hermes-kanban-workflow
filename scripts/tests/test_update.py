@@ -151,7 +151,8 @@ class TemplateUpdateTest(unittest.TestCase):
         (path / "memory").write_bytes(b"preserve local memory")
         return path
 
-    def run_update(self, *, downstream=True, publish=False, install_status=None, partial_copy=False, keep_local=(), approve_command=None):
+    def run_update(self, *, downstream=True, publish=False, install_status=None, partial_copy=False, keep_local=(),
+                   approve_command=None, proposed=None, verifier=None):
         env = dict(os.environ, UPDATE_TEST_RECEIPT=str(self.receipt))
         if install_status is not None:
             env["UPDATE_TEST_INSTALL_STATUS"] = str(install_status)
@@ -160,15 +161,18 @@ class TemplateUpdateTest(unittest.TestCase):
         return subprocess.run(
             [sys.executable, "-B", "-c",
              "import json, runpy, sys; from pathlib import Path; "
-             "sys.path[:0] = [*sys.argv[1:3], sys.argv[8]]; from template_update import update; "
+             "sys.path[:0] = [*sys.argv[1:3], sys.argv[8]]; from template_update import revision, update; "
              "github = Path(sys.argv[1]) / 'github_fixture.py'; "
              "github.exists() and runpy.run_path(str(github)); "
              "describe = (lambda *args: ('Describe change', 'Observed runtime edit')) if sys.argv[6] == '1' else None; "
+             "proposal = (Path(sys.argv[10]), revision(sys.argv[10])) if sys.argv[10] else None; "
              "raise SystemExit(update(*sys.argv[3:5], downstream=sys.argv[5] == '1', describe=describe, "
-             "keep_local=json.loads(sys.argv[7]), approve_command=json.loads(sys.argv[9]), on_conflict=lambda result: print(result.paths)))",
+             "keep_local=json.loads(sys.argv[7]), approve_command=json.loads(sys.argv[9]), "
+             "proposed=proposal, verifier=Path(sys.argv[11]) if sys.argv[11] else None, "
+             "on_conflict=lambda result: print(result.paths)))",
              str(self.fixture_modules), str(ROOT / "scripts"), str(self.template), str(self.root),
              str(int(downstream)), str(int(publish)), json.dumps(keep_local), str(ROOT / "workflow"),
-             json.dumps(approve_command)],
+             json.dumps(approve_command), str(proposed or ""), str(verifier or "")],
             cwd=self.area, env=env, capture_output=True, text=True,
         )
 
@@ -182,7 +186,7 @@ class TemplateUpdateTest(unittest.TestCase):
             self.assertIn("Workflow pull request:", upstream_only.stdout)
             self.assertEqual("local revision\n", (runtime / "managed-source").read_text())
             self.assertEqual(self.old, self.git(self.template, "rev-parse", "refs/hermes/runtime-installed"))
-            self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD^2"))
+            self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD^"))
             self.assertFalse(self.receipt.exists())
             again = self.run_update(downstream=False, publish=True)
             self.assertEqual(0, again.returncode, again.stderr)
@@ -240,6 +244,35 @@ class TemplateUpdateTest(unittest.TestCase):
         self.assertNotEqual(first, second)
         self.assertEqual(["create", "edit"], self.requests.read_text().splitlines())
         self.assertEqual([first, second], self.pushes.read_text().splitlines())
+
+    def test_verified_adaptation_publishes_only_shared_source_on_upstream(self):
+        runtime = self.runtime(self.root)
+        (runtime / "managed-source").write_text("local inline feature enabled\n")
+        (runtime / "managed-extra").write_text("installation-only setting\n")
+        (self.source / "managed-source").write_text("load features from config\nupstream improvement\n")
+        (self.source / "feature-config").write_text("default_feature=true\n")
+        upstream = self.commit("Move feature configuration upstream")
+        proposed = self.area / "proposed"
+        self.git(self.area, "clone", str(self.source), str(proposed))
+        (proposed / "feature-config").write_text("default_feature=true\nlocal_feature=true\n")
+        self.git(proposed, "commit", "-am", "Adapt the local feature to upstream configuration")
+        verifier = self.area / "verify-reconciliation"
+        verifier.write_text("#!/bin/sh\nset -eu\n"
+                            "grep -qx 'load features from config' managed-source\n"
+                            "grep -qx 'upstream improvement' managed-source\n"
+                            "grep -qx 'local_feature=true' feature-config\n"
+                            "grep -qx 'installation-only setting' managed-extra\n")
+        verifier.chmod(0o700)
+
+        with patch.dict(os.environ, self.fake_github()):
+            result = self.run_update(publish=True, keep_local=("managed-extra",), proposed=proposed, verifier=verifier)
+        self.assertEqual(0, result.returncode, result.stderr)
+        draft = json.loads(self.requests.with_name("draft.json").read_text())
+        self.assertTrue(draft["draft"])
+        self.assertEqual(["create"], self.requests.read_text().splitlines())
+        self.assertEqual("feature-config", self.git(self.source, "diff", "--name-only", upstream, draft["head"]))
+        self.assertEqual(upstream, self.git(self.source, "rev-parse", draft["head"] + "^"))
+        self.assertEqual("installation-only setting", self.git(self.template, "show", "HEAD:managed-extra"))
 
     def test_upstream_app_fails_closed_with_personal_credentials_available(self):
         runtime = self.runtime(self.root)
@@ -416,7 +449,7 @@ def api(path, bearer, payload=None, *, method=None):
         sha = subprocess.check_output(
             ["git", "-C", {str(self.source)!r}, "rev-parse", draft["head"]], text=True,
         ).strip()
-        return [{{"number": 42, "html_url": url, "body": draft["body"],
+        return [{{"number": 42, "html_url": url, "body": draft["body"], "draft": draft["draft"],
                   "head": {{"ref": draft["head"], "sha": sha, "repo": {{"full_name": repository}}}},
                   "base": {{"ref": draft["base"]}}}}]
     if method == "PATCH":
@@ -477,7 +510,7 @@ github_app.api = api
         self.assertEqual("preserved", (self.template / "local-work").read_text())
         self.assertFalse(self.receipt.exists())
 
-    def test_merges_divergent_local_commits_and_preserves_original_upstream_after_push(self):
+    def test_replays_divergent_local_commits_and_preserves_original_upstream_after_push(self):
         self.runtime(self.root)
         (self.template / "local-addition").write_text("keep this local commit\n")
         self.git(self.template, "add", "local-addition")
@@ -488,7 +521,9 @@ github_app.api = api
         self.assertEqual(0, result.returncode, result.stderr)
         branch = self.git(self.template, "branch", "--show-current")
         self.assertRegex(branch, r"^hermes-local/template-checkout-[a-f0-9]+$")
-        self.assertEqual([local, upstream], self.git(self.template, "show", "-s", "--format=%P", "HEAD").split())
+        self.assertEqual([upstream], self.git(self.template, "show", "-s", "--format=%P", "HEAD").split())
+        self.assertIn(local, self.git(self.template, "for-each-ref", "--format=%(objectname)",
+                                      "refs/hermes/field-service-snapshots").split())
         self.assertEqual("keep this local commit\n", (self.template / "local-addition").read_text())
         self.git(self.template, "push", "-u", "origin", branch)
         self.assertEqual(f"origin/{branch}", self.git(self.template, "rev-parse", "--abbrev-ref", "@{upstream}"))
@@ -496,7 +531,7 @@ github_app.api = api
         upstream = self.commit("Third upstream release")
         rerun = self.run_update()
         self.assertEqual(0, rerun.returncode, rerun.stderr)
-        self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD^2"))
+        self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD^"))
         saved = json.loads(self.git(self.template, "config", "--local", "--get", "hermes.templateUpstream"))
         self.assertEqual("refs/heads/release", saved["source"])
         self.assertEqual("third installer", self.receipt.read_text().splitlines()[0])
@@ -509,7 +544,7 @@ github_app.api = api
         self.commit("Track the file formerly ignored")
         result = self.run_update()
         self.assertNotEqual(0, result.returncode)
-        self.assertIn("could not merge the template while preserving local files", result.stderr)
+        self.assertIn("could not switch to the staged workflow while preserving local files", result.stderr)
         self.assertEqual("local settings", (self.template / "ignored-settings").read_text())
         self.assertEqual(self.old, self.git(self.template, "rev-parse", "HEAD"))
         self.assertFalse(self.receipt.exists())
@@ -530,7 +565,7 @@ github_app.api = api
         self.assertEqual(0, retried.returncode, retried.stderr)
         installed = self.git(self.template, "rev-parse", "HEAD")
         self.assertEqual(head, self.git(self.template, "rev-parse", "HEAD^1"))
-        self.assertEqual("managed-extra", self.git(self.template, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD^2"))
+        self.assertEqual("managed-extra", self.git(self.template, "diff", "--name-only", "HEAD^", "HEAD"))
         self.assertEqual("new operator edit while refresh was pending\n", (self.template / "managed-extra").read_text())
         self.assertEqual(["updated installer", "update"], self.receipt.read_text().splitlines())
         self.assertEqual(b"preserve local memory", (runtime / "memory").read_bytes())
@@ -545,8 +580,7 @@ github_app.api = api
         result = self.run_update()
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("operator runtime adaptation\n", (self.template / "managed-source").read_text())
-        self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD^2"))
-        self.assertEqual(self.old, self.git(self.template, "rev-parse", "HEAD^1^"))
+        self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD^"))
         installed = self.git(self.template, "rev-parse", "HEAD")
         self.assertEqual(installed, self.receipt.with_suffix(".commit").read_text().strip())
         self.assertEqual(installed, self.git(self.template, "rev-parse", "refs/hermes/runtime-source"))
@@ -585,13 +619,17 @@ github_app.api = api
         self.assertFalse(self.receipt.exists())
         self.assertEqual("", self.git(self.template, "status", "--porcelain"))
         self.assertEqual("operator runtime adaptation\n", (runtime / "managed-source").read_text())
-        captured = self.git(self.template, "rev-parse", "refs/hermes/runtime-source")
+        snapshot = self.git(self.template, "for-each-ref", "--format=%(refname)",
+                            "refs/hermes/field-service-snapshots").split()
+        captured = next(ref for ref in snapshot if ref.endswith("/captured"))
+        self.assertEqual("operator runtime adaptation", self.git(self.template, "show", captured + ":managed-source"))
         for _ in range(2):
             self.assertNotEqual(0, self.run_update().returncode)
-            self.assertEqual(captured, self.git(self.template, "rev-parse", "HEAD"))
+            self.assertEqual(self.old, self.git(self.template, "rev-parse", "HEAD"))
+            self.assertEqual("", self.git(self.template, "for-each-ref", "refs/hermes/runtime-source"))
         resolved = self.run_update(keep_local=("managed-source",))
         self.assertEqual(0, resolved.returncode, resolved.stderr)
-        self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD^2"))
+        self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD^"))
         self.assertEqual("operator runtime adaptation\n", (self.template / "managed-source").read_text())
         self.assertEqual("new related setting\n", (self.template / "managed-extra").read_text())
 
@@ -602,7 +640,7 @@ github_app.api = api
         upstream = self.commit("Change the same line")
         result = self.run_update()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD^2"))
+        self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD^"))
         self.assertEqual("operator revision\n", (self.template / "managed-source").read_text())
         self.assertTrue(self.receipt.exists())
 

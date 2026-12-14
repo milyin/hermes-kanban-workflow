@@ -45,6 +45,9 @@ class FieldServiceReconciliationTest(unittest.TestCase):
         (self.home / INSTALLATION_ID).write_text("fixture\n")
         self.settings = self.home / "kanban-workflow/field-service.yaml"
         self.settings.write_text("downstream: true\n")
+        self.verifier = self.home / conflicts.VERIFIER
+        self.verifier.write_text("#!/bin/sh\nset -eu\ngrep -q 'local and incoming' setting.py\n")
+        self.verifier.chmod(0o700)
         config = self.home / "profiles/field_service/config.yaml"
         config.parent.mkdir(parents=True)
         config.write_text("{}\n")
@@ -109,7 +112,7 @@ class FieldServiceReconciliationTest(unittest.TestCase):
         result = dashboard.apply(self.home, "pull", {"version": fresh["version"], "confirmed": True})
         self.assertEqual(prepared["head"], result["installed"])
         self.assertEqual(result["installed"], revision(self.source, INSTALLED_REF))
-        self.assertEqual([self.local, self.incoming],
+        self.assertEqual([self.incoming],
                          git(self.source, "show", "-s", "--format=%P", result["installed"]).stdout.split())
         self.assertEqual(text, (self.source / "setting.py").read_text())
         self.assertIsNone(conflicts.current(self.home))
@@ -151,3 +154,19 @@ class FieldServiceReconciliationTest(unittest.TestCase):
         self.assertEqual(self.base, revision(self.source, INSTALLED_REF))
         self.assertFalse((self.root / "install-receipt").exists())
         self.assertEqual(self.prior_board, self.database.read_bytes())
+
+    def test_failed_behavior_verification_preserves_source_checkpoints_and_remote(self):
+        incident = self.pause()
+        self.verifier.write_text("#!/bin/sh\nexit 24\n")
+        remote = git(self.source, "ls-remote", "origin").stdout
+        self.assertEqual({"prepared": False}, self.prepare(incident, {"setting.py": "def setting():\n    return 'incoming'\n"}))
+        current = dashboard.overview(self.home)["incident"]
+        self.assertIn("exited 24", current["problem"])
+        self.assertEqual(self.local, revision(self.source, current["snapshot"] + "/head"))
+        self.assertEqual(self.base, revision(self.source, current["snapshot"] + "/installed"))
+        self.assertEqual(self.local, revision(self.source, SOURCE_REF))
+        self.assertIsNone(current["candidate"])
+        self.assertFalse((self.root / "install-receipt").exists())
+        self.assertEqual(remote, git(self.source, "ls-remote", "origin").stdout)
+        with self.assertRaises(PermissionError):
+            dashboard.preview(self.home, "push")

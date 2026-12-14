@@ -114,6 +114,9 @@ def field_fixture(root, home):
         put(home / "kanban-workflow" / "profiles" / name / "distribution.yaml", distribution_yaml(name))
         shutil.copyfile(source / "workflow" / f"{name}.md", home / "profiles" / name / "SOUL.md")
     put(home / "kanban-workflow/field-service.yaml", "downstream: true\n")
+    verifier = home / "kanban-workflow/field-service-verify"
+    put(verifier, "#!/bin/sh\ngrep -qx 'value = installation and inbound' field-demo.txt\n")
+    verifier.chmod(0o700)
     # Keep the real Git operations on a local bare remote. The only App RPCs go to this fixture adapter.
     adapter = Path(__file__).with_name("profile_controls_app_fixture.py")
     shutil.copyfile(adapter, root / "helper.py")
@@ -319,9 +322,9 @@ def field_checks(browser, base, token, home, fixture):
     assert not git(remote, "for-each-ref", "refs/heads/hermes-local")
 
     browser.expect("Conflicting files (1)")
-    browser.expect("Prepare a candidate after a squash landing")
+    browser.expect("Prepare a verified reconciliation")
     assert browser.evaluate("document.querySelector('[aria-label=\"Field Service conflict\"] "
-                            "a[href$=\"#prepare-a-candidate-after-a-squash-landing\"]') !== null")
+                            "a[href$=\"#prepare-a-verified-reconciliation\"]') !== null")
     incident = api()["incident"]
     operation(base, None, url + "/reconcile", method="POST", status=401, data={"incident": incident["id"]})
     browser.click("Prepare with Field Service")
@@ -335,7 +338,7 @@ def field_checks(browser, base, token, home, fixture):
     browser.click("Confirm pull")
     browser.expect("Installed " + candidate)
     assert git(source, "rev-parse", INSTALLED_REF) == candidate
-    assert git(source, "rev-parse", "HEAD^2") == inbound
+    assert git(source, "rev-parse", "HEAD^") == inbound
     assert (source / "field-demo.txt").read_text() == "value = installation and inbound\n"
     assert api()["incident"] is None
     assert not git(remote, "for-each-ref", "refs/heads/hermes-local")
