@@ -549,9 +549,10 @@ def show_next_steps(settings_file, launcher=None):
     print("\nOpen the project shell.")
     print(f"  {shell_entry_command(launcher)}")
     print("Your prompt will show (hermes). Type exit to return to your previous shell.")
-    print("\nCheck the shared Hermes login for the Hermes profiles.")
+    print("\nCheck Hermes credentials for each profile's provider.")
+    print(f"For {HERMES_PROVIDER}, check the shared Hermes login.")
     print(f"  hermes -p default auth status {HERMES_PROVIDER}")
-    print("If Hermes is logged out, complete device-code sign-in once for the profiles.")
+    print(f"If signed out of {HERMES_PROVIDER}, complete the shared device-code sign-in.")
     print(f"  hermes -p default auth add {HERMES_PROVIDER} --type oauth")
     print("\nIf a card worker uses Codex, check its CLI login.")
     print("  codex login status")
@@ -568,13 +569,13 @@ def show_model_plan(home, models, configured, codex, presets, updates):
     for profile in dict.fromkeys((*models, *configured)):
         current = configured.get(profile)
         if isinstance(current, str):
-            provider, model = "Hermes configured provider", current
+            provider, model = "provider resolved by Hermes", current
         elif current is None or isinstance(current, dict):
             current = current or {}
-            provider = current.get("provider") or (HERMES_PROVIDER if profile in models else "Hermes default provider")
+            provider = current.get("provider") or (HERMES_PROVIDER if profile in models else "provider resolved by Hermes")
             model = current.get("default") or (
                 models.get(profile) if provider == HERMES_PROVIDER else None
-            ) or "provider default"
+            ) or "model resolved by Hermes"
         else:
             provider, model = "Hermes configured provider", "configured in Hermes"
         print(f"    {profile} — {provider} / {model}")
@@ -613,9 +614,12 @@ def model_settings(home, checkout, non_interactive, copilot_workers):
         presets = {profile: read_worker(checkout, profile) for profile in assignments}
         new_profiles = [profile for profile in models if profile not in configured]
         print("Proposed model and worker settings")
-        print("Each Hermes profile uses the same-named card worker preset (<profile>/worker.yaml).")
-        print(f"New Hermes profiles use the {HERMES_PROVIDER} model provider. "
-              "Workers run Codex CLI (codex) or GitHub Copilot CLI (copilot).")
+        print("  A Hermes profile's provider determines which models Hermes can use.")
+        print(f"  New workflow profiles use {HERMES_PROVIDER}. Setup keeps saved provider and model choices.")
+        print("  Card work uses the profile's same-named worker preset (<profile>/worker.yaml).")
+        print("  Codex CLI (codex) and GitHub Copilot CLI (copilot) use their own models and sign-ins.")
+        print("  On the Hermes host, ./session.sh WORKER CARD_ID shows Codex transcripts or completed Copilot responses.")
+        print("  Use --take to join or resume eligible Codex sessions or resume saved Copilot sessions after dispatch.")
         show_model_plan(home, models, configured, codex, presets, updates)
         if (new_profiles or not saved_codex) and ask(
             "Model and card worker settings (keep/customize)", "keep", model_setup_choice

@@ -252,13 +252,14 @@ class InstallRefreshTest(unittest.TestCase):
             with self.subTest(refresh=refresh), tempfile.TemporaryDirectory() as temp:
                 home = Path(temp).resolve()
                 (home / "config.yaml").write_text("kanban: {}\n")
+                coordinator = home / "profiles" / "coordinator"
+                coordinator.mkdir(parents=True)
+                provider = "openai-codex" if refresh else "openrouter"
+                (coordinator / "config.yaml").write_text(f"model:\n  provider: {provider}\n")
                 if refresh:
                     developer = home / "profiles" / "developer"
-                    developer.mkdir(parents=True)
+                    developer.mkdir()
                     (developer / "config.yaml").write_text("model:\n  default: operator-selected\n")
-                    coordinator = home / "profiles" / "coordinator"
-                    coordinator.mkdir()
-                    (coordinator / "config.yaml").write_text("model:\n  provider: openai-codex\n")
 
                 def hermes_command(argv, *, env):
                     if argv[1:3] == ["profile", "install"]:
@@ -280,11 +281,11 @@ class InstallRefreshTest(unittest.TestCase):
                 changes = {(argv[2], argv[5]): argv[6] for argv in calls
                            if argv[3:5] == ["config", "set"] and argv[5].startswith("model.")}
                 providers = {"architect", "reviewer", "developer"}
-                if not refresh:
-                    providers.add("coordinator")
                 self.assertEqual(providers, {role for role, key in changes if key == "model.provider"})
                 defaults = {role: default for (role, key), default in changes.items() if key == "model.default"}
-                expected = {"architect": "gpt-6.2-sol", "reviewer": "gpt-6.2-sol", "coordinator": "gpt-6.2-sol"}
+                expected = {"architect": "gpt-6.2-sol", "reviewer": "gpt-6.2-sol"}
+                if refresh:
+                    expected["coordinator"] = "gpt-6.2-sol"
                 if not refresh:
                     expected.update(architect="chosen-architect", developer="gpt-6.1-terra")
                 self.assertEqual(expected, defaults)
