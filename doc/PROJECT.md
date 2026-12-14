@@ -270,11 +270,13 @@ Use the card’s Worker links section to point the worker at the current task. P
 Setup asks whether to enable each Field Service direction. Both default to off. If either is enabled, setup installs the `field_service` profile. The schedule proxy runs maintenance every five minutes. Run `./update.sh` from the installation directory to run the enabled operations and synchronize the project branch immediately.
 
 - **Upstream** captures edits to managed profile prompts, skill packages, plugins, and shared code. Field Service reviews the changes and writes a title and description. The script opens or updates a draft PR in `milyin/hermes-kanban-workflow` using the host’s Git and GitHub CLI credentials. Sign in with an account that can push a branch and open a PR on the repository.
-- **Downstream** merges the upstream branch and local managed edits, then installs the result. If Git reports a conflict, Field Service tries to combine independent text edits. If changes overlap or Git cannot safely combine the files, the active workflow stays installed. Field Service records the merge commits and conflicting paths locally and shows the latest conflict under **Workflow → Profiles → Field Service** and in the maintenance output. A successful downstream merge clears the conflict status. Restart the gateway after active runs finish if the refresh calls for it.
+- **Downstream** merges the upstream branch and local managed edits, then installs the result. Field Service first tries to combine independent text edits. An unresolved conflict pauses the update and appears on **Workflow → Profiles → Field Service** with its revisions and affected files. Retries with the same inputs retain that incident and any prepared candidate. Restart the gateway after active runs finish if the refresh calls for it.
 
 To change directions, rerun `.hermes-local/kanban-workflow/source/install.sh init` from the installation directory. Once the profile is installed, you can also set `upstream` and `downstream` to `true` or `false` in `.hermes-local/kanban-workflow/field-service.yaml`.
 
-For a conflict involving overlapping content, resolve the edits or configure a rule to retain selected local files before retrying maintenance. Turn off both directions to pause Field Service. To retain local files for future merges, put their source paths or glob patterns in the front matter of `.hermes-kanban-project-workflow/field_service/prompt.md`.
+On the Field Service page, choose **Prepare with Field Service** to send the conflicting managed text files to its model. Field Service replays the merge in a disposable checkout, validates the proposed file resolutions, and shows the candidate's changes to the conflicting files against both parents. Inspect the proposal and use a fresh **Pull** or **Push** preview to confirm installation or publication under the configured direction. Each scheduled pass continues to use the ordinary deterministic rules. Project cards and Coordinator routing are for project work.
+
+Conflicts involving unsupported file types, an unfinished source merge, ambiguous behavior, or a stale proposal require operator action on the Field Service page. Resolve the edits locally and retry `./update.sh`, or configure an explicit local retention rule. To retain local files for future merges, put their source paths or glob patterns in the front matter of `.hermes-kanban-project-workflow/field_service/prompt.md`.
 
 ```yaml
 ---
@@ -291,9 +293,9 @@ To migrate an older installation with a separate shared workflow checkout, run t
 
 ### Prepare a candidate after a squash landing
 
-Use the preparation command when the installed source still conflicts with a squash landing of a reviewed reconciliation. Get the local commit from the Field Service page or maintenance output. Work from a disposable copy or backup of the clean installed **source** checkout at that exact commit. Confirm the snapshot represents the managed files at capture time. A Git bundle does not capture uncommitted changes or edits that Field Service has yet to capture.
+If the installed source still conflicts after a reviewed reconciliation was squash-merged, open **Prepare a candidate after a squash landing** in the conflict panel. The command below uses the original independent approval and the reviewed and landed Git trees to prepare a candidate. Get the local commit from the Field Service page or maintenance output. Work from a disposable copy or backup of the clean installed **source** checkout at that exact commit. Confirm the snapshot represents the managed files at capture time. A Git bundle does not capture uncommitted changes or edits that Field Service has yet to capture.
 
-In a checkout of this repository, use Git with `git merge-tree --write-tree` support and a signed-in `gh` with `gh api --paginate --slurp` support. Record the upstream GitHub repository and branch, the reconciliation PR number, the independent maintainer's GitHub review ID, and the full installed, reviewed and landed commit IDs. The review ID is the numeric suffix of the approval's `#pullrequestreview-…` link.
+In a checkout of this repository, use Git with `git merge-tree --write-tree` support and a signed-in `gh` with `gh api --paginate --slurp` support. Record the upstream GitHub repository and branch, the reconciliation PR number, the independent maintainer's GitHub review ID, and the full installed, reviewed and landed commit IDs. Use the original PR’s squash commit as the landing even if upstream has advanced. The review ID is the numeric suffix of the approval's `#pullrequestreview-…` link.
 
 ```bash
 reconciliation_dir=$(mktemp -d)
@@ -492,13 +494,15 @@ direction in `kanban-workflow/field-service.yaml` and confirmation of a fresh
 preview.
 
 - **Pull** fetches and reconciles the configured inbound revision and reads
-  back the installed commit. Resolve any reported conflict in the source
-  checkout, then get a new preview.
+  back the installed commit. With a prepared reconciliation, confirm the
+  preview for its exact candidate and input revisions.
 - **Push** uses the deployment GitHub App to publish the managed changes to
   the installation branch and verify a draft pull request. If another writer
   changes the branch after preview, get a fresh preview and confirm again. The draft stays
-  subject to normal independent review and release checks. If the local
-  source is behind the base, reconcile it before previewing another push.
+  subject to independent review in the upstream repository. A matching
+  prepared reconciliation can supply the candidate while the local source
+  is behind the base. The publication confirmation retains the configured
+  GitHub App and remote branch checks.
 
 ## Profile turn history
 

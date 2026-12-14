@@ -11,6 +11,7 @@ import sys
 
 from codex_session import WorkflowError
 from deployment import UNINSTALLED, deployment_home, environment, installation_lock, source_checkout
+import field_service_conflicts
 from field_service_settings import PROFILE, directions
 from github_signature import model_id, signature_line
 from profile_names import installed_profile_names
@@ -104,6 +105,11 @@ def merge_rules(project):
     return tuple(patterns)
 
 
+def report_conflict(home, conflict, rules):
+    incident = field_service_conflicts.record(home, conflict, rules)
+    print(f"Field Service conflict {incident[:12]}. Open Workflow → Profiles → Field Service to review it.")
+
+
 def prepare_project_publication(home, checkout, branch, head, previous):
     fetch_url = git(checkout, "remote", "get-url", "origin").stdout.strip()
     push_urls = git(checkout, "remote", "get-url", "--push", "--all", "origin").stdout.splitlines()
@@ -159,8 +165,11 @@ def maintain(root, approve_command=None):
             return describe_changes(home, checkout, base, head)
 
     downstream = enabled["downstream"]
+    rules = merge_rules(project)
     status = update(source_checkout(home), root, downstream=downstream, describe=describe if enabled["upstream"] else None,
-                    keep_local=merge_rules(project), approve_command=approve_command)
+                    keep_local=rules, approve_command=approve_command,
+                    on_conflict=lambda conflict: report_conflict(home, conflict, rules if downstream else ()),
+                    on_complete=lambda: field_service_conflicts.clear(home))
     if status == 0 and publish_project is not None:
         publish_project()
     return status or project_status

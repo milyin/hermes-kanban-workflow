@@ -2,8 +2,6 @@
 
 Hermes dispatches work, tracks assignments and dependencies, and moves one card through development and review. Use card comments for routing, blockers, and lifecycle notes. Scope, acceptance criteria, decisions, findings, and deliverables live in the linked issues, PRs, and Wiki pages.
 
-Field Service maintains the workflow installation and publishes managed installation changes upstream. It owns maintenance failures and operator escalation on its own profile page. Project cards, Coordinator routing, and named project workers are for project work. [Field Service maintenance](PROJECT.md#maintain-the-installed-workflow)
-
 ## Roles
 
 | Default profile | Work performed |
@@ -16,6 +14,10 @@ Field Service maintains the workflow installation and publishes managed installa
 The configured tactical `cards` element reconciles prioritized issues and dependencies with the board. It updates existing cards and uses the workflow intake command to queue actionable issues that lack a card, with named links to the source records. Projects can assign the element to a different profile.
 
 The Developer and Reviewer each run the worker named after their assigned profile. The launcher gets the agent, model, and prompt from that profile’s project settings and applies system defaults for omitted values. [Worker settings](PROJECT.md#configure-named-workers)
+
+## Shared workflow maintenance
+
+The project board and its roles own project work. Field Service owns maintenance of the installed workflow and publication to the shared workflow repository. Field Service records maintenance conflicts and proposals in its deployment-local state and requests operator action through its profile page. The shared upstream PR is the review record for a published maintenance draft. [Field Service operations](PROJECT.md#maintain-the-installed-workflow)
 
 ## Card links and worker results
 

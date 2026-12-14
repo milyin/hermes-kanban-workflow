@@ -292,6 +292,8 @@ def field_checks(browser, base, token, home, fixture):
     root = home.parent
     url = "/profiles/field_service/field-service"
     api = lambda path="", **kwargs: operation(base, token, url + path, **kwargs)
+    custom_soul = home / "profiles/custom-audit/SOUL.md"
+    original_soul = custom_soul.read_bytes()
     browser.go("field_service")
     browser.expect("Push disabled")
     operation(base, None, url + "/pull", status=401)
@@ -308,30 +310,36 @@ def field_checks(browser, base, token, home, fixture):
 
     put(source / "field-demo.txt", "value = installation\n")
     git(source, "commit", "-am", "Synthetic installation change")
-    local = git(source, "rev-parse", "HEAD")
     browser.click("Pull")
     browser.expect("Confirm pull")
     browser.click("Confirm pull")
     browser.expect("pull conflicted")
-    browser.expect("The last Field Service merge conflicted and was rolled back.")
-    browser.expect("Prepare a candidate after a squash landing")
-    assert api()["last_conflict"] == {
-        "local": local, "target": inbound, "paths": {"paths": ["field-demo.txt"], "count": 1}, "aborted": True,
-    }
     assert git(source, "rev-parse", INSTALLED_REF) == baseline
     assert not git(source, "status", "--porcelain")
     assert not git(remote, "for-each-ref", "refs/heads/hermes-local")
 
-    # Simulate the fixture operator reconciling changes before resubmitting.
-    git(source, "reset", "--hard", baseline)
+    browser.expect("Conflicting files (1)")
+    browser.expect("Prepare a candidate after a squash landing")
+    assert browser.evaluate("document.querySelector('[aria-label=\"Field Service conflict\"] "
+                            "a[href$=\"#prepare-a-candidate-after-a-squash-landing\"]') !== null")
+    incident = api()["incident"]
+    operation(base, None, url + "/reconcile", method="POST", status=401, data={"incident": incident["id"]})
+    browser.click("Prepare with Field Service")
+    browser.expect("Prepared reconciliation")
+    candidate = api()["incident"]["candidate"]["head"]
+    assert git(source, "rev-parse", INSTALLED_REF) == baseline
+    assert not git(remote, "for-each-ref", "refs/heads/hermes-local")
     browser.click("Pull")
     browser.expect("Confirm pull")
+    browser.expect("Uses prepared reconciliation " + candidate)
     browser.click("Confirm pull")
-    browser.expect("Installed " + inbound)
-    assert api()["last_conflict"] is None
-    assert git(source, "rev-parse", INSTALLED_REF) == inbound
+    browser.expect("Installed " + candidate)
+    assert git(source, "rev-parse", INSTALLED_REF) == candidate
+    assert git(source, "rev-parse", "HEAD^2") == inbound
+    assert (source / "field-demo.txt").read_text() == "value = installation and inbound\n"
+    assert api()["incident"] is None
     assert not git(remote, "for-each-ref", "refs/heads/hermes-local")
-    assert "Synthetic updated custom SOUL" in (home / "profiles/custom-audit/SOUL.md").read_text()
+    assert custom_soul.read_bytes() == original_soul
 
     put(home / "kanban-workflow/field-service.yaml", "downstream: true\nupstream: true\n")
     put(root / "synthetic-app-remote", "")
@@ -361,8 +369,8 @@ def field_checks(browser, base, token, home, fixture):
     assert receipt["draft"] and SECRET not in receipt["body"]
     head = git(remote, "rev-parse", "refs/heads/hermes-local/fixture")
     assert receipt["head"]["sha"] == head
-    assert git(source, "rev-parse", "HEAD") == inbound
-    assert git(source, "rev-parse", INSTALLED_REF) == inbound
+    assert git(source, "rev-parse", "HEAD") == candidate
+    assert git(source, "rev-parse", INSTALLED_REF) == candidate
     assert git(remote, "rev-parse", "refs/heads/main") == inbound
 
     browser.click("Push")
@@ -423,8 +431,9 @@ def run(hermes, chromium, *, field_service_only=False):
                "HERMES_PROJECT_HEAVY_FIXTURE_ID": os.environ["HERMES_PROJECT_HEAVY_FIXTURE_ID"]}
         subprocess.run([hermes, "-p", "default", "kanban", "list", "--json"], env=env, cwd=root,
                        stdin=subprocess.DEVNULL, check=True, timeout=30)
-        stack.enter_context(process([hermes, "-p", "default", "gateway", "run"], root, env, "gateway"))
-        poll(lambda: "Cron scheduler will tick" in (home / "logs/gateway.log").read_text())
+        if not field_service_only:
+            stack.enter_context(process([hermes, "-p", "default", "gateway", "run"], root, env, "gateway"))
+            poll(lambda: "Cron scheduler will tick" in (home / "logs/gateway.log").read_text())
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -451,9 +460,7 @@ def run(hermes, chromium, *, field_service_only=False):
             poll(lambda: evaluate("!!document.getElementById('workflow-profiles-tab')"))
             browser = Browser(evaluate)
             try:
-                if field_service_only:
-                    put(home / "profiles/custom-audit/SOUL.md", "Synthetic updated custom SOUL.\n")
-                else:
+                if not field_service_only:
                     common_checks(browser, base, token, home, project)
                 field_checks(browser, base, token, home, field)
             except Exception:
@@ -474,13 +481,13 @@ def run(hermes, chromium, *, field_service_only=False):
         for path, digest in watched.items():
             assert (sha256(path.read_bytes()).digest() if path.exists() else None) == digest, path.name
     print("Installed Chromium Field Service checks passed." if field_service_only else
-          "Installed Chromium profile controls and Field Service checks passed.")
+          "Installed Chromium profile and Field Service checks passed.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hermes", required=True)
     parser.add_argument("--chromium", required=True)
-    parser.add_argument("--field-service-only", action="store_true", help="run the Field Service panel checks only")
+    parser.add_argument("--field-service-only", action="store_true")
     args = parser.parse_args()
     run(args.hermes, args.chromium, field_service_only=args.field_service_only)

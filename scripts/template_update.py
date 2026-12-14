@@ -17,7 +17,7 @@ import tempfile
 from urllib.parse import urlencode
 
 from deployment import UNINSTALLED, deployment_home, installation_lock, source_checkout
-from project import github_repo, write_runtime_text
+from project import github_repo
 from template_guard import protect, protect_if_deployed, tracked_paths
 
 
@@ -25,7 +25,6 @@ SOURCE_REF = "refs/hermes/runtime-source"
 INSTALLED_REF = "refs/hermes/runtime-installed"
 PENDING_REF = "refs/hermes/runtime-update-pending"
 PUBLICATION_REF = "refs/hermes/field-service-publication"
-MERGE_CONFLICT_STATE = Path("kanban-workflow/field-service-conflict.json")
 PUBLICATION_REPOSITORY = "milyin/hermes-kanban-workflow"
 UPSTREAM_KEY = "hermes.templateUpstream"
 UPDATE_ENV = "HERMES_TEMPLATE_UPDATE_COMMIT"
@@ -117,14 +116,10 @@ class MergeConflict(ValueError):
         self.local = revision(repository)
         self.paths = paths
         self.aborted = aborted
+        self.pinned_from = None
         message = ("Field Service could not merge without dropping changes. The active workflow is unchanged."
                    if aborted else conflict_instructions(repository, "workflow"))
         super().__init__(message)
-
-    def record(self, home):
-        write_runtime_text(home / MERGE_CONFLICT_STATE, json.dumps({
-            "local": self.local, "target": self.target, "paths": self.paths, "aborted": self.aborted,
-        }))
 
 
 def unmerged_paths(repository):
@@ -155,18 +150,21 @@ def merge_text(base, local, incoming):
     return "".join(result + before[end:])
 
 
-def resolve_text_conflict(repository, path):
+def text_conflict(repository, path):
     entries = git(repository, "--literal-pathspecs", "ls-files", "-u", "-z", "--", path).stdout
     stages = [entry.partition("\t")[0].split() for entry in entries.split("\0") if entry]
     if len(stages) != 3 or len({stage[0] for stage in stages}) != 1 or stages[0][0] not in {"100644", "100755"}:
-        return False
+        return None
     try:
         blobs = [git(repository, "cat-file", "blob", oid, raw=True).stdout.decode("utf-8") for _, oid, _ in stages]
     except UnicodeError:
-        return False
+        return None
     if any("\0" in blob or len(blob) > 40000 for blob in blobs):
-        return False
-    combined = merge_text(*blobs)
+        return None
+    return blobs
+
+
+def stage_text_resolution(repository, path, combined):
     if combined is None or any(line.startswith(("<<<<<<< ", "=======", ">>>>>>> ")) for line in combined.splitlines()):
         return False
     if path.endswith(".py"):
@@ -182,11 +180,16 @@ def resolve_text_conflict(repository, path):
     return True
 
 
+def resolve_text_conflict(repository, path):
+    blobs = text_conflict(repository, path)
+    return blobs is not None and stage_text_resolution(repository, path, merge_text(*blobs))
+
+
 def matching_paths(names, patterns):
     return [path for path in names.split("\0") if path and any(fnmatchcase(path, rule) for rule in patterns)]
 
 
-def merge(repository, target, *, keep_local=None, pinned_from="HEAD"):
+def merge(repository, target, *, keep_local=None, pinned_from="HEAD", resolve_remaining=None):
     if ancestor(repository, target, "HEAD"):
         return
     needs_pins = keep_local and (pinned_from != target or not ancestor(repository, "HEAD", target))
@@ -210,6 +213,9 @@ def merge(repository, target, *, keep_local=None, pinned_from="HEAD"):
                 git(repository, "--literal-pathspecs", "restore", "--source=" + pinned_from,
                     "--staged", "--worktree", "--", *pinned)
         unresolved = [path for path in unmerged_paths(repository) if not resolve_text_conflict(repository, path)]
+        if unresolved and resolve_remaining is not None:
+            resolve_remaining(repository, unresolved)
+            unresolved = unmerged_paths(repository)
         if not unresolved:
             git(repository, *MERGE_IDENTITY, "commit", "--no-edit")
             print("Merged workflow changes after resolving conflicts and applying local rules.", flush=True)
@@ -219,6 +225,13 @@ def merge(repository, target, *, keep_local=None, pinned_from="HEAD"):
         raise
     git(repository, "merge", "--abort")
     raise MergeConflict(repository, target, unresolved, aborted=True)
+
+
+def retain_local_files(repository, captured, rules):
+    changed = git(repository, "diff", "--name-only", "--no-renames", "-z", captured, "HEAD").stdout
+    if pinned := matching_paths(changed, rules):
+        git(repository, "--literal-pathspecs", "restore", "--source=" + captured, "--staged", "--worktree", "--", *pinned)
+        git(repository, *MERGE_IDENTITY, "commit", "-m", "Retain installation-specific workflow files")
 
 
 def current_branch(repository):
@@ -411,14 +424,12 @@ def publish_pull_request(checkout, home, upstream, head, remote, source, branch,
 
 
 def run_update(template, root, home, *, downstream, describe=None, keep_local=(), approve_command=None,
-               expected_upstream=None, expected_tree=None, quiet=False):
+               expected_upstream=None, expected_tree=None, quiet=False, reconcile=None):
     from runtime_sources import capture_runtime
     from upgrade_configuration import approval_args, reconcile_upgrade
 
-    if downstream and (target := revision(template, "MERGE_HEAD")):
-        conflict = MergeConflict(template, target, unmerged_paths(template))
-        conflict.record(home)
-        raise conflict
+    if (target := revision(template, "MERGE_HEAD")):
+        raise MergeConflict(template, target, unmerged_paths(template))
     require_clean(template)
     head = revision(template)
     checkout_branch = current_branch(template)
@@ -459,21 +470,20 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
         if checkout_branch != branch:
             start = baseline if not saved else head
             git(template, "-c", "core.hooksPath=/dev/null", "switch", "--no-track", "-c", branch, start)
-        merge(template, captured, keep_local=keep_local if downstream else None, pinned_from=captured)
-        merge(template, upstream, keep_local=keep_local if downstream else None, pinned_from=captured)
+        rules = keep_local if downstream else ()
+        merge(template, captured, keep_local=rules, pinned_from=captured)
+        if reconcile is None:
+            try:
+                merge(template, upstream, keep_local=rules, pinned_from=captured)
+            except MergeConflict as conflict:
+                conflict.pinned_from = captured
+                raise
+        else:
+            reconcile(template, upstream, captured)
         if downstream and keep_local:
             # An upstream-only pass may have merged changes before these rules were configured.
-            changed = git(template, "diff", "--name-only", "--no-renames", "-z", captured, "HEAD").stdout
-            pinned = matching_paths(changed, keep_local)
-            if pinned:
-                git(template, "--literal-pathspecs", "restore", "--source=" + captured,
-                    "--staged", "--worktree", "--", *pinned)
-                git(template, *MERGE_IDENTITY, "commit", "-m", "Retain installation-specific workflow files")
+            retain_local_files(template, captured, keep_local)
         require_clean(template)
-    except MergeConflict as conflict:
-        if downstream:
-            conflict.record(home)
-        raise
     finally:
         if guarded and not git_path(template, "MERGE_HEAD").exists():
             protect(template)
@@ -481,8 +491,6 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
 
     if deployment_home(root) != home:
         raise ValueError("The deployment changed during the update.")
-    if downstream:
-        (home / MERGE_CONFLICT_STATE).unlink(missing_ok=True)
     installed = revision(template)
     if downstream and (installed != previously_installed or pending):
         installer = template / "install.sh"
@@ -530,20 +538,22 @@ def template_lease(template, home, *, blocking=True):
             yield True
 
 
-def update(template, root, *, downstream, describe=None, keep_local=(), approve_command=None):
+def update(template, root, *, downstream, describe=None, keep_local=(), on_conflict=None, on_complete=None,
+           approve_command=None):
     template, root = Path(template).resolve(), Path(root).resolve()
     try:
         home = deployment_home(root)
         with template_lease(template, home):
             try:
-                return run_update(template, root, home, downstream=downstream, describe=describe, keep_local=keep_local,
-                                  approve_command=approve_command)
+                status = run_update(template, root, home, downstream=downstream, describe=describe, keep_local=keep_local,
+                                    approve_command=approve_command)
+                if status == 0 and on_complete is not None:
+                    on_complete()
+                return status
             except MergeConflict as conflict:
                 print(f"Update paused: {conflict}", file=sys.stderr)
-                print(f"Local commit {conflict.local}, merge target {conflict.target}. "
-                      f"Conflicting paths: {json.dumps(conflict.paths)}", file=sys.stderr)
-                if downstream:
-                    print("See Workflow → Profiles → Field Service for conflict recovery.", file=sys.stderr)
+                if on_conflict is not None:
+                    on_conflict(conflict)
                 return 1
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         if isinstance(error, subprocess.CalledProcessError) and error.stderr:

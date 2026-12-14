@@ -165,7 +165,7 @@ class TemplateUpdateTest(unittest.TestCase):
              "github.exists() and runpy.run_path(str(github)); "
              "describe = (lambda *args: ('Describe change', 'Observed runtime edit')) if sys.argv[6] == '1' else None; "
              "raise SystemExit(update(*sys.argv[3:5], downstream=sys.argv[5] == '1', describe=describe, "
-             "keep_local=json.loads(sys.argv[7]), approve_command=json.loads(sys.argv[9])))",
+             "keep_local=json.loads(sys.argv[7]), approve_command=json.loads(sys.argv[9]), on_conflict=lambda result: print(result.paths)))",
              str(self.fixture_modules), str(ROOT / "scripts"), str(self.template), str(self.root),
              str(int(downstream)), str(int(publish)), json.dumps(keep_local), str(ROOT / "workflow"),
              json.dumps(approve_command)],
@@ -581,22 +581,16 @@ github_app.api = api
         result = self.run_update()
         self.assertNotEqual(0, result.returncode)
         self.assertIn("could not merge without dropping changes", result.stderr)
-        self.assertIn("managed-source", result.stderr)
-        self.assertIn("Profiles → Field Service", result.stderr)
+        self.assertIn("managed-source", result.stdout)
         self.assertFalse(self.receipt.exists())
         self.assertEqual("", self.git(self.template, "status", "--porcelain"))
         self.assertEqual("operator runtime adaptation\n", (runtime / "managed-source").read_text())
         captured = self.git(self.template, "rev-parse", "refs/hermes/runtime-source")
-        conflict_state = runtime / "kanban-workflow/field-service-conflict.json"
-        expected = {"local": captured, "target": upstream, "paths": ["managed-source"], "aborted": True}
-        self.assertEqual(expected, json.loads(conflict_state.read_text()))
         for _ in range(2):
             self.assertNotEqual(0, self.run_update().returncode)
             self.assertEqual(captured, self.git(self.template, "rev-parse", "HEAD"))
-            self.assertEqual(expected, json.loads(conflict_state.read_text()))
         resolved = self.run_update(keep_local=("managed-source",))
         self.assertEqual(0, resolved.returncode, resolved.stderr)
-        self.assertFalse(conflict_state.exists())
         self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD^2"))
         self.assertEqual("operator runtime adaptation\n", (self.template / "managed-source").read_text())
         self.assertEqual("new related setting\n", (self.template / "managed-extra").read_text())
