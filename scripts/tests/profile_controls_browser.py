@@ -292,6 +292,8 @@ def field_checks(browser, base, token, home, fixture):
     root = home.parent
     url = "/profiles/field_service/field-service"
     api = lambda path="", **kwargs: operation(base, token, url + path, **kwargs)
+    custom_soul = home / "profiles/custom-audit/SOUL.md"
+    original_soul = custom_soul.read_bytes()
     browser.go("field_service")
     browser.expect("Push disabled")
     operation(base, None, url + "/pull", status=401)
@@ -334,7 +336,7 @@ def field_checks(browser, base, token, home, fixture):
     assert (source / "field-demo.txt").read_text() == "value = installation and inbound\n"
     assert api()["incident"] is None
     assert not git(remote, "for-each-ref", "refs/heads/hermes-local")
-    assert "Synthetic updated custom SOUL" in (home / "profiles/custom-audit/SOUL.md").read_text()
+    assert custom_soul.read_bytes() == original_soul
 
     put(home / "kanban-workflow/field-service.yaml", "downstream: true\nupstream: true\n")
     put(root / "synthetic-app-remote", "")
