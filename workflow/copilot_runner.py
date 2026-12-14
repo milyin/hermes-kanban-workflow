@@ -58,6 +58,28 @@ SANDBOX_ERROR = re.compile(
 )
 
 
+# The workflow runs in its own virtualenv, separate from the Hermes agent's redactor.
+CREDENTIAL_TOKEN = re.compile(
+    r"gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}"
+    r"|gl(?:pat|oas|dt|rt|cbt|ptt|soat)-[A-Za-z0-9_-]{10,}"
+    r"|(?:sk-|sk_(?:live|test)_|xox[baprs]-|pypi-|npm_|hf_)[A-Za-z0-9_-]{10,}"
+    r"|AIza[A-Za-z0-9_-]{30,}|(?:AKIA|ASIA)[A-Z0-9]{16}"
+    r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+)
+PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")
+AUTH_VALUE = re.compile(
+    r"\b((?:bearer[ \t]+|authorization[ \"']*:[ \t]*[\"']?basic[ \t]+))[A-Za-z0-9._~+/=-]{8,}",
+    re.IGNORECASE,
+)
+URL_USERINFO = re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^/@\s\"'<>]+@", re.IGNORECASE)
+CREDENTIAL_VALUES = re.compile(
+    r"(\b(?:[a-z0-9]+[_-])*"
+    r"(?:token|api[_-]?key|client[_-]?secret|secret[_-]?key|password|passwd|credential)"
+    r"[ \"']*[:=][ \t]*)"
+    r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&#"'<>()\[\]{}]+)""", re.IGNORECASE
+)
+
+
 def require_admin_path(path, *, directory=False):
     for entry in (*reversed(path.parents), path):
         metadata = entry.lstat()
@@ -210,7 +232,8 @@ def check_cli(env, token, *, native_sandbox, network_enabled, sandbox_policy_pat
         probe = subprocess.run([bubblewrap, "--unshare-all", "--ro-bind", "/", "/", "--", "/bin/true"],
                                env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
         if probe.returncode:
-            raise WorkflowError(f"Managed Copilot isolation is unavailable: {probe.stderr.strip() or 'bwrap failed'}")
+            diagnostic = redact(probe.stderr, (token,)).strip() or "bwrap failed"
+            raise WorkflowError(f"Managed Copilot isolation is unavailable: {diagnostic}")
     except subprocess.TimeoutExpired as error:
         raise WorkflowError("Timed out checking GitHub Copilot CLI or its sandbox prerequisites") from error
     require_managed_sandbox(sandbox_policy_path)
@@ -300,14 +323,51 @@ def require_unsafe_host_mode():
         raise WorkflowError(f"Copilot device policy at {MANAGED_SETTINGS} requires sandboxing")
 
 
-def redact(text, environment):
+def credential_values(environment):
     secrets = [environment.get(key) for key in
                (LOGIN_TOKEN, "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")]
     if alternate := environment.get(INSTALLATION_TOKENS):
         secrets.extend(json.loads(alternate).values())
-    for secret in sorted(filter(None, secrets), key=len, reverse=True):
+    return sorted(filter(None, secrets), key=len, reverse=True)
+
+
+def redact_tokens(text, secrets):
+    for secret in secrets:
         text = text.replace(json.dumps(secret, ensure_ascii=False)[1:-1], "[redacted]").replace(secret, "[redacted]")
-    return text
+    return CREDENTIAL_TOKEN.sub("[redacted]", text)
+
+
+def redact(text, secrets):
+    text = redact_tokens(text, secrets)
+    text = PRIVATE_KEY.sub("[redacted]", text)
+    text = AUTH_VALUE.sub(r"\1[redacted]", text)
+    text = URL_USERINFO.sub(r"\1[redacted]@", text)
+
+    def redact_value(match):
+        value = match[0][len(match[1]):]
+        quote = value[0] if value.startswith(('"', "'")) else ""
+        return match[1] + quote + "[redacted]" + quote
+
+    return CREDENTIAL_VALUES.sub(redact_value, text)
+
+
+def redact_event_values(value, secrets):
+    if isinstance(value, str):
+        return redact(value, secrets)
+    if isinstance(value, dict):
+        return {key: redact_event_values(item, secrets) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_event_values(item, secrets) for item in value]
+    return value
+
+
+def redact_result(raw, secrets):
+    try:
+        result = json.loads(raw, object_pairs_hook=unique_fields, parse_constant=reject_non_json_constant)
+    except (ValueError, RecursionError, WorkflowError):
+        return raw
+    filtered = redact_event_values(result, secrets)
+    return raw if filtered == result else json.dumps(filtered).encode("utf-8")
 
 
 def session_events(config, session_id):
@@ -318,21 +378,25 @@ def read_history(path, session_id):
     try:
         if path.resolve(strict=True) != path or not path.is_file():
             return None
-        history = path.read_text(encoding="utf-8")
-        events = [json.loads(line) for line in history.rstrip("\n").split("\n")]
+        with path.open(encoding="utf-8") as file:
+            events = [json.loads(line, parse_constant=reject_non_json_constant) for line in file]
         start = events[0]
         if (start["type"] == "session.start" and start["data"]["sessionId"] == str(session_id)
                 and any(event["type"] == "user.message" for event in events)):
-            return history
-    except (OSError, ValueError, IndexError, KeyError, TypeError):
+            return events
+    except (OSError, ValueError, IndexError, KeyError, TypeError, RecursionError, WorkflowError):
         pass
     return None
+
+
+def write_history(path, events):
+    write_file(path, "".join(json.dumps(event, allow_nan=False) + "\n" for event in events))
 
 
 def retain_history(config, session_id, destination, env):
     history = read_history(session_events(config, session_id), session_id)
     if history is not None:
-        write_file(destination, redact(history, env))
+        write_history(destination, redact_event_values(history, credential_values(env)))
 
 
 def copilot_session_path(session_id, host_mode, session_root):
@@ -452,6 +516,7 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
             private, workspace, policy, private_paths, environment, token, native_sandbox, policy_directory,
             retained=retained)
         binary = None
+        secrets_to_redact = credential_values(env)
         prompt = (
             f"Your final response must conform to this JSON schema:\n{json.dumps(schema)}\n\n"
             f"{instruction}\n\nUse the shell tool with {shlex.quote(str(workspace))} as your working directory "
@@ -505,9 +570,9 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                     raw, errors = process.communicate(timeout=remaining_worker_time(deadline))
                 except subprocess.TimeoutExpired as error:
                     raise WorkflowError("GitHub Copilot CLI timed out. Check access to the Copilot service.") from error
-            raw_text = redact(raw.decode("utf-8", errors="surrogateescape"), env).strip()
+            raw_text = redact_tokens(raw.decode("utf-8", errors="surrogateescape"), secrets_to_redact).strip()
             raw = raw_text.encode("utf-8", errors="surrogateescape")
-            diagnostics = redact(errors.decode("utf-8", errors="replace"), env)
+            diagnostics = redact(errors.decode("utf-8", errors="replace"), secrets_to_redact)
             with log.open("a" if correction else "w", encoding="utf-8") as file:
                 file.write(diagnostics)
             combined = diagnostics + "\n" + raw_text
@@ -522,8 +587,8 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                     raise WorkflowError(f"GitHub Copilot CLI authentication failed. Check {LOGIN_TOKEN}. See {log}")
                 raise WorkflowError(f"GitHub Copilot CLI exited with status {process.returncode}. See {log}")
             if not native_sandbox:
-                return redact(copilot_host_response(raw), env)
-            return raw
+                return redact(copilot_host_response(raw), secrets_to_redact)
+            return redact_result(raw, secrets_to_redact)
 
         def preserve_correction(pending):
             nonlocal retained
@@ -563,7 +628,7 @@ def resume_copilot(workspace, model, run_dir, lease, *, policy, private_paths, e
         cwd, config, env, probe_env, sandbox_policy_path = prepare_copilot_home(
             Path(temporary).resolve(), workspace, policy, private_paths, environment, token,
             native_sandbox, policy_directory, interactive=True)
-        write_file(session_events(config, session_id), saved)
+        write_history(session_events(config, session_id), saved)
 
         def disconnected(number, _frame):
             raise InterruptedError(number)

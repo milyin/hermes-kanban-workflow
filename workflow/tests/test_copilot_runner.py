@@ -91,6 +91,33 @@ print(json.dumps({{"status": "blocked", "links": None, "reason": "Synthetic resp
         path.write_text(content)
         path.chmod(0o700)
 
+    def test_retained_history_redacts_credentials_from_nested_event_values(self):
+        session_id = "3b18d03b-2291-42b7-89dc-009519cd0878"
+        config = self.run_dir / "copilot"
+        events = copilot_runner.session_events(config, session_id)
+        events.parent.mkdir(parents=True)
+        other_token = "ghp_" + "Z9" * 18
+        original = [
+            {"type": "session.start", "data": {"sessionId": session_id}},
+            {"type": "user.message", "data": {"content": f'Remember "café"\n{other_token}'}},
+            {"type": "tool.execution_complete", "data": {"result": {
+                "parts": ["Authorization: Bearer synthetic-opaque-value",
+                          "https://example.test/t?access_token=synthetic-query-value&line=2",
+                          'password="synthetic multiword value"', self.env["COPILOT_GITHUB_TOKEN"], 7, None],
+            }}},
+        ]
+        events.write_text("".join(json.dumps(event) + "\n" for event in original), encoding="utf-8")
+        history = self.run_dir / "history.jsonl"
+
+        copilot_runner.retain_history(config, session_id, history, self.env)
+        retained = copilot_runner.read_history(history, session_id)
+
+        self.assertEqual(original[0], retained[0])
+        self.assertEqual('Remember "café"\n[redacted]', retained[1]["data"]["content"])
+        self.assertEqual(["Authorization: Bearer [redacted]", "https://example.test/t?access_token=[redacted]&line=2",
+                          'password="[redacted]"', "[redacted]", 7, None],
+                         retained[2]["data"]["result"]["parts"])
+
     def test_resume_rebuilds_managed_settings_and_retains_only_redacted_events(self):
         _, root = self.bind_policies()
         self.policy.unlink()
@@ -583,22 +610,28 @@ print(json.dumps({{"challenge": raw}}))
                                         environment={**self.env, "GH_TOKEN": "synthetic-app-token"}, token="synthetic-token")
 
     def test_copilot_output_and_diagnostics_are_redacted(self):
-        self.executable("copilot", """#!/bin/sh
-if [ "$2" = "--version" ]; then
-    echo 'GitHub Copilot CLI 1.0.124.'
-    exit 0
-fi
-printf '{"status":"blocked","links":null,"reason":"%s"}\\n' "$COPILOT_GITHUB_TOKEN"
-echo "$COPILOT_GITHUB_TOKEN" >&2
+        other_token = "github_pat_" + "Z9" * 20
+        self.executable("copilot", f"""#!{sys.executable}
+import json
+import os
+import sys
+
+if "--version" in sys.argv:
+    print("GitHub Copilot CLI 1.0.124.")
+    raise SystemExit(0)
+token = os.environ["COPILOT_GITHUB_TOKEN"]
+print(json.dumps({{"status": "blocked", "links": None, "reason": token + chr(10) + "Bearer synthetic-opaque-value"}}))
+print(token, {other_token!r}, "Authorization: Basic c3ludGhldGljCg==", sep=chr(10), file=sys.stderr)
 """)
         with (self.run_dir / "lease").open("w") as lease:
             result, raw = copilot_runner.run_copilot(
                 self.workspace, "", "auto", self.run_dir, lease, policy=DEFAULT_POLICY,
                 private_paths=(), environment=self.env, token=self.env["COPILOT_GITHUB_TOKEN"], role="developer",
             )
-        self.assertEqual("[redacted]", result["reason"])
+        self.assertEqual("[redacted]\nBearer [redacted]", result["reason"])
         self.assertNotIn(b"synthetic-token", raw)
-        self.assertEqual("[redacted]\n", (self.run_dir / "copilot.log").read_text())
+        self.assertEqual("[redacted]\n[redacted]\nAuthorization: Basic [redacted]\n",
+                         (self.run_dir / "copilot.log").read_text())
 
     def test_network_enabled_requires_sandbox_dependencies(self):
         policy = {**DEFAULT_POLICY, "network": {"enabled": True, "direct": True, "domains": {}}}
