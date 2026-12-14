@@ -21,12 +21,20 @@ GUIDED_SETUP = [
     ("GitHub App for this deployment", "skip"),
     ("Dashboard access (local/ssh) [local]: ", ""),
     ("Dashboard port on this host (choose a free port, Enter for CLI-only): ", ""),
-    ("Hermes model for the developer profile", ""),
+]
+MODEL_REVIEW = "Model and card worker settings (keep/customize) [keep]: "
+KEEP_SETTINGS = [*GUIDED_SETUP, (MODEL_REVIEW, "")]
+CUSTOM_SETTINGS = [
+    *GUIDED_SETUP,
+    (MODEL_REVIEW, "customize"),
+    ("Hermes model for the developer profile", "fixture-hermes-developer"),
     ("Hermes model for the reviewer profile", ""),
     ("Hermes model for the coordinator profile", ""),
     ("Hermes model for the architect profile", ""),
-    ("Codex agent model for workflow jobs", ""),
-    ("Customize the named workers (yes/no) [no]: ", ""),
+    ("Default Codex model for named workers", "fixture-codex-default"),
+    ("Card worker for developer (codex/copilot)", "codex"),
+    ("Model for the developer card worker (blank inherits fixture-codex-default)", "fixture-developer-worker"),
+    ("Card worker for reviewer (codex/copilot)", "copilot"),
 ]
 TOOLS = """
 import json
@@ -111,20 +119,33 @@ import shutil
 import sys
 
 import install
+import copilot_runner
 
 # Substitute the platform operations after the dependency setup. The shipped
 # installer handles acquisition, all prompts, branch setup, and final status.
 sys.executable = shutil.which("python3")
 
-def prepare_board(root):
+def record(stage, args):
     with open(os.environ["TRANSCRIPT_CALLS"], "a") as sink:
-        sink.write(json.dumps(["board", []]) + "\\n")
+        sink.write(json.dumps([stage, args]) + "\\n")
+
+def prepare_board(root):
+    record("board", [])
     return "default"
+
+def preflight_copilot(model, *, policy, private_paths, environment, token, host_mode):
+    assert token == "synthetic-transcript-credential"
+    assert not host_mode
+    record("copilot", [model])
+    print("Synthetic managed Copilot check started.")
+    if os.environ.get("TRANSCRIPT_FAILURE") == "copilot":
+        raise copilot_runner.WorkflowError("Synthetic Copilot preflight failed")
 
 install.prepare_board = prepare_board
 install.configure_approvals = lambda *args: None
 install.configure_cron_jobs = lambda root: None
 install.configure_native_dispatch = lambda *args: None
+copilot_runner.preflight_copilot = preflight_copilot
 raise SystemExit(install.main())
 """
 
@@ -145,6 +166,7 @@ class InstallationTranscriptTest(unittest.TestCase):
             "PATH": os.pathsep.join((str(self.bin), os.defpath)),
             "TRANSCRIPT_CALLS": str(self.calls_file),
             "TRANSCRIPT_TEMPLATE_URL": ORIGIN,
+            "COPILOT_GITHUB_TOKEN": SECRET,
             "BOOTSTRAP_SCRIPT": str(BOOTSTRAP),
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull,
@@ -192,8 +214,13 @@ class InstallationTranscriptTest(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in self.calls_file.read_text().splitlines()]
 
-    def assert_concise(self, transcript):
-        self.assertLess(len(transcript), 6000, transcript[:6000])
+    def guided_local(self, answers, *, failure=None):
+        env = self.env | ({"TRANSCRIPT_FAILURE": failure} if failure else {})
+        return run_piped_bootstrap(self.area, env, ("--parent", self.root, "--workflow-repo", "",
+                                                   "--workflow-branch", "main"), answers)
+
+    def assert_concise(self, transcript, *, limit=6000):
+        self.assertLess(len(transcript), limit, transcript[:limit])
         for raw in (SECRET, "raw-child-log", "Receiving objects:", "Installing Python dependencies",
                     "Collecting workflow dependencies", "Successfully installed workflow dependencies"):
             self.assertNotIn(raw, transcript)
@@ -208,7 +235,7 @@ class InstallationTranscriptTest(unittest.TestCase):
             self.area, self.env, (),
             [("Installation directory > ", self.root.name),
              ("Project workflow repository (", PROJECT_URL),
-             ("Project workflow starting branch [main]: ", ""), *GUIDED_SETUP],
+             ("Project workflow starting branch [main]: ", ""), *KEEP_SETTINGS],
         )
         self.assertEqual(0, status, transcript)
         self.assert_concise(transcript)
@@ -219,13 +246,105 @@ class InstallationTranscriptTest(unittest.TestCase):
             "The remote repository is empty.",
             f"Installing Hermes runtime dependencies in {self.root / '.hermes-local'}",
             "Creating the workflow Python environment", "Installing workflow Python dependencies",
-            "Project workflow branch:", "Publish Field Service pull requests upstream", "Project initialized.",
+            "Project workflow branch:", "Publish Field Service pull requests upstream",
+            "Apply Field Service workflow updates downstream", "GitHub App for this deployment",
+            "Dashboard access (local/ssh)", "Dashboard port on this host",
+            "Proposed model and worker settings", "Named workers do the work on assigned cards",
+            "developer — openai-codex / gpt-6.1-terra", "developer — codex / gpt-6.2-sol",
+            "reviewer — codex / gpt-6.2-sol", "A blank worker model inherits", MODEL_REVIEW,
+            "Project initialized.", "Hermes model readiness: unverified.", "Codex model readiness: unverified.",
         )
+        self.assertEqual(1, transcript.count(MODEL_REVIEW))
+        for individual in ("Hermes model for the", "Default Codex model for named workers", "Card worker for"):
+            self.assertNotIn(individual, transcript)
         self.assertEqual(["template", "project", "hermes", "venv", "pip", "board", "workflow"],
                          [stage for stage, _ in self.calls()])
         branch = self.git(self.root / PROJECT, "branch", "--show-current")
         self.assertTrue(branch.startswith("hermes-project/"))
         self.assertEqual(branch, self.git(self.remote, "for-each-ref", "--format=%(refname:short)"))
+
+    def test_customize_a_codex_developer_and_copilot_reviewer(self):
+        status, transcript = self.guided_local([*CUSTOM_SETTINGS, ("Model for the reviewer card worker", "")])
+        self.assertEqual(0, status, transcript)
+        self.assert_concise(transcript, limit=7000)
+        self.assert_in_order(
+            transcript, MODEL_REVIEW, "blank inherits fixture-codex-default", "blank inherits auto",
+            "Selected model and worker settings", "developer — openai-codex / fixture-hermes-developer",
+            "developer — codex / fixture-developer-worker", "reviewer — copilot / auto",
+            "Managed Copilot requires GitHub Copilot CLI", "administrator-managed policy",
+            "Copilot uses a separate login", "COPILOT_GITHUB_TOKEN",
+            "Synthetic managed Copilot check started.", "Copilot preflight passed",
+            "Project initialized.", "Codex model readiness: unverified.",
+        )
+        self.assertEqual(1, transcript.count(MODEL_REVIEW))
+        checkout = self.root / PROJECT
+        self.assertEqual("model: fixture-developer-worker\n", (checkout / "developer/worker.yaml").read_text())
+        self.assertEqual("agent: copilot\n", (checkout / "reviewer/worker.yaml").read_text())
+        self.assertEqual(["copilot", ["auto"]], self.calls()[-2])
+        stage, args = self.calls()[-1]
+        self.assertEqual("workflow", stage)
+        self.assertEqual(["--codex-model", "fixture-codex-default", "--profile-model", "developer",
+                          "fixture-hermes-developer"], args[4:9])
+
+    def test_failed_managed_copilot_preflight_leaves_model_and_worker_choices_unsaved(self):
+        answers = [*CUSTOM_SETTINGS, ("Model for the reviewer card worker", "fixture-copilot-model")]
+        status, transcript = self.guided_local(answers, failure="copilot")
+        self.assertEqual(1, status, transcript)
+        self.assert_concise(transcript)
+        self.assert_in_order(transcript, "reviewer — copilot / fixture-copilot-model",
+                             "Copilot uses a separate login", "Synthetic managed Copilot check started.",
+                             "Installation failed: Synthetic Copilot preflight failed")
+        self.assertNotIn("Copilot preflight passed", transcript)
+        self.assertNotIn("Project initialized", transcript)
+        self.assertEqual(["copilot", ["fixture-copilot-model"]], self.calls()[-1])
+        self.assertNotIn("workflow", [stage for stage, _ in self.calls()])
+        for relative in (
+            f"{PROJECT}/developer/worker.yaml", f"{PROJECT}/reviewer/worker.yaml",
+            ".hermes-local/kanban-workflow/default-codex-model", ".hermes-local/profiles/developer/config.yaml",
+            ".hermes-local/codex/config.toml", ".hermes-local/dashboard.env",
+        ):
+            self.assertFalse((self.root / relative).exists(), relative)
+
+    def test_rerun_reviews_saved_overrides_and_unattended_flags_stay_explicit(self):
+        status, transcript = self.unattended("--workflow-repo", "")
+        self.assertEqual(0, status, transcript)
+        saved = {
+            ".hermes-local/kanban-workflow/default-codex-model": "saved-codex\n",
+            ".hermes-local/profiles/developer/config.yaml": "model: {provider: openai-codex, default: saved-hermes}\n",
+            ".hermes-local/profiles/reviewer/config.yaml": "model: {provider: openrouter, default: saved-reviewer}\n",
+            ".hermes-local/profiles/coordinator/config.yaml": "{}\n",
+            ".hermes-local/profiles/architect/config.yaml": "{}\n",
+            ".hermes-local/profiles/custom/config.yaml": "model: {provider: openrouter, default: saved-custom-hermes}\n",
+            f"{PROJECT}/developer/worker.yaml": "# Keep this comment\nmodel: saved-developer-worker\n",
+            f"{PROJECT}/reviewer/worker.yaml": "agent: copilot\nmodel: saved-reviewer-worker\n",
+            f"{PROJECT}/custom/worker.yaml": "prompt: Keep this custom worker prompt.\n",
+        }
+        for relative, content in saved.items():
+            path = self.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        status, guided = run_piped_bootstrap(
+            self.area, self.env, ("--parent", self.root),
+            [*GUIDED_SETUP[:3], ("Dashboard port on this host", "")],
+        )
+        self.assertEqual(0, status, guided)
+        self.assert_in_order(guided, "Proposed model and worker settings", "developer — openai-codex / saved-hermes",
+                             "reviewer — openrouter / saved-reviewer", "custom — openrouter / saved-custom-hermes",
+                             "Codex default saved-codex",
+                             "developer — codex / saved-developer-worker", "reviewer — copilot / saved-reviewer-worker",
+                             "custom — codex / saved-codex", "Project initialized.")
+        self.assertNotIn(MODEL_REVIEW, guided)
+        self.assertNotIn("Synthetic managed Copilot check", guided)
+        status, unattended = self.unattended("--copilot-worker", "architect", "--copilot-worker", "architect",
+                                             "--enable-field-service-upstream", installer=True)
+        self.assertEqual(0, status, unattended)
+        self.assertNotIn("Proposed model and worker settings", unattended)
+        self.assertNotIn("GitHub App for this deployment", unattended)
+        self.assertIn("upstream: true", (self.root / ".hermes-local/kanban-workflow/field-service.yaml").read_text())
+        self.assertEqual("agent: copilot\n", (self.root / PROJECT / "architect/worker.yaml").read_text())
+        self.assertEqual([["copilot", ["auto"]]], [call for call in self.calls() if call[0] == "copilot"])
+        for relative, content in saved.items():
+            self.assertEqual(content, (self.root / relative).read_text(), relative)
 
     def test_closed_stdin_and_repeat_setup_keep_the_same_operations(self):
         status, first = self.unattended("--workflow-repo", "")
@@ -274,7 +393,7 @@ class InstallationTranscriptTest(unittest.TestCase):
                 def run_init():
                     args = ("--workflow-repo", "", "--workflow-branch", "main")
                     if guided:
-                        return run_piped_bootstrap(self.area, self.env, ("--parent", self.root, *args), GUIDED_SETUP)
+                        return run_piped_bootstrap(self.area, self.env, ("--parent", self.root, *args), KEEP_SETTINGS)
                     return self.unattended(*args)
 
                 for content, diagnostic in invalid:
@@ -290,8 +409,8 @@ class InstallationTranscriptTest(unittest.TestCase):
                         self.assert_in_order(transcript, "Installing workflow Python dependencies", "Installation failed",
                                              "shared sandbox policy for managed Codex and Copilot workers",
                                              str(policy), diagnostic, "network.enabled: false", "network.domains: {}")
-                        for later in ("Project workflow branch:", "GitHub App for this deployment", "Hermes model for",
-                                      "Customize the named workers", "Project initialized."):
+                        for later in ("Project workflow branch:", "GitHub App for this deployment",
+                                      "Proposed model and worker settings", "Project initialized."):
                             self.assertNotIn(later, transcript)
                         self.assertFalse({"board", "workflow"} & {stage for stage, _ in self.calls()})
                         self.assertEqual(head, self.git(checkout, "rev-parse", "HEAD"))

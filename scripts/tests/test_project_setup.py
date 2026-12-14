@@ -115,20 +115,16 @@ class ProjectSetupTest(unittest.TestCase):
             check.assert_called_with(self.home, self.checkout, "auto", host_mode=False)
             self.assertIn("host_mode: false", preset.read_text())
 
-    def test_initial_selection_checks_all_candidates_before_saving(self):
-        answers = iter([True, "copilot", "", "copilot", "fixture-model"])
-
-        def ask(_label, _default, validate):
-            return validate(next(answers))
-
+    def test_checks_all_worker_candidates_before_saving(self):
         with patch.object(project_setup, "check_copilot", side_effect=[None, ValueError("fixture failure")]):
             with self.assertRaisesRegex(ValueError, "fixture failure"):
-                project_setup.select_initial_workers(self.home, self.checkout, ask, lambda value: value)
+                project_setup.save_workers(self.home, self.checkout,
+                                           [("developer", "copilot", ""), ("reviewer", "copilot", "fixture-model")])
         self.assertFalse((self.checkout / "developer/worker.yaml").exists())
         self.assertFalse((self.checkout / "reviewer/worker.yaml").exists())
         with patch.object(project_setup, "check_copilot") as check:
-            answers = iter([True, "codex", "", "copilot", ""])
-            project_setup.select_initial_workers(self.home, self.checkout, ask, lambda value: value)
+            project_setup.save_workers(self.home, self.checkout,
+                                       [("developer", "codex", ""), ("reviewer", "copilot", "")])
             check.assert_called_once_with(self.home, self.checkout, "auto", host_mode=False)
         self.assertFalse((self.checkout / "developer/worker.yaml").exists())
         self.assertEqual("agent: copilot\n", (self.checkout / "reviewer/worker.yaml").read_text())

@@ -60,15 +60,18 @@ def resolve_worker(home, profile, overrides=None):
     return worker_launch(home, settings, overrides)
 
 
-def worker_launch(home, settings, overrides=None):
+def worker_launch(home, settings, overrides=None, *, codex_default=None):
     overrides = overrides or {}
     preset = settings.get("agent", "codex")
     agent = overrides.get("agent", preset)
     model = overrides.get("model", settings.get("model") if agent == preset else None)
     if model is None:
-        model = "auto" if agent == "copilot" else (
-            home / "kanban-workflow" / CODEX_MODEL_FILE
-        ).read_text(encoding="utf-8").strip()
+        if agent == "copilot":
+            model = "auto"
+        elif codex_default is not None:
+            model = codex_default
+        else:
+            model = (home / "kanban-workflow" / CODEX_MODEL_FILE).read_text(encoding="utf-8").strip()
     return agent, model, settings.get("prompt"), agent == preset == "copilot" and settings.get("host_mode", False)
 
 
