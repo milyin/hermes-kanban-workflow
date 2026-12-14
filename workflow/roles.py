@@ -2,6 +2,7 @@
 # Copyright (c) 2026
 
 import argparse
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ from websockets.exceptions import WebSocketException
 from board_settings import board_settings
 from codex_session import WorkflowError
 from comment_text import plain_comment
+from deployment import board_database, configured_board
 from github_signature import model_id, signing_instructions
 from kanban import (CARD_PATTERN, SESSION_RESTART, board_comment, board_event, board_write, card_dir,
                     emit, hermes_home, load, lock,
@@ -42,8 +44,12 @@ ROLE_TOOLSETS = f"kanban,terminal,file,skills,{MEMORY_TOOLSET}"
 PROJECT_DOCUMENT_ACTIONS = {"workprompt-read", "memory-read", "memory-commit"}
 BOARD_ACTIONS = {"project", "document", "list", "show", "attachments",
                  "comment", "create", "assign", "edit", "link", "promote", "schedule", "unblock",
-                 "reopen-review", "escalate", "clear-escalation", "restart-session"}
+                 "reopen-review", "escalate", "clear-escalation", "restart-session",
+                 "attention", "alert", "acknowledge-attention"}
 MARKER = "NEEDS YOU: "
+ATTENTION = "COORDINATOR ATTENTION: "
+
+
 def installation_root():
     return hermes_home().parent
 
@@ -194,6 +200,50 @@ def escalate(args):
     if clearing:
         return updated
     return {"task": updated, "held": True, "blocked": updated["status"] == "blocked"}
+
+
+def coordinator_attention(args):
+    home = hermes_home()
+    board = configured_board(home)
+    database = board_database(home, board)
+    pending = """
+        SELECT e.id, e.task_id AS card, t.status AS lane, e.payload
+        FROM task_events e JOIN tasks t ON t.id = e.task_id
+        WHERE t.status <> 'archived' AND e.kind = 'coordinator_attention'
+          AND NOT EXISTS (
+            SELECT 1 FROM task_events ack
+            WHERE ack.task_id = e.task_id AND ack.kind = 'coordinator_attention_acknowledged'
+              AND json_extract(ack.payload, '$.event_id') = e.id
+        )
+    """
+    if args.action == "attention":
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+            db.row_factory = sqlite3.Row
+            return {"board": board, "alerts": [
+                {"event_id": row["id"], "card": row["card"], "lane": row["lane"], **json.loads(row["payload"])}
+                for row in db.execute(pending + " ORDER BY e.id")
+            ]}
+
+    actor = args.profile or os.environ.get("HERMES_PROFILE") or "default"
+    with board_write(database) as db:
+        if args.action == "acknowledge-attention":
+            if not db.execute(pending + " AND t.id = ? AND e.id = ?", (args.card, args.event_id)).fetchone():
+                raise WorkflowError("The alert is no longer pending")
+            board_event(db, args.card, "coordinator_attention_acknowledged",
+                        {"actor": actor, "event_id": args.event_id})
+            return {"status": "acknowledged", "card": args.card}
+        text = plain_comment(args.text.strip()).strip()
+        if not text:
+            raise WorkflowError("Describe what the Coordinator needs to handle")
+        task = db.execute("SELECT status FROM tasks WHERE id = ?", (args.card,)).fetchone()
+        if task is None or task["status"] == "archived":
+            raise WorkflowError("Select an active project card")
+        message = ATTENTION + text
+        if not db.execute(pending + " AND t.id = ? AND json_extract(e.payload, '$.message') = ?",
+                          (args.card, message)).fetchone():
+            board_comment(db, args.card, actor, message)
+            board_event(db, args.card, "coordinator_attention", {"actor": actor, "message": message})
+        return {"status": "recorded", "card": args.card}
 
 
 def create(args):
@@ -506,7 +556,8 @@ def parser():
                          | {"run", "refresh-memory"}):
         p = sub.add_parser(action, allow_abbrev=False)
         if action in {"show", "attachments", "comment", "assign", "edit", "link", "promote",
-                      "schedule", "unblock", "reopen-review", "escalate", "clear-escalation", "restart-session"}:
+                      "schedule", "unblock", "reopen-review", "escalate", "clear-escalation", "restart-session",
+                      "alert", "acknowledge-attention"}:
             p.add_argument("card", type=card_id)
         if action == "list":
             p.add_argument("--archived", action="store_true")
@@ -514,8 +565,10 @@ def parser():
                                                 "review", "done", "archived"))
         elif action == "document":
             p.add_argument("path")
-        elif action == "comment":
+        elif action in {"comment", "alert"}:
             p.add_argument("text")
+        elif action == "acknowledge-attention":
+            p.add_argument("event_id", type=int)
         elif action == "assign":
             p.add_argument("assignee", type=profile_name)
         elif action == "edit":
@@ -571,6 +624,8 @@ def perform(args):
         return create(args)
     if action in {"escalate", "clear-escalation"}:
         return escalate(args)
+    if action in {"attention", "alert", "acknowledge-attention"}:
+        return coordinator_attention(args)
     if action == "restart-session":
         return restart_session(args)
     if action == "run":

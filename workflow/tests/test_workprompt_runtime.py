@@ -29,6 +29,45 @@ import workprompts
 
 @unittest.skipUnless(os.environ.get("TEST_HERMES_PROJECT_CLI") == "1", "requires native Hermes")
 class KanbanConflictReopenTest(unittest.TestCase):
+    def test_project_alert_reaches_coordinator_without_changing_the_card(self):
+        from gateway.kanban_watchers_notifier import TERMINAL_KINDS
+        from hermes_cli import kanban_db as board, kanban_db_connect
+
+        def action(*arguments):
+            return roles.perform(roles.parser().parse_args(arguments))
+
+        with tempfile.TemporaryDirectory() as area:
+            home = Path(area)
+            path = home / "kanban.db"
+            with kanban_db_connect.connect_closing(db_path=path) as connection, \
+                    patch.object(roles, "hermes_home", return_value=home), \
+                    patch.object(roles, "policy", return_value={"board": "default"}), \
+                    patch.object(roles, "references_db", return_value=path):
+                card = board.create_task(connection, title="Synthetic review retry", assignee="release-audit")
+                self.assertTrue(board.block_task(connection, card, reason="Synthetic recovery needed"))
+                for _ in range(2):
+                    action("--profile", "release-audit", "alert", card, "Route the review retry")
+                alert, = action("attention")["alerts"]
+                self.assertEqual((card, "blocked", "release-audit", "COORDINATOR ATTENTION: Route the review retry"),
+                                 (alert["card"], alert["lane"], alert["actor"], alert["message"]))
+                note, = board.list_comments(connection, card)
+                self.assertEqual(alert["message"], note.body)
+                events = board.list_events(connection, card)
+                self.assertNotIn("coordinator_attention", TERMINAL_KINDS)
+                self.assertEqual(1, sum(event.kind == "blocked" for event in events))
+                task = board.get_task(connection, card)
+                self.assertEqual(("Synthetic review retry", "blocked", "release-audit"),
+                                 (task.title, task.status, task.assignee))
+
+                action("--profile", "flow-owner", "acknowledge-attention", card, str(alert["event_id"]))
+                self.assertEqual([], action("attention")["alerts"])
+                self.assertEqual("blocked", board.get_task(connection, card).status)
+                action("--profile", "flow-owner", "escalate", card, "Approve the fixture access",
+                       "The project has no access to the fixture", "Resume the independent review")
+                task = board.get_task(connection, card)
+                self.assertEqual((roles.MARKER + "Synthetic review retry", "blocked"), (task.title, task.status))
+                self.assertIn("Resume the independent review", board.list_comments(connection, card)[-1].body)
+
     def test_repeated_card_creation_keeps_one_card_and_preserves_its_hold(self):
         import argparse
         from contextlib import redirect_stdout

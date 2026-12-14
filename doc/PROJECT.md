@@ -131,6 +131,8 @@ assignee, or **Needs you**, or search by title or card ID. Each card shows its n
 and current block reason. Save Developer and Reviewer overrides independently. Blank model and
 effort fields keep the selected worker's defaults. Changes apply when the next worker starts. Reopening a stopped Codex thread also reads the current Unsafe setting for that role.
 
+Profiles can use `roles.py --profile PROFILE alert CARD_ID "ROUTING REQUEST"` with the installed workflow Python to flag an existing project card for the Coordinator. The alert is recorded on the card as `COORDINATOR ATTENTION:`. The Coordinator reads pending alerts with `roles.py attention` and acknowledges an alert with `roles.py acknowledge-attention CARD_ID EVENT_ID` after recording how it was handled. These operations leave the card's lane in place. The Coordinator uses the existing `NEEDS YOU:` escalation for confirmed operator action.
+
 Use **Relaunch** after resolving a card's blocker. A blocked or scheduled card follows Hermes'
 native Ready-drop behavior. It can return to Review or wait in Todo for its parents. A Todo or
 Triage card can move to Ready once its parents have finished.
