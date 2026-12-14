@@ -26,7 +26,7 @@ from hermes_fixture import CONTEXT_LENGTH, MODEL, Provider, local_provider
 from profile_history import database_path, history
 from project_branches import configure_branch
 from runtime_packages import PROFILE_DISTRIBUTIONS, deploy, distribution_yaml, prepare
-from template_update import INSTALLED_REF, SOURCE_REF, UPSTREAM_KEY
+from template_update import INSTALLED_REF, SOURCE_REF, UPSTREAM_KEY, VERIFIER_LOG
 from workprompts import initialize, register
 
 
@@ -115,7 +115,8 @@ def field_fixture(root, home):
         shutil.copyfile(source / "workflow" / f"{name}.md", home / "profiles" / name / "SOUL.md")
     put(home / "kanban-workflow/field-service.yaml", "downstream: true\n")
     verifier = home / "kanban-workflow/field-service-verify"
-    put(verifier, "#!/bin/sh\ngrep -qx 'value = installation and inbound' field-demo.txt\n")
+    put(verifier, "#!/bin/sh\nset -eu\ngrep -qx 'value = installation and inbound' field-demo.txt\n"
+                  "echo 'Synthetic verifier passed'\n")
     verifier.chmod(0o700)
     # Keep the real Git operations on a local bare remote. The only App RPCs go to this fixture adapter.
     adapter = Path(__file__).with_name("profile_controls_app_fixture.py")
@@ -381,7 +382,20 @@ def field_checks(browser, base, token, home, fixture):
     browser.click("Confirm push")
     browser.expect("Verified draft head " + head)
 
-    (home / "kanban-workflow/field-service-verify").unlink()
+    verifier = home / "kanban-workflow/field-service-verify"
+    put(verifier, "#!/bin/sh\necho 'Synthetic verifier started'\n"
+                  "echo 'Synthetic private diagnostic' >&2\nexit 24\n")
+    browser.click("Pull")
+    browser.expect("Confirm pull")
+    browser.click("Confirm pull")
+    browser.expect("Staged verification paused")
+    browser.expect(str(VERIFIER_LOG))
+    incident = api()["incident"]
+    assert "exited 24" in incident["problem"]
+    assert "Synthetic private diagnostic" not in incident["problem"]
+    assert "Synthetic private diagnostic" in (home / VERIFIER_LOG).read_text()
+
+    verifier.unlink()
     browser.click("Pull")
     browser.expect("Confirm pull")
     browser.click("Confirm pull")

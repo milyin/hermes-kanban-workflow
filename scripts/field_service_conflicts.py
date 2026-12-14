@@ -128,7 +128,7 @@ def prepare(home, checkout, incident):
         if not baseline:
             raise ProposalRefused("The source snapshot is unavailable. Retry Pull to capture the current inputs.")
         with staged_candidate(checkout, local, baseline, captured, incoming, incident["rules"], snapshot,
-                              resolve=lambda repo, paths: resolve_files(home, repo, paths),
+                              home=home, resolve=lambda repo, paths: resolve_files(home, repo, paths),
                               verifier=check) as (scratch, candidate, record):
             diffs = {}
             for name, parent in (("local", local), ("incoming", incoming)):

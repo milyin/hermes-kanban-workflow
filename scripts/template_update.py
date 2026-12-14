@@ -18,7 +18,7 @@ import tempfile
 from urllib.parse import urlencode
 
 from deployment import UNINSTALLED, deployment_home, installation_lock, source_checkout
-from project import github_repo
+from project import github_repo, write_runtime_text
 from template_guard import protect, protect_if_deployed, tracked_paths
 
 
@@ -27,6 +27,8 @@ INSTALLED_REF = "refs/hermes/runtime-installed"
 PENDING_REF = "refs/hermes/runtime-update-pending"
 PUBLICATION_REF = "refs/hermes/field-service-publication"
 SNAPSHOT_REFS = "refs/hermes/field-service-snapshots"
+VERIFIER_LOG = Path("kanban-workflow/field-service-verifier.log")
+MAX_VERIFIER_OUTPUT = 64 * 1024
 PUBLICATION_REPOSITORY = "milyin/hermes-kanban-workflow"
 UPSTREAM_KEY = "hermes.templateUpstream"
 UPDATE_ENV = "HERMES_TEMPLATE_UPDATE_COMMIT"
@@ -259,7 +261,34 @@ def commit_index(checkout, message):
     return revision(checkout)
 
 
-def verify_stage(checkout, upstream, candidate, verifier, *, local, captured):
+def run_verifier(checkout, verifier, home, *, local, upstream, captured):
+    env = {
+        "PATH": os.environ.get("PATH", os.defpath), "HERMES_FIELD_SERVICE_LOCAL": local,
+        "HERMES_FIELD_SERVICE_UPSTREAM": upstream, "HERMES_FIELD_SERVICE_CAPTURED": captured,
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    with tempfile.TemporaryFile() as output:
+        try:
+            subprocess.run([str(verifier)], cwd=checkout, timeout=180, env=env, check=True,
+                           stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
+        except subprocess.CalledProcessError as error:
+            problem = f"Field Service verifier exited {error.returncode}."
+        except subprocess.TimeoutExpired as error:
+            problem = f"Field Service verifier timed out after {error.timeout} seconds."
+        else:
+            return
+        size = output.seek(0, os.SEEK_END)
+        output.seek(max(0, size - MAX_VERIFIER_OUTPUT))
+        tail = output.read(MAX_VERIFIER_OUTPUT).decode("utf-8", errors="replace")
+        notice = "[Showing the last 64 KiB of verifier output.]\n" if size > MAX_VERIFIER_OUTPUT else ""
+        try:
+            write_runtime_text(home / VERIFIER_LOG, f"{problem}\n\n{notice}{tail}")
+        except OSError:
+            raise ValueError(f"{problem} Could not save the private verifier log at {VERIFIER_LOG}.") from None
+        raise ValueError(f"{problem} See {VERIFIER_LOG} in the deployment runtime for the verifier output.")
+
+
+def verify_stage(checkout, upstream, candidate, verifier, *, home, local, captured):
     if not ancestor(checkout, upstream, candidate):
         raise ValueError("The Field Service candidate is not based on the pinned upstream revision.")
     if git(checkout, "diff", "--check", upstream, candidate, "--", check=False).returncode:
@@ -275,13 +304,7 @@ def verify_stage(checkout, upstream, candidate, verifier, *, local, captured):
             except (SyntaxError, ValueError) as error:
                 raise ValueError(f"Staged Python source {path} failed syntax verification: {error}") from error
     if verifier is not None:
-        result = subprocess.run([str(verifier)], cwd=checkout, timeout=180, env={
-            "PATH": os.environ.get("PATH", os.defpath), "HERMES_FIELD_SERVICE_LOCAL": local,
-            "HERMES_FIELD_SERVICE_UPSTREAM": upstream, "HERMES_FIELD_SERVICE_CAPTURED": captured,
-            "PYTHONDONTWRITEBYTECODE": "1",
-        })
-        if result.returncode:
-            raise ValueError(f"Field Service verifier {verifier} exited {result.returncode}.")
+        run_verifier(checkout, verifier, home, local=local, upstream=upstream, captured=captured)
     require_clean(checkout, kind="staged workflow")
     if revision(checkout) != candidate:
         raise ValueError("The Field Service verifier changed the candidate revision.")
@@ -289,7 +312,7 @@ def verify_stage(checkout, upstream, candidate, verifier, *, local, captured):
 
 @contextmanager
 def staged_candidate(template, head, baseline, captured, upstream, rules, snapshot, *,
-                     resolve=None, verifier=None, proposed=None):
+                     home, resolve=None, verifier=None, proposed=None):
     """Stage local behavior on upstream; the installation remains untouched."""
     if (resolve is not None or proposed is not None) and verifier is None:
         raise ValueError(f"An explicit reconciliation requires a behavior verifier. Snapshot: {snapshot}")
@@ -349,7 +372,7 @@ def staged_candidate(template, head, baseline, captured, upstream, rules, snapsh
             candidate = commit_index(checkout, "Reapply local workflow behavior on upstream")
         remaining = set(changed_paths(checkout, upstream, candidate))
         try:
-            verify_stage(checkout, upstream, candidate, verifier, local=head, captured=captured)
+            verify_stage(checkout, upstream, candidate, verifier, home=home, local=head, captured=captured)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             raise StageVerificationFailed(f"{error} Snapshot: {snapshot}", head, upstream,
                                           sorted(set(changed) | remaining), captured=captured, snapshot=snapshot) from error
@@ -603,7 +626,7 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
             raise ValueError("The installed source or captured runtime has changed since the reconciliation was prepared.")
         captured = revision(template, snapshot + "/captured")
         with staged_candidate(template, head, baseline, captured, upstream, rules, snapshot,
-                              verifier=verifier, proposed=proposed) as (checkout, staged, record):
+                              home=home, verifier=verifier, proposed=proposed) as (checkout, staged, record):
             if tree(checkout, staged) == tree(template, head) and ancestor(template, upstream, head):
                 candidate = head
             else:

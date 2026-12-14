@@ -3,6 +3,7 @@
 from contextlib import closing, redirect_stderr
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import shlex
 import sqlite3
@@ -21,7 +22,10 @@ import runtime_sources
 from dashboard_settings import Conflict
 from project_branches import INSTALLATION_ID
 from template_update import (INSTALLED_REF, MERGE_IDENTITY, PENDING_REF, PUBLICATION_REPOSITORY, SOURCE_REF,
-                             UPSTREAM_KEY, StageVerificationFailed, git, revision)
+                             UPSTREAM_KEY, VERIFIER_LOG, StageVerificationFailed, git, revision)
+
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class FieldServiceReconciliationTest(unittest.TestCase):
@@ -176,6 +180,48 @@ class FieldServiceReconciliationTest(unittest.TestCase):
         with self.assertRaises(PermissionError):
             dashboard.preview(self.home, "push")
 
+    def test_profile_helper_keeps_verifier_output_out_of_json(self):
+        git(self.source, "reset", "--hard", self.base)
+        (self.source / "local-note").write_text("Local behavior\n")
+        installed = self.commit("def setting():\n    return 'baseline'\n", "Keep a local note")
+        for ref in (SOURCE_REF, INSTALLED_REF):
+            git(self.source, "update-ref", ref, installed)
+        env = {**os.environ, "HERMES_KANBAN_HOME": str(self.home),
+               "PYTHONPATH": os.pathsep.join(map(str, (ROOT / "workflow", ROOT / "scripts", ROOT / "workflow/code",
+                                                     os.environ.get("PYTHONPATH", ""))))}
+
+        def helper(action, *args, data=None):
+            result = subprocess.run([sys.executable, "-B", str(ROOT / "workflow/code/dashboard_profiles.py"),
+                                     action, "field_service", *args], cwd=self.root, env=env,
+                                    input=json.dumps(data), capture_output=True, text=True, check=True, timeout=20)
+            self.assertNotIn("Synthetic verifier", result.stderr)
+            return json.loads(result.stdout)
+
+        preview = helper("preview", "pull")
+        self.verifier.write_text("#!/bin/sh\necho 'Synthetic verifier started'\n"
+                                 "echo 'Synthetic verifier: local behavior failed' >&2\nexit 24\n")
+        failed = helper("apply", "pull", data={"version": preview["version"], "confirmed": True})
+        self.assertEqual(422, failed["status_code"])
+        self.assertEqual(installed, revision(self.source, INSTALLED_REF))
+        self.assertFalse((self.root / "install-receipt").exists())
+        incident = helper("field")["incident"]
+        self.assertIn("exited 24", incident["problem"])
+        self.assertIn(str(VERIFIER_LOG), incident["problem"])
+        self.assertNotIn("Synthetic verifier", json.dumps(incident))
+        log = self.home / VERIFIER_LOG
+        self.assertEqual(0o600, log.stat().st_mode & 0o777)
+        self.assertIn("Synthetic verifier started", log.read_text())
+        self.assertIn("Synthetic verifier: local behavior failed", log.read_text())
+
+        self.verifier.write_text("#!/bin/sh\nset -eu\ngrep -qx 'Local behavior' local-note\n"
+                                 "echo 'Synthetic verifier succeeded'\n")
+        preview = helper("preview", "pull")
+        receipt = helper("apply", "pull", data={"version": preview["version"], "confirmed": True})
+        self.assertEqual({"installed": revision(self.source, INSTALLED_REF), "upstream": self.incoming}, receipt)
+        self.assertNotEqual(installed, receipt["installed"])
+        self.assertEqual(receipt["installed"] + "\n", (self.root / "install-receipt").read_text())
+        self.assertIsNone(helper("field")["incident"])
+
     def test_clean_replay_requires_evidence_and_cli_can_repair_a_failed_verification(self):
         worktree = self.root / "upstream-edit"
         git(self.root, "clone", str(self.root / "upstream.git"), str(worktree))
@@ -217,6 +263,7 @@ class FieldServiceReconciliationTest(unittest.TestCase):
         with patch.object(sys, "argv", arguments), redirect_stderr(stderr):
             self.assertEqual(1, field_service.main())
         self.assertIn("exited 1", stderr.getvalue())
+        self.assertIn("ImportError", (self.home / VERIFIER_LOG).read_text())
         failed = conflicts.current(self.home)
         self.assertEqual(incident["id"], failed["id"])
         self.assertIn("exited 1", failed["problem"])

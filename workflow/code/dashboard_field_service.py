@@ -171,7 +171,7 @@ def push(home, checkout, state, settings, upstream, captured, rules, expected_he
         saved = rollback_snapshot(checkout, head, state["baseline"], captured, state["installed"] or "", "")
         try:
             with staged_candidate(checkout, head, state["baseline"], revision(checkout, saved + "/captured"),
-                                  upstream, pins, saved, verifier=conflicts.verifier(home)) as (staging, tip, _):
+                                  upstream, pins, saved, home=home, verifier=conflicts.verifier(home)) as (staging, tip, _):
                 head = upstream if tip == upstream else import_staged(checkout, staging, tip)
         except ReconciliationPaused as pause:
             conflicts.record(home, pause, pins)
