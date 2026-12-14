@@ -34,9 +34,9 @@ from project import (github_repo, require_dedicated_install_parent, validate_git
                      write_runtime_text)
 from project_policy import project_repositories, read_yaml
 from worker_sandbox import DEFAULT_POLICY, POLICY_PATH, validate_policy
-from worker_settings import CODEX_MODEL_FILE
+from worker_settings import CODEX_MODEL_FILE, read_worker, validate_worker, worker_launch, worker_path
 from field_service_settings import SETTINGS as FIELD_SERVICE_SETTINGS, directions
-from profile_names import installed_profile_names, profile_name
+from profile_names import installed_profile_names, profile_directory, profile_name
 from runtime_packages import (BUILTINS, CODE_ROOT, check_parents, info, read_file,
                               profile_distributions, read_state, write_atomic)
 from template_guard import protect_if_deployed
@@ -56,6 +56,8 @@ DISABLED_GATEWAY_CONFIG = b"kanban:\n  dispatch_in_gateway: false\n"
 GATEWAY_SUSPENSION_BLOCK = b"\n# Temporary Hermes Kanban uninstall setting\n" + DISABLED_GATEWAY_CONFIG
 MIN_CODEX = (0, 172, 0)
 HERMES_PROVIDER = "openai-codex"
+DEFAULT_CODEX_MODEL = "gpt-6.2-sol"
+CARD_WORKER_PROFILES = ("developer", "reviewer")
 DEFAULT_NETWORK_DOMAINS = (
     "api.github.com",
     "github.com",
@@ -135,25 +137,6 @@ def configure_native_dispatch(env, home, *, gateway_dispatch=True):
         probe(env, *config, "set", key, value)
         if probe(env, *config, "get", key, "--json").strip() != value:
             raise RuntimeError(f"Hermes did not apply {key}={value}. Check deployment configuration overrides.")
-
-
-def profile_model(home, profile, env):
-    if not (home / "profiles" / profile / "config.yaml").is_file():
-        return None
-    result = subprocess.run(
-        ["hermes", "-p", profile, "config", "get", "model", "--json"],
-        env=env, stdin=subprocess.DEVNULL,
-        capture_output=True, text=True,
-    )
-    if result.returncode:
-        return None
-    try:
-        model = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return None
-    if isinstance(model, dict) and model.get("provider") == HERMES_PROVIDER:
-        return model.get("default")
-    return None
 
 
 def ask(label, default, validate=str):
@@ -572,30 +555,80 @@ def show_next_steps(settings_file, launcher=None):
     print("  hermes gateway run")
 
 
-def model_settings(home, env, non_interactive):
-    installed = set(installed_profile_names(home))
-    model_file = home / "kanban-workflow" / CODEX_MODEL_FILE
-    codex_default = "gpt-6.2-sol"
-    saved_codex = model_file.is_file()
-    codex = (model_file.read_text().strip() if saved_codex else "") or codex_default
-    prompt_codex = not non_interactive and not saved_codex
-    distributions = profile_distributions(home)
-    if not non_interactive and (distributions.keys() - installed or prompt_codex):
-        print(
-            "A Hermes profile has its own model, skills, and memory.\n"
-            "Workflow jobs sent to Codex use a separate model."
-        )
-
-    models = {}
-    for profile, distribution in distributions.items():
-        default = distribution.model
-        if profile in installed:
-            models[profile] = profile_model(home, profile, env) or default
+def show_model_plan(home, models, configured, codex, presets, updates):
+    print("  Hermes profile models")
+    for profile in dict.fromkeys((*models, *configured)):
+        current = configured.get(profile)
+        if isinstance(current, str):
+            provider, model = "Hermes configured provider", current
+        elif current is None or isinstance(current, dict):
+            current = current or {}
+            provider = current.get("provider") or (HERMES_PROVIDER if profile in models else "Hermes default provider")
+            model = current.get("default") or (
+                models.get(profile) if provider == HERMES_PROVIDER else None
+            ) or "provider default"
         else:
-            models[profile] = default if non_interactive else ask(f"Hermes model for the {profile} profile", default)
-    if prompt_codex:
-        codex = ask("Codex agent model for workflow jobs", codex_default, codex_model_id)
-    return models, codex
+            provider, model = "Hermes configured provider", "configured in Hermes"
+        print(f"    {profile} — {provider} / {model}")
+    print(f"  Named card workers (Codex default {codex or 'empty'})")
+    for profile, preset in presets.items():
+        overrides = {}
+        if profile in updates:
+            agent, model = updates[profile]
+            overrides = {"agent": agent, "model": model or None}
+        agent, model, _, _ = worker_launch(home, preset, overrides, codex_default=codex)
+        print(f"    {profile} — {agent} / {model or '(empty model setting)'}")
+
+
+def model_setup_choice(value):
+    if value.lower() not in ("keep", "customize"):
+        raise ValueError("Choose keep or customize.")
+    return value.lower()
+
+
+def model_settings(home, checkout, non_interactive, copilot_workers):
+    models = {name: distribution.model for name, distribution in profile_distributions(home).items()}
+    model_file = home / "kanban-workflow" / CODEX_MODEL_FILE
+    saved_codex = model_file.is_file()
+    codex = model_file.read_text(encoding="utf-8").strip() if saved_codex else DEFAULT_CODEX_MODEL
+    updates = dict.fromkeys(copilot_workers, ("copilot", ""))
+    if not non_interactive:
+        installed = installed_profile_names(home)
+        configured = {
+            profile: (read_yaml(profile_directory(home, profile) / "config.yaml") or {}).get("model")
+            for profile in installed if profile != "default" or profile in updates
+        }
+        additional_workers = [profile for profile in installed if info(worker_path(checkout, profile)) is not None]
+        assignments = dict.fromkeys((*CARD_WORKER_PROFILES, *additional_workers, *updates))
+        presets = {profile: read_worker(checkout, profile) for profile in assignments}
+        new_profiles = [profile for profile in models if profile not in configured]
+        print("Proposed model and worker settings")
+        print("Hermes profiles manage the workflow with their own models, skills, and memory.")
+        print("Named workers do the work on assigned cards.")
+        show_model_plan(home, models, configured, codex, presets, updates)
+        print("A blank worker model inherits the Codex default or Copilot auto.")
+        print("Configured models still need their own sign-in and readiness checks.")
+        if (new_profiles or not saved_codex) and ask(
+            "Model and card worker settings (keep/customize)", "keep", model_setup_choice
+        ) == "customize":
+            for profile in new_profiles:
+                models[profile] = ask(f"Hermes model for the {profile} profile", models[profile], codex_model_id)
+            if not saved_codex:
+                codex = ask("Default Codex model for named workers", codex, codex_model_id)
+            if not saved_codex and not copilot_workers:
+                for profile in CARD_WORKER_PROFILES:
+                    path = worker_path(checkout, profile)
+                    if info(path) is not None:
+                        continue
+                    agent = ask(f"Card worker for {profile} (codex/copilot)", "codex",
+                                lambda value: validate_worker({"agent": value}, path)["agent"])
+                    _, default, _, _ = worker_launch(home, {"agent": agent}, codex_default=codex)
+                    model = ask(f"Model for the {profile} card worker (blank inherits {default})", "",
+                                lambda value: validate_worker({"model": value}, path)["model"] if value else "")
+                    updates[profile] = (agent, model)
+            print("Selected model and worker settings")
+            show_model_plan(home, models, configured, codex, presets, updates)
+    return models, codex or DEFAULT_CODEX_MODEL, [(name, *selection) for name, selection in updates.items()]
 
 
 def check_managed_runtime(home):
@@ -791,7 +824,7 @@ def prepare_workflow_branch(home, checkout):
     progress(f"Project workflow branch: {branch}")
 
 
-def setup_settings(home, env, non_interactive, *, pending, resuming):
+def setup_settings(home, non_interactive, *, pending, resuming):
     settings_file = home / "dashboard.env"
     settings = read_dashboard_settings(settings_file)
     if not non_interactive:
@@ -805,8 +838,7 @@ def setup_settings(home, env, non_interactive, *, pending, resuming):
         select_dashboard(settings)
     if not non_interactive and not (resuming and settings_file.is_file()):
         select_dashboard_port(settings, home)
-    models, codex_model = model_settings(home, env, non_interactive)
-    return settings, models, codex_model
+    return settings
 
 
 def install(root, mode, non_interactive, *, workprompts=None, field_service=None, approve_command=None, args=None):
@@ -887,16 +919,13 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
         board = prepare_board(root)
         settings_file = home / "dashboard.env"
         if setup:
-            settings, models, codex_model = setup_settings(home, env, non_interactive, pending=pending, resuming=resuming)
+            settings = setup_settings(home, non_interactive, pending=pending, resuming=resuming)
             approvals = desired_approvals(home)
-            if copilot_workers:
+            models, codex_model, worker_updates = model_settings(home, checkout, non_interactive, copilot_workers)
+            if worker_updates:
                 from project_setup import save_workers
 
-                save_workers(home, checkout, [(name, "copilot", "") for name in dict.fromkeys(copilot_workers)])
-            elif not non_interactive and not (home / "kanban-workflow" / CODEX_MODEL_FILE).exists():
-                from project_setup import select_initial_workers
-
-                select_initial_workers(home, checkout, ask, yes_no)
+                save_workers(home, checkout, worker_updates, new_only=not copilot_workers)
             refresh_workflow(root, env, models, codex_model, verbose=verbose)
             configure_approvals(root, approvals)
             if not settings_file.is_file() or read_dashboard_settings(settings_file) != settings:
