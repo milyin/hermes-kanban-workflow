@@ -33,15 +33,18 @@ class InstallRefreshTest(unittest.TestCase):
             python.parent.mkdir(parents=True)
             python.touch()
             env = {"HERMES_HOME": str(home)}
-            with patch.object(install.subprocess, "run", side_effect=[SimpleNamespace(returncode=1), None, None]) as run:
+            with patch.object(install.subprocess, "run", side_effect=[SimpleNamespace(returncode=1), None]) as run, \
+                    patch.object(install, "run_stage") as stage:
                 install.refresh_workflow(root, env)
             self.assertEqual([
                 call([str(python), "-c", "import markdown_it"], env=env, capture_output=True),
-                call([str(python), "-m", "pip", "install", "-r",
-                      str(install.TEMPLATE / "workflow/requirements.txt")], env=env, check=True),
                 call([str(python), str(install.TEMPLATE / "workflow/kanban.py"), "install",
                       "--refresh", "--provider", install.HERMES_PROVIDER], cwd=root, env=env, check=True),
             ], run.call_args_list)
+            self.assertEqual(
+                [str(python), "-m", "pip", "install", "-r", str(install.TEMPLATE / "workflow/requirements.txt")],
+                stage.call_args.args[2],
+            )
 
     def test_project_update_refreshes_managed_files_and_preserves_local_state(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -309,8 +312,6 @@ class NativeDispatchSettingsTest(unittest.TestCase):
         def probe(env, *command):
             if command == ("hermes", "-p", "default", "kanban", "boards", "list", "--json"):
                 return '[{"slug":"default"}]'
-            if command == ("hermes", "-p", "default", "kanban", "--board", "default", "list", "--json"):
-                return "[]"
             executable, flag, profile, config, action, key, value = command
             self.assertEqual(("hermes", "-p", "default", "config"), (executable, flag, profile, config))
             if action == "set":
@@ -321,13 +322,11 @@ class NativeDispatchSettingsTest(unittest.TestCase):
 
         expected = {"kanban.auto_decompose": "false", "kanban.review_dispatch": "true",
                     "kanban.dispatch_in_gateway": "true", "kanban.max_spawn": "4"}
-        with patch.object(install, "probe", side_effect=probe), \
-                patch("card_attention.preserve_legacy_holds") as migrate:
+        with patch.object(install, "probe", side_effect=probe):
             install.configure_native_dispatch({}, Path("/unused"))
             self.assertEqual(expected, settings)
             install.configure_native_dispatch({}, Path("/unused"))
             self.assertEqual(expected, settings)
-            self.assertEqual(2, migrate.call_count)
 
     def test_runtime_missing_review_dispatch_is_rejected_before_config_writes(self):
         with patch.object(install, "probe", side_effect=["true", "null"]) as probe:

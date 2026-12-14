@@ -266,27 +266,35 @@ def codex_instruction(card, intake, workspace_context, thread, *, restarting=Fal
     return "\n\n".join(sections)
 
 
-def wait_for_handoff(client, initial, directory, live, *, deadline=None):
+def wait_for_handoff(client, initial, directory, live, *, budget=None):
     operator_attached = False
-
-    def bounded_timeout(default):
-        if deadline is None:
-            return default
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise WorkflowError("The managed Codex worker exhausted its execution timeout")
-        return min(default, remaining)
+    seen = set()
 
     while True:
         try:
-            client.receive(bounded_timeout(0.25))
+            event = client.receive(budget.remaining(0.25) if budget else 0.25)
         except TimeoutError:
-            pass
+            event = None
+        if budget:
+            budget.remaining()
+            if isinstance(event, dict) and event.get("method") == "item/completed":
+                params = event.get("params") or {}
+                item = params.get("item") or {}
+                item_id = item.get("id")
+                if (params.get("threadId") == live["thread_id"] and params.get("turnId") == initial
+                        and isinstance(item_id, str) and item_id not in seen
+                        and (item.get("type") == "agentMessage" and item.get("text")
+                             or item.get("type") in ("commandExecution", "fileChange", "mcpToolCall",
+                                                     "dynamicToolCall") and item.get("status") == "completed")):
+                    seen.add(item_id)
+                    budget.progress()
         if initial not in client.completed or client.active:
             continue
         with lock(directory / "join.lock"):
             with lock(directory / "operator.lock", blocking=False) as disconnected:
-                if disconnected and client.settled(timeout=bounded_timeout(45)):
+                if disconnected and client.settled(timeout=budget.remaining(45) if budget else 45):
+                    if budget:
+                        budget.remaining()
                     current = load(directory / "live.json", live)
                     operator_attached = current.get("operator_attached", False)
                     save(directory / "live.json", {**current, "accepting": False})
@@ -584,22 +592,26 @@ def prepare_reported_workspace(args, workspace, manifest, previous):
     return {**work, "card": args.card, "run_id": args.run_id, "reported_prs": reports}
 
 
-def card_scratch_workspace(args, card):
+def card_scratch_workspace(args, card, *, allow_missing=False):
     if card["workspace_kind"] != "scratch":
         raise WorkflowError("This workflow uses Hermes scratch directories. Create a scratch card.")
     home = hermes_home()
     configured = os.environ.get("HERMES_KANBAN_WORKSPACES_ROOT")
     if configured:
-        root = Path(configured)
+        root = Path(configured).expanduser()
     elif args.board == "default":
         root = home / "kanban" / "workspaces"
     else:
         root = home / "kanban" / "boards" / args.board / "workspaces"
     expected = root.resolve() / args.card
-    workspace = Path(card["workspace_path"]).resolve(strict=True)
-    if workspace != expected or not workspace.is_dir():
+    recorded = card.get("workspace_path")
+    if not recorded and not allow_missing:
+        raise WorkflowError("The dispatcher has not prepared the card workspace")
+    workspace = Path(recorded).expanduser() if recorded else expected
+    if (not workspace.is_absolute() or expected.is_symlink() or workspace.resolve() != expected
+            or (not expected.is_dir() and (not allow_missing or expected.exists()))):
         raise WorkflowError("The card workspace must be its Hermes-managed scratch directory")
-    return workspace
+    return expected
 
 
 def cmd_run(args):

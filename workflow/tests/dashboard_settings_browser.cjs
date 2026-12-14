@@ -18,51 +18,6 @@ function resolve() {
     { cwd: join(fixture.home, "kanban-workflow/code"), encoding: "utf8" }));
 }
 
-async function checkCards(page) {
-  await page.getByRole("tab", { name: "Cards" }).click();
-  await page.getByText("Synthetic active turn", { exact: true }).waitFor();
-  const attention = page.getByRole("combobox", { name: "Attention", exact: true });
-  const technical = page.getByText("COORDINATOR ATTENTION: Synthetic recovery", { exact: true });
-  const operator = page.getByText("NEEDS YOU: Synthetic policy choice", { exact: true });
-  await attention.selectOption("coordinator");
-  await technical.waitFor();
-  await page.getByText("Synthetic fixture unavailable", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "Relaunch", exact: true }).waitFor();
-  assert.equal(await operator.count(), 0);
-  await attention.selectOption("operator");
-  await operator.waitFor();
-  await page.getByText("Select a policy", { exact: true }).waitFor();
-  await page.getByText("Synthetic policy options conflict", { exact: true }).waitFor();
-  await page.getByText("Resume the synthetic review", { exact: true }).waitFor();
-  await page.getByText("NEEDS YOU: Synthetic permission", { exact: true }).waitFor();
-  assert.equal(await technical.count(), 0);
-  assert.equal(await page.getByRole("button", { name: "Relaunch", exact: true }).count(), 0);
-
-  const results = await page.evaluate(async () => {
-    const sdk = window.__HERMES_PLUGIN_SDK__;
-    const cards = "/api/plugins/hermes-kanban-workflow/cards";
-    const statuses = [];
-    for (const [id, status] of [["t_126b", "triage"], ["t_126c", "blocked"]]) {
-      const response = await sdk.authedFetch(cards + "/" + id + "/relaunch", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ board: "default", status }),
-      });
-      statuses.push([response.status, (await response.json()).detail]);
-    }
-    const { cards: readback } = await sdk.fetchJSON(cards);
-    const holds = readback.filter((card) => card.needs_you)
-      .map((card) => [card.id, card.status, card.title, card.can_relaunch]);
-    return { statuses, holds };
-  });
-  assert.deepEqual(results.statuses, Array(2).fill([
-    409, "The Coordinator must clear the operator escalation before work can resume.",
-  ]));
-  assert.deepEqual(results.holds, [
-    ["t_126b", "triage", "NEEDS YOU: Synthetic policy choice", false],
-    ["t_126c", "blocked", "NEEDS YOU: Synthetic permission", false],
-  ]);
-}
-
 async function main() {
   const browser = await chromium.launch({ executablePath: process.argv[3] });
   try {
@@ -74,11 +29,6 @@ async function main() {
       }
     });
     page.setDefaultTimeout(15000);
-    if (process.argv.includes("--cards-only")) {
-      await page.goto(fixture.url + "/workflow");
-      await checkCards(page);
-      return;
-    }
     assert.equal((await fetch(fixture.url + endpoint)).status, 401);
     const unauth = await fetch(fixture.url + endpoint, { method: "PUT", body: "{}" });
     assert.equal(unauth.status, 401);
@@ -144,7 +94,8 @@ async function main() {
     assert.deepEqual(resolve(), ["reviewer", fixture.originalPrompt]);
     assert.equal(existsSync(join(fixture.checkout, "board.yaml")), false);
 
-    await checkCards(page);
+    await page.getByRole("tab", { name: "Cards" }).click();
+    await page.getByText("Synthetic active turn", { exact: true }).waitFor();
   } finally {
     await browser.close();
   }

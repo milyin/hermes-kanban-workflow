@@ -2,7 +2,7 @@
 """Install the workflow and verify Hermes Kanban card handoffs."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import fcntl
 import json
 import os
@@ -18,7 +18,7 @@ import time
 from websockets.exceptions import WebSocketException
 
 from codex_session import WorkflowError
-from card_attention import board_comment, board_event, board_write
+from comment_text import plain_comment
 from components import (COMMIT, check_component_stack, check_components, intake_components, project_final)
 from evidence_only import check_draft, load_request
 from references import reference_url, write_references
@@ -127,10 +127,10 @@ def cmd_install(args):
         raise WorkflowError("Run install.sh from the workflow template checkout")
     sys.path.insert(0, str(installer_modules))
     try:
-        from profile_names import installed_profile_names, profile_directory
+        from profile_names import LOCAL_SOUL, installed_profile_names, profile_directory
         from project_policy import read_yaml
         from runtime_packages import (DASHBOARD_PLUGIN, DASHBOARD_ROOT, SKILL_ROOTS, check_parents, deploy, distribution_yaml,
-                                      prepare, profile_distributions, write_atomic)
+                                      info, prepare, profile_distributions, read_file, write_atomic)
     finally:
         sys.path.pop(0)
     distributions = profile_distributions(home)
@@ -150,7 +150,15 @@ def cmd_install(args):
     for profile in distributions:
         directory = destination / "profiles" / profile
         write_file(directory / "distribution.yaml", distribution_yaml(profile))
-        write_atomic(directory / "SOUL.md", (SOURCE / f"{profile}.md").read_bytes(), 0o600)
+        live = profile_directory(home, profile) / "SOUL.md"
+        check_parents(home, live)
+        marker = live.with_name(LOCAL_SOUL)
+        if info(marker) is not None:
+            read_file(marker)
+            content, _ = read_file(live)
+        else:
+            content = (SOURCE / f"{profile}.md").read_bytes()
+        write_atomic(directory / "SOUL.md", content, 0o600)
         command(["hermes", "profile", "install", str(directory), "--force", "--yes"], env=env)
 
     deploy(packages)
@@ -163,8 +171,7 @@ def cmd_install(args):
     plugin_id = "hermes-kanban-role"
     plugin_sources = {"plugin.yaml": (SOURCE / "role-plugin.yaml").read_text(),
                       "__init__.py": (SOURCE / "role_plugin.py").read_text(),
-                      "comment_text.py": (SOURCE / "comment_text.py").read_text(),
-                      "card_attention.py": (SOURCE / "card_attention.py").read_text()}
+                      "comment_text.py": (SOURCE / "comment_text.py").read_text()}
     retired_native_toolsets = {"hermes_kanban_role", "hermes_kanban_planning"}
     retired_toolsets = {"hermes_workprompt", *retired_native_toolsets}
     # Hermes can register a distribution that owns only SOUL.md without creating config.yaml.
@@ -285,6 +292,15 @@ def references_db(args):
     raise WorkflowError("The selected Kanban board is unavailable")
 
 
+@contextmanager
+def board_write(database):
+    """Serialize a workflow transition with Hermes claims on the same board."""
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True, timeout=5)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN IMMEDIATE")
+        yield db
+
+
 def defer_worker_start(args, profile, lane, result):
     """Release this claim through Hermes' infrastructure retry cooldown."""
     if os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT"):
@@ -309,6 +325,18 @@ def defer_worker_start(args, profile, lane, result):
             "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, ?, ?, ?, ?)",
             (args.card, args.run_id, result["status"], metadata, now),
         )
+
+
+def board_event(db, card, kind, payload):
+    db.execute("INSERT INTO task_events (task_id, kind, payload, created_at) VALUES (?, ?, ?, ?)",
+               (card, kind, json.dumps(payload), int(time.time())))
+
+
+def board_comment(db, card, actor, message):
+    message = plain_comment(message)
+    db.execute("INSERT INTO task_comments (task_id, author, body, created_at) VALUES (?, ?, ?, ?)",
+               (card, actor, message, int(time.time())))
+    board_event(db, card, "commented", {"author": actor, "len": len(message)})
 
 
 def verified_reference_urls(result):

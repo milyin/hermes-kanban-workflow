@@ -5,22 +5,19 @@ import argparse
 from functools import partial
 import json
 from pathlib import Path
-import re
-import sqlite3
 import subprocess
 import sys
 
-from card_attention import board_write, record_conflict_attention
 from codex_session import WorkflowError
-from deployment import (UNINSTALLED, board_database, configured_board, deployment_home, environment, hermes,
-                        installation_lock, source_checkout)
+from deployment import UNINSTALLED, deployment_home, environment, installation_lock, source_checkout
+import field_service_conflicts
 from field_service_settings import PROFILE, directions
 from github_signature import model_id, signature_line
 from profile_names import installed_profile_names
 from project import github_repo
 from project_branches import commit_workflow_edits, sync_project_branch
 from repository import command
-from template_update import git, publication_token, push_publication, update
+from template_update import CREDENTIAL, git, publication_token, push_publication, require_clean, revision, update
 from upgrade_configuration import add_upgrade_options, reconcile_upgrade
 from workprompts import edit_lock, read_prompt, registered_repository
 
@@ -50,8 +47,7 @@ def describe_changes(home, checkout, base, head):
     diff_args = ("--no-ext-diff", "--no-textconv", base, head, "--")
     stat = git(checkout, "diff", "--stat", *diff_args).stdout
     patch = git(checkout, "diff", "--unified=2", *diff_args).stdout
-    secret = r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_)[a-zA-Z0-9_]{20,}"
-    if re.search(rf"^\+.*(?:{secret})", patch, re.MULTILINE):
+    if any(line.startswith("+") and CREDENTIAL.search(line) for line in patch.splitlines()):
         raise ValueError("The managed changes appear to include a credential. Remove it before publishing.")
     prompt = (
         "Prepare the upstream pull request for these installed workflow changes. "
@@ -107,27 +103,9 @@ def merge_rules(project):
     return tuple(patterns)
 
 
-def report_conflict(root, home, conflict):
-    source = source_checkout(home).relative_to(root)
-    files = "\n".join(f"- {json.dumps(path, ensure_ascii=False)}" for path in conflict.paths)
-    state = ("Field Service tried to combine independent edits and rolled back the attempted merge."
-             if conflict.aborted else "The source checkout already has an unresolved merge. Its edits are preserved.")
-    body = (
-        f"{state} The active Hermes workflow is still installed.\n\n"
-        f"Local commit `{conflict.local}` and incoming commit `{conflict.target}` conflict.\n\n{files}\n\n"
-        "Route reconciliation through the Coordinator. Prepare and independently review a candidate "
-        f"before applying a change to the installed workflow. Source checkout: `{source}`.\n"
-    )
-    key = f"field-service-merge:{conflict.local}:{conflict.target}"
-    board = configured_board(home)
-    result = hermes(root, "kanban", "--board", board, "create", "--json",
-                    "--workspace", "scratch", "--triage", "--completion-contract", "local-only",
-                    "--created-by", PROFILE, "--idempotency-key", key, "--body=" + body,
-                    "--", "Reconcile a Field Service workflow merge", capture=True)
-    card = json.loads(result)["id"]
-    with board_write(board_database(home, board)) as db:
-        record_conflict_attention(db, card, key, conflict.local, conflict.target)
-    print(f"Field Service conflict routed to the Coordinator on {card}")
+def report_pause(home, pause, rules):
+    incident = field_service_conflicts.record(home, pause, rules)
+    print(f"Field Service incident {incident[:12]}. Open Workflow → Profiles → Field Service to review it.")
 
 
 def prepare_project_publication(home, checkout, branch, head, previous):
@@ -148,12 +126,28 @@ def prepare_project_publication(home, checkout, branch, head, previous):
     return publish
 
 
-def maintain(root, approve_command=None):
+def maintain(root, approve_command=None, *, reconcile_from=None):
     home = deployment_home(root)
     marker = home / UNINSTALLED
     if marker.exists() or marker.is_symlink():
         raise ValueError("Workflow is uninstalled. Run ./install.sh init from the retained checkout.")
     enabled = directions(home)
+    verifier = field_service_conflicts.verifier(home) if any(enabled.values()) else None
+    proposal = None
+    expected_snapshot = expected_upstream = None
+    if reconcile_from is not None:
+        if not enabled["downstream"] or verifier is None:
+            raise ValueError(f"Applying a proposed tree requires downstream permission and {field_service_conflicts.VERIFIER}.")
+        checkout = reconcile_from.resolve(strict=True)
+        if (checkout == source_checkout(home)
+                or git(checkout, "rev-parse", "--show-toplevel").stdout.strip() != str(checkout)):
+            raise ValueError("Provide the root of a separate staging checkout.")
+        require_clean(checkout, kind="proposed workflow")
+        proposal = checkout, revision(checkout)
+        incident = field_service_conflicts.current(home)
+        if not incident or not incident.get("snapshot"):
+            raise ValueError("Run ordinary maintenance to capture the current Field Service incident first.")
+        expected_snapshot, expected_upstream = incident["snapshot"], incident["incoming"]
     prepare_push = partial(prepare_project_publication, home) if enabled["upstream"] else None
     publish_project = None
     project_status = 0
@@ -176,11 +170,29 @@ def maintain(root, approve_command=None):
         return project_status
     if PROFILE not in installed_profile_names(home):
         raise ValueError("Run setup with Field Service enabled to install the field_service profile.")
-    describe = (lambda checkout, base, head: describe_changes(home, checkout, base, head)) if enabled["upstream"] else None
+    def describe(checkout, base, head):
+        from roles import schedule_lock
+
+        with schedule_lock(home, PROFILE) as lease:
+            if lease is None:
+                raise ValueError("A Field Service profile turn is already active. Retry after it settles.")
+            return describe_changes(home, checkout, base, head)
+
     downstream = enabled["downstream"]
-    status = update(source_checkout(home), root, downstream=downstream, describe=describe,
-                    keep_local=merge_rules(project), approve_command=approve_command,
-                    on_conflict=lambda conflict: report_conflict(root, home, conflict))
+    rules = merge_rules(project)
+    if proposal is not None and list(rules) != incident["rules"]:
+        raise ValueError("Local retention rules changed. Run ordinary maintenance to refresh the incident.")
+
+    def check_permissions():
+        if directions(home) != enabled or merge_rules(registered_repository(home)) != rules:
+            raise ValueError("Field Service permissions or retention rules changed during verification.")
+
+    status = update(source_checkout(home), root, downstream=downstream, describe=describe if enabled["upstream"] else None,
+                    keep_local=rules, approve_command=approve_command, verifier=verifier, proposed=proposal,
+                    expected_snapshot=expected_snapshot, expected_upstream=expected_upstream,
+                    check_permissions=check_permissions,
+                    on_conflict=lambda pause: report_pause(home, pause, rules if downstream else ()),
+                    on_complete=lambda: field_service_conflicts.clear(home))
     if status == 0 and publish_project is not None:
         publish_project()
     return status or project_status
@@ -190,11 +202,14 @@ def main():
     parser = argparse.ArgumentParser(prog="./update.sh", description=__doc__, allow_abbrev=False)
     default_root = Path(__file__).resolve().parents[3]
     parser.add_argument("--deployment-root", "--root", default=default_root, type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--reconcile-from", type=Path, metavar="CHECKOUT",
+                        help="verify and install the committed tree from a separate reconciliation checkout")
     add_upgrade_options(parser)
     args = parser.parse_args()
     try:
-        return maintain(args.deployment_root.resolve(strict=True), args.approve_command)
-    except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
+        return maintain(args.deployment_root.resolve(strict=True), args.approve_command,
+                        reconcile_from=args.reconcile_from)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"Field Service failed: {error}", file=sys.stderr)
         return 1
 

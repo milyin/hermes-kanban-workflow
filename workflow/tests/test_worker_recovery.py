@@ -1,6 +1,7 @@
 """Named-worker deadline and recovery regressions using a disposable native board."""
 
 from contextlib import ExitStack, contextmanager, nullcontext
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ import role_evidence
 import role_plugin
 import roles
 import worker
+import workprompts
 from codex_session import WorkflowError
 from repository import git
 from worker_contract import card_links
@@ -227,6 +229,142 @@ class DraftBlockDispatchTest(unittest.TestCase):
 
 
 @unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")
+class BoardDispositionReplayTest(unittest.TestCase):
+    def test_two_passes_route_stalls_and_preserve_owned_waits(self):
+        # Script the Coordinator's decisions against disposable board and memory stores.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.dict(os.environ, {"HERMES_HOME": str(root / "home")}):
+                self.replay(root)
+
+    def replay(self, root):
+        project = workprompts.initialize(root / "project")
+        database = root / "board.db"
+        profile = "coordinator"
+        fact = "board-checkpoint-test"
+        claim_by = "2099-01-01T09:10:00Z"
+        before_deadline = datetime.fromisoformat("2099-01-01T09:05:00Z")
+        second_pass = datetime.fromisoformat("2099-01-01T09:15:00Z")
+        wake_at = "2099-01-01T10:00:00Z"
+        with kanban_db_connect.connect_closing(db_path=database) as db:
+            parent = board.create_task(db, title="Completed prerequisite", workspace_kind="scratch")
+            self.assertTrue(board.complete_task(db, parent, summary="Prerequisite met", fire_lifecycle_hook=False))
+            checkout = root / "checkout"
+            checkout.mkdir()
+            saved_work = checkout / "saved.txt"
+            saved_work.write_text("unfinished synthetic change\n")
+            parked = board.create_task(db, title="Saved implementation", body=BODY,
+                                       assignee="developer", parents=[parent],
+                                       workspace_kind="dir", workspace_path=str(checkout),
+                                       completion_contract="local-only")
+            for failure in ("Synthetic keepalive error", "Synthetic deadline exhaustion"):
+                run = board.claim_task(db, parked, expect_assignee="developer")
+                self.assertTrue(board.block_task(db, parked, reason=failure, expected_run_id=run.current_run_id))
+                if failure == "Synthetic keepalive error":
+                    self.assertTrue(board.unblock_task(db, parked))
+            self.assertEqual("triage", board.get_task(db, parked).status)
+            settled_runs = [run.id for run in board.list_runs(db, parked)]
+
+            healthy = board.create_task(db, title="Scheduled validation", assignee="developer")
+            self.assertTrue(board.schedule_task(db, healthy, until=wake_at))
+            healthy_event = board.list_events(db, healthy)[-1]
+            healthy_task = board.get_task(db, healthy)
+            stalled = board.create_task(db, title="Awaiting dispatch", assignee="developer")
+            stalled_event = board.list_events(db, stalled)[-1]
+            claimed = board.create_task(db, title="Dispatches within the window", assignee="developer")
+            claimed_event = board.list_events(db, claimed)[-1]
+            operator_hold = board.create_task(db, title="Needs repository access", assignee="developer")
+
+            # First pass: route the recovered implementation and the verified operator prerequisite.
+            self.assertTrue(board.specify_triage_task(db, parked))
+            resumed = board.claim_task(db, parked, expect_assignee="developer")
+            self.assertEqual(str(checkout), resumed.workspace_path)
+            self.assertEqual("unfinished synthetic change\n", saved_work.read_text())
+            self.assertTrue(board.request_review(db, parked, summary="Synthetic checkpoint verified",
+                                                reviewer="reviewer", expected_run_id=resumed.current_run_id))
+            self.assertEqual("review", board.get_task(db, parked).status)
+            self.assertEqual("reviewer", board.get_task(db, parked).assignee)
+            self.assertEqual([parent], board.parent_ids(db, parked))
+            self.assertTrue(set(settled_runs).issubset(run.id for run in board.list_runs(db, parked)))
+            with patch.object(roles, "references_db", return_value=database), \
+                    patch.object(roles, "policy", return_value={"board": "test"}):
+                held = roles.escalate(SimpleNamespace(
+                    action="escalate", card=operator_hold, profile=profile,
+                    question="Grant the deployment App access to the required repository.",
+                    recommendation="Grant access to that repository only.",
+                    after_reply="Verify access and return this card to its implementer.",
+                ))
+            self.assertTrue(held["blocked"])
+            self.assertTrue(held["task"]["title"].startswith(roles.MARKER))
+            self.assertIn("Verify access and return this card", board.list_comments(db, operator_hold)[-1].body)
+            healthy_row = f"{healthy} | scheduled | developer | event {healthy_event.id} | wake {wake_at}"
+            stalled_row = f"{stalled} | ready | developer | event {stalled_event.id} | claim by {claim_by}"
+            claimed_row = f"{claimed} | ready | developer | event {claimed_event.id} | claim by {claim_by}"
+            review_row = f"{parked} | review | reviewer | run {resumed.current_run_id} | independent decision"
+            hold_row = f"{operator_hold} | blocked | operator | access required | verify grant, then unblock"
+            revision = workprompts.edit_memory(
+                project, profile, expected_commit=workprompts.prompt_commit(project),
+                facts={fact: "\n".join([healthy_row, stalled_row, claimed_row, review_row, hold_row])}, escalations={},
+            )
+
+        # One Ready card claims between passes. The other card misses the same recorded deadline.
+        with kanban_db_connect.connect_closing(db_path=database) as db:
+            prior = workprompts.read_memory(project, profile, revision)["facts"][fact]
+            self.assertIn(healthy_row, prior.splitlines())
+            self.assertEqual([], self.missed_claims(db, prior, before_deadline))
+            worker_claim = board.claim_task(db, claimed, expect_assignee="developer")
+            self.assertIsNotNone(worker_claim)
+            overdue = self.missed_claims(db, prior, second_pass)
+            self.assertEqual([stalled], overdue)
+
+            recovery_rows = []
+            for card in overdue:
+                recovery_source = BODY.replace("/issues/1>", "/issues/2>")
+                recovery = board.create_task(db, title="Repair worker registration", body=recovery_source,
+                                             assignee="runtime-maintainer")
+                self.assertTrue(board.link_tasks(db, recovery, card))
+                self.assertEqual("todo", board.get_task(db, card).status)
+                self.assertEqual("ready", board.get_task(db, recovery).status)
+                self.assertEqual("runtime-maintainer", board.get_task(db, recovery).assignee)
+                self.assertFalse(board.get_task(db, card).title.startswith(roles.MARKER))
+                recovery_rows.extend([
+                    f"{card} | todo | developer | recovery {recovery} | wake after repair is verified",
+                    f"{recovery} | ready | runtime-maintainer | registration diagnosis | await recovery claim",
+                ])
+
+            self.assertLess(second_pass.timestamp(), healthy_task.scheduled_until)
+            self.assertEqual(healthy_event.id, board.list_events(db, healthy)[-1].id)
+            self.assertEqual(healthy_task, board.get_task(db, healthy))
+            self.assertEqual(worker_claim.current_run_id, board.get_task(db, claimed).current_run_id)
+            claimed_row = f"{claimed} | running | developer | run {worker_claim.current_run_id} | wait for handoff"
+            rows = [healthy_row, claimed_row, review_row, hold_row, *recovery_rows]
+            revision = workprompts.edit_memory(
+                project, profile, expected_commit=revision,
+                facts={fact: "\n".join(rows)}, escalations={},
+            )
+            checkpoint = workprompts.read_memory(project, profile, revision)["facts"][fact]
+            self.assertEqual(rows, checkpoint.splitlines())
+
+    @staticmethod
+    def missed_claims(db, checkpoint, now):
+        """Apply the replay's Ready-card rule to the saved expectation and live board evidence."""
+        overdue = []
+        for row in checkpoint.splitlines():
+            card, status, owner, evidence, next_action = row.split(" | ")
+            if status != "ready" or not next_action.startswith("claim by "):
+                continue
+            claim_by = datetime.fromisoformat(next_action.removeprefix("claim by "))
+            if now < claim_by:
+                continue
+            current = board.get_task(db, card)
+            latest_event = board.list_events(db, card)[-1]
+            if ((current.status, current.assignee) == (status, owner)
+                    and f"event {latest_event.id}" == evidence and board.latest_run(db, card) is None):
+                overdue.append(card)
+        return overdue
+
+
+@unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")
 @patch("worker.admit_startup", lambda **_: nullcontext(lambda: None))
 class LatePublicationTest(unittest.TestCase):
     def test_native_review_retry_preserves_the_delivery_and_older_routing_runs_are_recoverable(self):
@@ -383,7 +521,8 @@ class LatePublicationTest(unittest.TestCase):
                       "links": {**card_links(BODY), "pull_requests": [PR]}}
             if scenario == "partial-result":
                 result["links"] = {"pull_requests": [PR]}
-            client = Mock(permission_profile="profile", completed={"turn": {"status": "completed"}})
+            client = Mock(permission_profile="profile", approval_policy="never",
+                          completed={"turn": {"status": "completed"}})
             client.start_turn.return_value = "turn"
             client.open_thread.return_value = "thread"
             client.resume_thread.return_value = "thread"

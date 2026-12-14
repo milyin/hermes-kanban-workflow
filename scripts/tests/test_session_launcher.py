@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import select
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import install
 import runtime_packages
+import worker_settings
 import workprompts
 
 
@@ -36,7 +38,7 @@ class SessionLauncherTest(unittest.TestCase):
         runtime_packages.deploy(runtime_packages.prepare(TEMPLATE, self.home))
         self.launcher = install.install_root_launcher(self.home, script="session.sh")
         runtime = self.home / "kanban-workflow"
-        workprompts.register(self.home, workprompts.initialize(self.root / "project-workflow"))
+        self.project = workprompts.register(self.home, workprompts.initialize(self.root / "project-workflow"))
         driver = self.root / "session_fixture.py"
         driver.write_text("""
 from contextlib import contextmanager
@@ -47,6 +49,20 @@ import sys
 
 sys.path.insert(0, str(Path(sys.argv.pop(1)).resolve().parent))
 import worker
+import github_app
+import host_admission
+import profile_github
+
+host_admission.startup_lock_path = lambda: Path(os.environ["SERVER_CONFIG"]).with_name("startup.lock")
+host_admission.SETTLE_SECONDS = 0
+host_admission.memory_metrics = lambda: (0, 0) if os.getenv("DEFER_STARTUP") else (None, None)
+profile_github.app_config = lambda home: {}
+github_app.deployment_tokens = lambda config: ("synthetic-app-installation", {})
+github_app.installation_token = lambda config, repo: f"synthetic-app-installation-for-{repo}"
+if os.getenv("REFUSE_APP"):
+    def reject_app(config):
+        raise ValueError("Synthetic App authentication failure")
+    github_app.deployment_tokens = reject_app
 
 class FixtureClient:
     def resume_thread(self, thread_id, workspace, model, **options):
@@ -54,11 +70,17 @@ class FixtureClient:
         unsafe = options.get("sandbox") == "danger-full-access"
         self.permission_profile = options.get("permissions")
         self.sandbox = "dangerFullAccess" if unsafe and not os.getenv("REFUSE_UNSAFE") else "workspaceWrite"
+        self.approval_policy = "on-request" if os.getenv("REFUSE_APPROVAL_POLICY") else "never"
         return thread_id
 
 @contextmanager
 def app_server(workspace, env, log, *, lease_fd, config_overrides):
     Path(os.environ["SERVER_CONFIG"]).write_text(json.dumps(config_overrides))
+    Path(os.environ["SERVER_AUTH"]).write_text(json.dumps({
+        "app": env.get("GH_TOKEN") == "synthetic-app-installation",
+        "scoped": env.get("GH_TOKEN") == "synthetic-app-installation-for-example/service",
+        "git_helper": Path(env.get("GIT_EXEC_PATH", "/nonexistent"), "git-remote-https").is_file(),
+    }))
     yield FixtureClient(), log.parent / "operator.sock"
 
 worker.app_server = app_server
@@ -71,27 +93,34 @@ sys.exit(worker.main())
         # A terminal client records its argv and waits for the operator to exit.
         binaries = self.root / "fixture-bin"
         self.write_executable(binaries / "codex", 'printf "%s " "$@"; printf "\\n"; exec cat >/dev/null\n')
-        payload = json.dumps({
-            "task": {"body": "## Worker links\n\n"
+        self.workspace = self.home / "kanban/boards/fixture/workspaces/t_123"
+        self.payload = {
+            "task": {"id": "t_123", "workspace_kind": "scratch", "workspace_path": str(self.workspace),
+                     "body": "## Worker links\n\n"
+                     "- Repository: [example/service](<https://github.com/example/service>)\n"
                      "- Issue: [example/service#1](<https://github.com/example/service/issues/1>)\n"},
             "runs": [{"id": 1, "profile": "developer"}, {"id": 2, "profile": "reviewer"}],
             "events": [{"kind": "claimed", "run_id": 1, "payload": {"source_status": "ready"}},
                        {"kind": "claimed", "run_id": 2, "payload": {"source_status": "review"}}],
-        })
+        }
+        self.card_data = self.root / "card.json"
+        self.card_data.write_text(json.dumps(self.payload))
         boards = json.dumps([{"slug": "fixture", "db_path": str(self.home / "kanban.db")}])
         self.write_executable(self.home / "bin/hermes",
                               f'if [ "$4" = boards ]; then printf "%s\\n" {shlex.quote(boards)}\n'
-                              f'else printf "%s\\n" {shlex.quote(payload)}; fi\n')
+                              f'else cat {shlex.quote(str(self.card_data))}; fi\n')
         self.resume_request = self.root / "resume.json"
         self.server_config = self.root / "server-config.json"
+        self.server_auth = self.root / "server-auth.json"
         self.env = {"PATH": f"{binaries}{os.pathsep}{os.defpath}", "HOME": str(self.root),
                     "RESUME_REQUEST": str(self.resume_request), "SERVER_CONFIG": str(self.server_config),
+                    "SERVER_AUTH": str(self.server_auth), "GH_TOKEN": "synthetic-personal-token",
                     "HERMES_KANBAN_BOARD": "fixture"}
         self.card = runtime / "cards/fixture/t_123"
         self.worker = self.card / "workers/developer"
         self.worker.mkdir(parents=True)
-        self.workspace = self.root / "cleaned-workspace"
-        (self.worker / "thread.json").write_text(json.dumps({"thread_id": THREAD, "cwd": str(self.workspace)}))
+        (self.worker / "thread.json").write_text(json.dumps(
+            {"thread_id": THREAD, "cwd": str(self.workspace), "run_id": 1, "role": "developer"}))
         self.rollout = self.home / "codex/sessions/2026/12/10" / f"rollout-fixture-{THREAD}.jsonl"
         self.rollout.parent.mkdir(parents=True)
         self.initial = json.dumps({"type": "session_meta", "payload": {"id": THREAD}}) + "\n"
@@ -125,8 +154,8 @@ sys.exit(worker.main())
             self.fail(f"session exited before producing output: {process.communicate(timeout=5)[1]}")
         return line.strip()
 
-    def finish(self, process, expected=0):
-        stdout, stderr = process.communicate(timeout=5)
+    def finish(self, process, expected=0, timeout=5):
+        stdout, stderr = process.communicate(timeout=timeout)
         self.assertEqual(expected, process.returncode, (stdout, stderr))
         return stdout
 
@@ -178,50 +207,113 @@ sys.exit(worker.main())
                 self.assertEqual("Codex: Synthetic reply", self.finish(viewer).strip())
             self.assertEqual(self.initial + update, self.rollout.read_text())
 
-    def test_take_displays_archived_transcript_after_workspace_cleanup(self):
+    def test_archived_transcript_remains_readable_after_workspace_cleanup(self):
         archive = self.home / "codex/archived_sessions" / self.rollout.name
         archive.parent.mkdir()
         self.rollout.rename(archive)
         self.assertEqual("User: Synthetic worker turn", self.finish(self.open_session()).strip())
         self.assertFalse((self.card / "run.lock").exists())
         (self.card / "worker-settings.json").write_text(json.dumps({"developer": {"unsafe": True}}))
-        controller = self.open_session("--take")
-        stdout, stderr = controller.communicate(timeout=5)
-        self.assertEqual(0, controller.returncode, (stdout, stderr))
-        self.assertEqual("User: Synthetic worker turn", stdout.strip())
-        self.assertIn("archived Codex transcript read-only", stderr)
+        self.assertIn("without --take", self.finish(self.open_session("--take"), 1))
+        self.assertEqual("User: Synthetic worker turn", self.finish(self.open_session()).strip())
         self.assertFalse(self.resume_request.exists())
         self.assertFalse(self.server_config.exists())
         self.assertFalse(self.rollout.exists())
+        self.assertFalse(self.workspace.exists())
         self.assertEqual(self.initial, archive.read_text())
 
-    def test_take_opens_unarchived_thread_read_only_after_workspace_cleanup(self):
-        (self.card / "worker-settings.json").write_text(json.dumps({"developer": {"unsafe": True}}))
-        controller = self.open_session("--take")
-        command = shlex.split(self.await_line(controller))
-        self.assertEqual(["--remote", f"unix://{self.worker / 'operator.sock'}", "resume", THREAD], command)
-        request = json.loads(self.resume_request.read_text())
-        self.assertEqual(str(self.worker / "inspection"), request["cwd"])
-        self.assertNotIn("sandbox", request)
-        self.assertTrue(any('":read-only"' in option for option in json.loads(self.server_config.read_text())))
-        with (self.card / "run.lock").open("a") as lease:
-            with self.assertRaises(BlockingIOError):
-                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        self.assertEqual("User: Synthetic worker turn", self.finish(self.open_session()).strip())
-        self.finish(controller)
-        with (self.card / "run.lock").open("a") as lease:
-            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    def test_saved_takeover_uses_the_same_managed_policy_and_app_before_and_after_cleanup(self):
+        (self.project / "codex-sandbox.yaml").write_text(
+            'version: 1\nfilesystem: workspace\nnetwork:\n  enabled: true\n'
+            '  domains: {github.com: allow, api.github.com: allow}\n')
+        (self.project / "github-app.yaml").touch()
+        self.workspace.mkdir(parents=True)
+        marker = self.workspace / "old-checkout"
+        marker.touch()
+        requests = []
+        configs = []
+        for cleaned in (False, True):
+            with self.subTest(cleaned=cleaned):
+                if cleaned:
+                    shutil.rmtree(self.workspace)
+                    self.payload["task"]["workspace_path"] = None
+                    self.card_data.write_text(json.dumps(self.payload))
+                controller = self.open_session("--take")
+                command = shlex.split(self.await_line(controller))
+                self.assertEqual(["--remote", f"unix://{self.worker / 'operator.sock'}", "resume", THREAD], command)
+                requests.append(json.loads(self.resume_request.read_text()))
+                configs.append(json.loads(self.server_config.read_text()))
+                self.assertEqual(str(self.workspace), requests[-1]["cwd"])
+                self.assertTrue(self.workspace.is_dir())
+                self.assertEqual(not cleaned, marker.exists())
+                self.assertEqual({"app": True, "scoped": False, "git_helper": True},
+                                 json.loads(self.server_auth.read_text()))
+                with (self.card / "run.lock").open("a") as lease:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if cleaned:
+                    self.assertIn("session is busy", self.finish(self.open_session("--take"), 1, timeout=20))
+                self.assertEqual("User: Synthetic worker turn", self.finish(self.open_session()).strip())
+                self.finish(controller)
+                with (self.card / "run.lock").open("a") as lease:
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertEqual(requests[0], requests[1])
+        self.assertEqual(configs[0], configs[1])
+        self.assertIn('approval_policy="never"', configs[0])
+        self.assertIn("features.network_proxy=true", configs[0])
+        profile = "\n".join(configs[0])
+        self.assertIn('extends" = ":workspace"', profile)
+        self.assertIn(f'"{self.workspace / ".git"}" = "write"', profile)
+        self.assertIn(f'"{self.home / "kanban.db"}" = "deny"', profile)
+        self.assertIn('"api.github.com" = "allow"', profile)
         self.assertEqual(self.initial, self.rollout.read_text())
 
+    def test_cleaned_takeover_preserves_scratch_repository_credential_scope(self):
+        (self.project / "github-app.yaml").touch()
+        (self.project / "scratch-credentials.yaml").write_text("repository: example/service\n")
+        self.finish(self.open_session("--take"))
+        self.assertEqual({"app": False, "scoped": True, "git_helper": True},
+                         json.loads(self.server_auth.read_text()))
+
+    def test_cleaned_takeover_refuses_unavailable_required_app(self):
+        metadata = self.worker / "thread.json"
+        metadata.write_text(json.dumps({**json.loads(metadata.read_text()), "github_app_required": True}))
+        self.env["REFUSE_APP"] = "1"
+        self.assertIn("Synthetic App authentication failure", self.finish(self.open_session("--take"), 1))
+        self.assertFalse(self.workspace.exists())
+        self.assertFalse(self.resume_request.exists())
+
+    def test_takeover_defers_under_memory_pressure_before_workspace_recreation(self):
+        self.env["DEFER_STARTUP"] = "1"
+        result = json.loads(self.finish(self.open_session("--take"), os.EX_TEMPFAIL))
+        self.assertEqual("host_resource_pressure", result["status"])
+        self.assertEqual("available_mib", result["failed_threshold"]["metric"])
+        self.assertFalse(self.workspace.exists())
+        self.assertFalse(self.server_config.exists())
+        self.assertEqual("User: Synthetic worker turn", self.finish(self.open_session()).strip())
+
+    def test_takeover_refuses_symlink_and_mismatched_saved_workspace(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        self.workspace.parent.mkdir(parents=True)
+        self.workspace.symlink_to(outside, target_is_directory=True)
+        self.assertIn("Hermes-managed scratch directory", self.finish(self.open_session("--take"), 1))
+        self.workspace.unlink()
+        metadata = self.worker / "thread.json"
+        metadata.write_text(json.dumps({**json.loads(metadata.read_text()), "cwd": str(outside)}))
+        self.assertIn("does not match", self.finish(self.open_session("--take"), 1))
+        self.assertFalse(self.workspace.exists())
+        self.assertFalse(self.resume_request.exists())
+
     def test_saved_session_uses_current_override_for_each_recorded_role(self):
-        self.workspace.mkdir()
         settings = self.card / "worker-settings.json"
         for run, role in enumerate(("developer", "reviewer"), 1):
             with self.subTest(role=role):
                 directory = self.card / "workers" / role
                 directory.mkdir(exist_ok=True)
+                workspace = self.workspace if role == "developer" else self.workspace / ".review" / role
                 (directory / "thread.json").write_text(json.dumps({
-                    "thread_id": THREAD, "cwd": str(self.workspace), "run_id": run,
+                    "thread_id": THREAD, "cwd": str(workspace), "run_id": run,
                     **({"role": role} if role == "reviewer" else {}),
                 }))
                 other = "reviewer" if role == "developer" else "developer"
@@ -231,7 +323,7 @@ sys.exit(worker.main())
                     stdout, stderr = controller.communicate(timeout=5)
                     self.assertEqual(0, controller.returncode, (stdout, stderr))
                     request = json.loads(self.resume_request.read_text())
-                    self.assertEqual(str(self.workspace), request["cwd"])
+                    self.assertEqual(str(workspace), request["cwd"])
                     instructions = request["developer_instructions"]
                     self.assertIn(f"Profile: {role}", instructions)
                     self.assertNotIn("Work unattended", instructions)
@@ -243,7 +335,6 @@ sys.exit(worker.main())
                         self.assertIn("managed", stderr)
 
     def test_saved_session_reports_rejected_unsafe_without_opening_terminal(self):
-        self.workspace.mkdir()
         (self.worker / "thread.json").write_text(json.dumps({
             "thread_id": THREAD, "cwd": str(self.workspace), "role": "developer",
         }))
@@ -252,6 +343,36 @@ sys.exit(worker.main())
         result = self.finish(self.open_session("--take"), 1)
         self.assertIn("Expected dangerFullAccess", result)
         self.assertIn("workspaceWrite", result)
+        self.assertNotIn("--remote", result)
+
+    def test_cleaned_takeover_honors_the_approved_codex_preset_and_card_overrides(self):
+        preset = {"agent": "codex", "model": "fixture", "unsafe": True}
+        path = self.project / "developer/worker.yaml"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(preset))
+        settings = self.card / "worker-settings.json"
+        for approved, override, unsafe in (
+            (False, {}, False),
+            (True, {}, True),
+            (True, {"unsafe": False}, False),
+            (True, {"agent": "copilot"}, False),
+        ):
+            with self.subTest(approved=approved, override=override):
+                if approved:
+                    worker_settings.record_unsafe_grant(self.home, self.project, "developer", preset)
+                settings.write_text(json.dumps({"developer": override}))
+                self.assertFalse(self.workspace.exists())
+                self.finish(self.open_session("--take"))
+                request = json.loads(self.resume_request.read_text())
+                self.assertEqual(unsafe, request.get("sandbox") == "danger-full-access")
+                if not unsafe:
+                    self.assertTrue(request["permissions"].startswith("hermes_kanban_"))
+                shutil.rmtree(self.workspace)
+
+    def test_saved_session_refuses_unexpected_approval_policy(self):
+        self.env["REFUSE_APPROVAL_POLICY"] = "1"
+        result = self.finish(self.open_session("--take"), 1)
+        self.assertIn("Expected Codex approval policy 'never'", result)
         self.assertNotIn("--remote", result)
 
     def test_missing_history_diagnostic_without_creating_locks(self):

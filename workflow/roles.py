@@ -2,6 +2,7 @@
 # Copyright (c) 2026
 
 import argparse
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -14,11 +15,11 @@ from types import SimpleNamespace
 from websockets.exceptions import WebSocketException
 
 from board_settings import board_settings
-from card_attention import MARKER, is_reserved_title, pending_alerts
 from codex_session import WorkflowError
 from comment_text import plain_comment
+from deployment import board_database, configured_board
 from github_signature import model_id, signing_instructions
-from kanban import (CARD_PATTERN, SESSION_RESTART, card_dir,
+from kanban import (CARD_PATTERN, SESSION_RESTART, board_comment, board_event, board_write, card_dir,
                     emit, hermes_home, load, lock,
                     pending_session_restart, references_db, save, saved_thread, workprompt_context,
                     workprompt_repository, workprompt_snapshot)
@@ -34,6 +35,7 @@ WORKFLOW_TOOLSETS = {
     "hermes_kanban_plan": "kanban",
     "hermes_restart_codex_session": "hermes_kanban_delivery",
     "hermes_merge_reviewed_pr": "hermes_kanban_delivery",
+    "hermes_return_pr_for_rework": "hermes_kanban_delivery",
     "hermes_return_merge_conflict": "hermes_kanban_delivery",
     "hermes_archive_delivered_card": "hermes_kanban_delivery",
     "hermes_project_memory": MEMORY_TOOLSET,
@@ -42,7 +44,10 @@ ROLE_TOOLSETS = f"kanban,terminal,file,skills,{MEMORY_TOOLSET}"
 PROJECT_DOCUMENT_ACTIONS = {"workprompt-read", "memory-read", "memory-commit"}
 BOARD_ACTIONS = {"project", "document", "list", "show", "attachments",
                  "comment", "create", "assign", "edit", "link", "promote", "schedule", "unblock",
-                 "reopen-review", "restart-session", "attention", "coordination-context"}
+                 "reopen-review", "escalate", "clear-escalation", "restart-session",
+                 "attention", "alert", "acknowledge-attention"}
+MARKER = "NEEDS YOU: "
+ATTENTION = "COORDINATOR ATTENTION: "
 
 
 def installation_root():
@@ -103,14 +108,152 @@ def review_target(card, implementer):
     return target
 
 
+def hold_card(db, card, task, reason, *, refresh=False):
+    status = task["status"]
+    if status == "triage":
+        return
+    if status == "blocked" and not refresh:
+        prior = db.execute(
+            "SELECT kind FROM task_events WHERE task_id = ? AND kind IN ('blocked', 'unblocked') "
+            "ORDER BY id DESC LIMIT 1", (card,),
+        ).fetchone()
+        if prior and prior["kind"] == "blocked":
+            return
+
+    # Hermes restores the review queue from the newest lifecycle event on unblock.
+    source = status
+    if status in {"todo", "blocked"}:
+        latest = db.execute(
+            "SELECT payload FROM task_events WHERE task_id = ? AND kind IN "
+            "('blocked', 'block_loop_detected', 'dependency_wait', 'gave_up', 'unblocked', "
+            "'changes_requested', 'review_reopened', 'status', 'reclaimed', 'stale', "
+            "'timed_out', 'crashed', 'spawn_failed', 'rate_limited') ORDER BY id DESC LIMIT 1",
+            (card,),
+        ).fetchone()
+        try:
+            payload = json.loads(latest["payload"] or "{}") if latest else {}
+        except json.JSONDecodeError:
+            payload = {}
+        if isinstance(payload, dict) and any(
+            payload.get(key) == "review" for key in ("resume_status", "retry_status", "source_status")
+        ):
+            source = "review"
+
+    db.execute("UPDATE tasks SET status = 'blocked', block_kind = 'needs_input', "
+               "block_recurrences = MAX(1, block_recurrences), scheduled_until = NULL WHERE id = ?", (card,))
+    board_event(db, card, "blocked", {"kind": "needs_input", "source_status": source, "reason": reason})
+
+
+def preserve_legacy_holds(database):
+    """Apply the native hold to cards marked by older workflow versions."""
+    try:
+        database.lstat()
+    except FileNotFoundError:
+        return
+    if not database.is_file() or database.resolve() != database:
+        raise ValueError(f"Cannot preserve legacy operator holds outside the managed board database: {database}")
+    with board_write(database) as db:
+        tasks = db.execute(
+            "SELECT id, status, claim_lock, current_run_id, worker_pid FROM tasks "
+            "WHERE substr(title, 1, ?) = ? AND status NOT IN ('triage', 'done', 'archived') ORDER BY id",
+            (len(MARKER), MARKER),
+        ).fetchall()
+        active = [task["id"] for task in tasks if task["status"] == "running" or task["claim_lock"] is not None
+                  or task["current_run_id"] is not None or task["worker_pid"] is not None]
+        if active:
+            raise ValueError("Stop the gateway and settle the active runs on these operator-held cards "
+                             "before retrying the update: " + ", ".join(active))
+        for task in tasks:
+            hold_card(db, task["id"], task, "Preserved an existing operator escalation during workflow update")
+
+
+def escalate(args):
+    database = references_db(SimpleNamespace(board=policy()["board"], card=args.card))
+    with board_write(database) as db:
+        task = db.execute("SELECT title, status, claim_lock, current_run_id FROM tasks WHERE id = ?",
+                          (args.card,)).fetchone()
+        if task is None:
+            raise WorkflowError("The card is unavailable")
+        title = task["title"]
+        marked = title.startswith(MARKER)
+        clearing = args.action == "clear-escalation"
+        if clearing:
+            updated_title = title.removeprefix(MARKER)
+        else:
+            if (task["status"] not in {"triage", "todo", "ready", "scheduled", "blocked", "review"}
+                    or task["claim_lock"] or task["current_run_id"] is not None):
+                raise WorkflowError("Escalation requires a settled, unfinished card")
+            message = plain_comment(f"{MARKER}{args.question}\n\nRecommendation: {args.recommendation}"
+                                    f"\n\nAfter your reply: {args.after_reply}")
+            hold_card(db, args.card, task, args.question)
+            updated_title = title if marked else MARKER + title
+            last = db.execute(
+                "SELECT body FROM task_comments WHERE task_id = ? AND body LIKE ? ORDER BY id DESC LIMIT 1",
+                (args.card, MARKER + "%"),
+            ).fetchone()
+            if not marked or not last or last["body"] != message:
+                board_comment(db, args.card, args.profile or "operator", message)
+        if title != updated_title:
+            db.execute("UPDATE tasks SET title = ? WHERE id = ?", (updated_title, args.card))
+            board_event(db, args.card, "edited", {"fields": ["title"]})
+        updated = dict(db.execute("SELECT * FROM tasks WHERE id = ?", (args.card,)).fetchone())
+    if clearing:
+        return updated
+    return {"task": updated, "held": True, "blocked": updated["status"] == "blocked"}
+
+
+def coordinator_attention(args):
+    home = hermes_home()
+    board = configured_board(home)
+    database = board_database(home, board)
+    pending = """
+        SELECT e.id, e.task_id AS card, t.status AS lane, e.payload
+        FROM task_events e JOIN tasks t ON t.id = e.task_id
+        WHERE t.status <> 'archived' AND e.kind = 'coordinator_attention'
+          AND NOT EXISTS (
+            SELECT 1 FROM task_events ack
+            WHERE ack.task_id = e.task_id AND ack.kind = 'coordinator_attention_acknowledged'
+              AND json_extract(ack.payload, '$.event_id') = e.id
+        )
+    """
+    if args.action == "attention":
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+            db.row_factory = sqlite3.Row
+            return {"board": board, "alerts": [
+                {"event_id": row["id"], "card": row["card"], "lane": row["lane"], **json.loads(row["payload"])}
+                for row in db.execute(pending + " ORDER BY e.id")
+            ]}
+
+    actor = args.profile or os.environ.get("HERMES_PROFILE") or "default"
+    with board_write(database) as db:
+        if args.action == "acknowledge-attention":
+            if not db.execute(pending + " AND t.id = ? AND e.id = ?", (args.card, args.event_id)).fetchone():
+                raise WorkflowError("The alert is no longer pending")
+            board_event(db, args.card, "coordinator_attention_acknowledged",
+                        {"actor": actor, "event_id": args.event_id})
+            return {"status": "acknowledged", "card": args.card}
+        text = plain_comment(args.text.strip()).strip()
+        if not text:
+            raise WorkflowError("Describe what the Coordinator needs to handle")
+        task = db.execute("SELECT status FROM tasks WHERE id = ?", (args.card,)).fetchone()
+        if task is None or task["status"] == "archived":
+            raise WorkflowError("Select an active project card")
+        message = ATTENTION + text
+        if not db.execute(pending + " AND t.id = ? AND json_extract(e.payload, '$.message') = ?",
+                          (args.card, message)).fetchone():
+            board_comment(db, args.card, actor, message)
+            board_event(db, args.card, "coordinator_attention", {"actor": actor, "message": message})
+        return {"status": "recorded", "card": args.card}
+
+
 def create(args):
     from worker_contract import card_links
 
     if not args.title.strip() or not args.body.strip() or not args.key.strip():
         raise WorkflowError("Specify a title, an actionable body and a stable idempotency key")
     card_links(args.body)
-    if is_reserved_title(args.title):
-        raise WorkflowError("Use the workflow attention or escalation operation for reserved card titles")
+    if args.title.strip().startswith(MARKER):
+        raise WorkflowError("File a card for dispatch only after the operator hold is resolved")
     flags = ["--workspace", "scratch", "--assignee", DEFAULT_IMPLEMENTER, "--completion-contract", "local-only",
              "--created-by", args.profile or "default",
              "--idempotency-key", args.key, "--priority", str(args.priority), "--body=" + args.body]
@@ -183,13 +326,12 @@ def board_action(args):
                   if getattr(args, name) is not None]
         if not fields:
             raise WorkflowError("Supply the card fields to edit")
-        if args.title is not None and is_reserved_title(args.title):
-            raise WorkflowError("Use the workflow attention or escalation operation for reserved card titles")
         kanban("edit", *fields, "--", args.card)
     elif action == "unblock":
-        if show(args.card)["task"]["title"].startswith(MARKER):
-            raise WorkflowError("Resolve the operator escalation before unblocking the card")
         kanban("unblock", "--reason=" + plain_comment(args.reason), "--", args.card)
+        if show(args.card)["task"]["title"].startswith(MARKER):
+            args.action = "clear-escalation"
+            escalate(args)
     elif action == "reopen-review":
         card = show(args.card)
         if card["task"]["status"] != "review":
@@ -414,7 +556,8 @@ def parser():
                          | {"run", "refresh-memory"}):
         p = sub.add_parser(action, allow_abbrev=False)
         if action in {"show", "attachments", "comment", "assign", "edit", "link", "promote",
-                      "schedule", "unblock", "reopen-review", "restart-session"}:
+                      "schedule", "unblock", "reopen-review", "escalate", "clear-escalation", "restart-session",
+                      "alert", "acknowledge-attention"}:
             p.add_argument("card", type=card_id)
         if action == "list":
             p.add_argument("--archived", action="store_true")
@@ -422,8 +565,10 @@ def parser():
                                                 "review", "done", "archived"))
         elif action == "document":
             p.add_argument("path")
-        elif action == "comment":
+        elif action in {"comment", "alert"}:
             p.add_argument("text")
+        elif action == "acknowledge-attention":
+            p.add_argument("event_id", type=int)
         elif action == "assign":
             p.add_argument("assignee", type=profile_name)
         elif action == "edit":
@@ -434,6 +579,10 @@ def parser():
             p.add_argument("parent", type=card_id)
         elif action in {"promote", "schedule", "unblock", "reopen-review", "restart-session"}:
             p.add_argument("reason")
+        elif action == "escalate":
+            p.add_argument("question")
+            p.add_argument("recommendation")
+            p.add_argument("after_reply")
         elif action == "create":
             p.add_argument("title")
             p.add_argument("--body", required=True)
@@ -473,21 +622,10 @@ def perform(args):
         return project_document(args)
     if action == "create":
         return create(args)
-    if action in {"attention", "coordination-context"}:
-        from deployment import board_database
-
-        home = hermes_home()
-        board = policy()["board"]
-        database = board_database(home, board)
-        if action == "attention":
-            return {"board": board, "alerts": pending_alerts(database)}
-        from proxy_cron import effective_jobs
-
-        element = effective_jobs(workflow_code(), workprompt_repository(), read_prompt_text=False).get(
-            "operational", {}).get("elements", {}).get("keep-flowing")
-        if element is None:
-            raise WorkflowError("Configure jobs.operational.elements.keep-flowing.profile in cron.yaml")
-        return {"profile": element["profile"], "database": str(database)}
+    if action in {"escalate", "clear-escalation"}:
+        return escalate(args)
+    if action in {"attention", "alert", "acknowledge-attention"}:
+        return coordinator_attention(args)
     if action == "restart-session":
         return restart_session(args)
     if action == "run":

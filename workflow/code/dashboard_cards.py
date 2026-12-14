@@ -8,14 +8,13 @@ import sys
 from types import SimpleNamespace
 
 from board_settings import board_settings
-from card_attention import ALERT, MARKER, OPERATOR_HOLD, RESOLVED
 from card_settings import EFFORTS, ROLES, read_card_settings, settings_path, validate_card_settings
 from codex_session import WorkflowError
 from deployment import board_database, configured_board
 from kanban import CARD_PATTERN, board_event, board_write, emit, hermes_home, load, lock, save, workprompt_repository
-from roles import kanban
+from roles import MARKER, board_action
 from worker_contract import LINK_NAMES, card_links, normalize_links
-from worker_settings import resolve_worker
+from worker_settings import launch_options, read_worker, worker_launch
 
 
 ACTIVE = "t.status NOT IN ('done', 'archived')"
@@ -23,9 +22,7 @@ RELAUNCH = {"blocked", "scheduled", "todo", "triage"}
 CARD_QUERY = f"""
     SELECT t.id, t.title, t.status, t.assignee, t.body, t.claim_lock, t.current_run_id,
            t.last_failure_error, e.kind, e.payload, e.run_id,
-           r.id AS latest_run, r.summary, r.error, r.outcome, review.payload AS review,
-           attention.id AS alert_event, attention.kind AS alert_kind, attention.payload AS alert,
-           escalation.payload AS escalation
+           r.id AS latest_run, r.summary, r.error, r.outcome, review.payload AS review
     FROM tasks t
     LEFT JOIN task_events e ON e.id = (
         SELECT id FROM task_events WHERE task_id = t.id AND kind IN (
@@ -40,14 +37,6 @@ CARD_QUERY = f"""
     )
     LEFT JOIN task_events review ON review.id = (
         SELECT id FROM task_events WHERE task_id = t.id AND kind = 'review_requested'
-        ORDER BY id DESC LIMIT 1
-    )
-    LEFT JOIN task_events attention ON attention.id = (
-        SELECT id FROM task_events WHERE task_id = t.id AND kind IN ('{ALERT}', '{RESOLVED}')
-        ORDER BY id DESC LIMIT 1
-    )
-    LEFT JOIN task_events escalation ON escalation.id = (
-        SELECT id FROM task_events WHERE task_id = t.id AND kind = 'operator_escalated'
         ORDER BY id DESC LIMIT 1
     )
     WHERE {ACTIVE}
@@ -115,12 +104,16 @@ def worker_profiles(row):
 
 def resolved_settings(home, row, configuration):
     result = {}
+    checkout = workprompt_repository()
     for role, profile in worker_profiles(row).items():
+        override = configuration.get(role, {})
+        settings = read_worker(checkout, profile) if profile else {}
         if profile:
-            agent, model, _, _ = resolve_worker(home, profile, configuration.get(role))
+            agent, model, _, _ = worker_launch(home, settings, override)
         else:
-            agent, model = configuration.get(role, {}).get("agent", "codex"), configuration.get(role, {}).get("model")
-        result[role] = {"profile": profile, "agent": agent, "model": model}
+            agent, model = override.get("agent", "codex"), override.get("model")
+        effort, unsafe = launch_options(home, checkout, profile, settings, override)
+        result[role] = {"profile": profile, "agent": agent, "model": model, "effort": effort, "unsafe": unsafe}
     return result
 
 
@@ -131,10 +124,6 @@ def card_data(home, board, row):
         "needs_you": row["title"].startswith(MARKER), "links": links_from_body(row["body"]),
         "can_relaunch": can_relaunch(row), "reason": block_reason(scope, row),
     }
-    if data["needs_you"]:
-        data["operator_escalation"] = payload(row["escalation"]) or None
-    elif row["alert_kind"] == ALERT:
-        data["coordinator_attention"] = {"alert_event": row["alert_event"], **payload(row["alert"])}
     try:
         data["configuration"] = read_card_settings(scope)
         data["effective"] = resolved_settings(home, row, data["configuration"])
@@ -145,8 +134,7 @@ def card_data(home, board, row):
 
 
 def can_relaunch(row):
-    return (not row["title"].startswith(MARKER) and row["status"] in RELAUNCH
-            and row["claim_lock"] is None and row["current_run_id"] is None)
+    return row["status"] in RELAUNCH and row["claim_lock"] is None and row["current_run_id"] is None
 
 
 def list_cards(home, board, database):
@@ -168,11 +156,8 @@ def update_settings(home, scope, database, request):
         effective = resolved_settings(home, row, settings)
         for role in ROLES:
             override = settings.get(role, {})
-            effort = override.get("effort")
-            agent = effective[role]["agent"]
-            if effort is not None and effort not in EFFORTS[agent]:
-                raise ValueError(f"{role} reasoning effort {effort!r} is unavailable for {agent}")
-            if override.get("unsafe") and override != expected.get(role) and request.get("approve_unsafe") is not True:
+            if (effective[role]["unsafe"] and override != expected.get(role, {})
+                    and request.get("approve_unsafe") is not True):
                 raise ValueError(f"Explicit approval is required for unsafe {role} worker configuration")
         save(settings_path(scope), settings)
         return card_data(home, scope.board, row)
@@ -188,8 +173,6 @@ def relaunch(scope, database, expected):
     # Release the probe before publishing a dispatchable status so a new worker can claim it.
     with board_write(database) as db:
         row = db.execute(CARD_QUERY + " AND t.id = ?", (scope.card,)).fetchone()
-        if row is not None and row["title"].startswith(MARKER):
-            raise WorkflowError(OPERATOR_HOLD)
         if row is None or row["status"] != expected or not can_relaunch(row):
             raise WorkflowError("This card changed or cannot be relaunched. Refresh the card.")
         if expected in {"todo", "triage"}:
@@ -199,21 +182,15 @@ def relaunch(scope, database, expected):
             ).fetchall()
             if parents:
                 raise WorkflowError("Unfinished parent cards: " + ", ".join(parent["id"] for parent in parents))
-            db.execute("UPDATE tasks SET status = 'ready' WHERE id = ?", (scope.card,))
+            title = row["title"].removeprefix(MARKER)
+            db.execute("UPDATE tasks SET status = 'ready', title = ? WHERE id = ?", (title, scope.card))
+            if title != row["title"]:
+                board_event(db, scope.card, "edited", {"fields": ["title"]})
             board_event(db, scope.card, "status", {"status": "ready", "requested_status": "ready"})
             return {"status": "ready"}
     # This is the same native transition used by a drag into Ready for these lanes.
-    try:
-        kanban("unblock", "--reason=Relaunched from Workflow Cards", "--", scope.card)
-    except WorkflowError as error:
-        if OPERATOR_HOLD in str(error):
-            raise WorkflowError(OPERATOR_HOLD) from error
-        raise
-    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
-        task = db.execute("SELECT status FROM tasks WHERE id = ?", (scope.card,)).fetchone()
-        if task is None:
-            raise WorkflowError("This card is no longer available. Refresh the card.")
-        return {"status": task[0]}
+    task = board_action(SimpleNamespace(action="unblock", card=scope.card, reason="Relaunched from Workflow Cards"))
+    return {"status": task["status"]}
 
 
 def main():

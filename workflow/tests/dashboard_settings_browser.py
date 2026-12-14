@@ -1,6 +1,5 @@
-"""Install a disposable native dashboard and exercise Workflow Settings and Cards."""
+"""Install a disposable native dashboard and exercise the Workflow Settings browser journey."""
 
-import argparse
 import hashlib
 import json
 import os
@@ -15,7 +14,6 @@ import tempfile
 import time
 from urllib.request import urlopen
 
-from card_attention import board_event, coordinator_decision, preserve_legacy_holds
 from project_branches import configure_branch
 from runtime_packages import deploy, prepare
 from workprompts import DEFAULT_PROMPTS, initialize, register
@@ -40,8 +38,6 @@ def install(root):
     (home / "config.yaml").write_text(f"""
 kanban:
   dispatch_in_gateway: false
-dashboard:
-  sessions: legacy
 plugins:
   enabled: [hermes-kanban-workflow]
 custom_private: {SENTINEL}
@@ -63,9 +59,6 @@ def run_code(home, code):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cards-only", action="store_true", help="Check card attention without editing Settings")
-    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="workflow-settings-browser-") as directory:
         root = Path(directory)
         home, project = install(root / "first")
@@ -85,7 +78,6 @@ def main():
                        stdout=subprocess.DEVNULL)
         database = home / "kanban.db"
         assert database.is_file()
-        preserve_legacy_holds(database)
         with sqlite3.connect(database) as db:
             # Marker state in the Cards DB stands in for an active turn without starting a worker.
             db.execute("INSERT INTO tasks (id, title, status, assignee, claim_lock, created_at) "
@@ -93,15 +85,6 @@ def main():
             run = db.execute("INSERT INTO task_runs (task_id, profile, status, claim_lock, started_at) "
                              "VALUES ('t_142', 'developer', 'running', 'fixture-lease', 0)").lastrowid
             db.execute("UPDATE tasks SET current_run_id = ? WHERE id = 't_142'", (run,))
-            db.execute("INSERT INTO tasks (id, title, status, created_at) VALUES "
-                       "('t_126a', 'Synthetic recovery', 'blocked', 0), "
-                       "('t_126b', 'Synthetic policy choice', 'triage', 0), "
-                       "('t_126c', 'Synthetic permission', 'ready', 0)")
-            board_event(db, "t_126a", "blocked", {"reason": "Synthetic fixture unavailable"})
-        coordinator_decision(database, "t_126b", "coordinator", "escalate", action="Select a policy",
-                             reason="Synthetic policy options conflict", next_step="Resume the synthetic review")
-        coordinator_decision(database, "t_126c", "coordinator", "escalate", action="Confirm permission",
-                             reason="Synthetic permission is required", next_step="Resume implementation")
         watched = [database, home / ".env", home / "config.yaml", home / "kanban-workflow/code/board.yaml",
                    project / "developer/worker.yaml", project / "reviewer/prompt.md"]
         baseline = {path: hashlib.sha256(path.read_bytes()).digest() for path in watched}
@@ -130,8 +113,7 @@ def main():
                 else:
                     raise RuntimeError("The native dashboard was not ready after 30 seconds")
                 subprocess.run(["node", str(Path(__file__).with_suffix(".cjs")), str(root / "fixture.json"),
-                                os.environ["WORKFLOW_CHROMIUM"], *(["--cards-only"] if args.cards_only else [])],
-                               check=True, env=env, timeout=100)
+                                os.environ["WORKFLOW_CHROMIUM"]], check=True, env=env, timeout=100)
             except Exception:
                 log.seek(0)
                 print(log.read(), file=sys.stderr)
@@ -143,13 +125,9 @@ def main():
                 except subprocess.TimeoutExpired:
                     server.kill()
                     server.wait()
-        changed = [path for path in watched if hashlib.sha256(path.read_bytes()).digest() != baseline[path]]
-        assert not changed, changed
+        assert {path: hashlib.sha256(path.read_bytes()).digest() for path in watched} == baseline
         assert subprocess.check_output(["git", "-C", project, "status", "--porcelain"]) == original_status
-        if args.cards_only:
-            print("Installed browser verified Coordinator attention and operator escalation in Cards.")
-        else:
-            print("Installed browser verified Settings edits, restoration, and Cards attention.")
+        print("Installed browser verified settings edits, runtime resolution, restoration, and unchanged unrelated files and Cards.")
 
 
 if __name__ == "__main__":

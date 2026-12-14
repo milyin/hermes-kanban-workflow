@@ -6,6 +6,7 @@ import stat
 import subprocess
 import tempfile
 
+from install_progress import progress, run_stage
 from project import github_repo, run_git, validate_git_checkout
 
 
@@ -127,7 +128,7 @@ def _switch(checkout, *args):
     )
 
 
-def _checkout_branch(checkout, branch, *, existing=False, announce=None):
+def _checkout_branch(checkout, branch, *, existing=False, announce=None, verbose=False):
     selected = ORIGIN_REFS + branch
     if existing:
         current = current_branch(checkout)
@@ -139,8 +140,12 @@ def _checkout_branch(checkout, branch, *, existing=False, announce=None):
         if git_commit(checkout, f"refs/heads/{branch}"):
             _switch(checkout, "--", branch)
             return
-        _git_checked(checkout, "fetch", "--prune", "--no-prune-tags", "--no-tags", "--no-recurse-submodules", "origin",
-                     "+refs/heads/*:refs/remotes/origin/*", error=f"Could not fetch origin branches for {checkout}.")
+        run_stage(
+            "Fetching project workflow branches", f"into {checkout}",
+            ["git", "--no-replace-objects", "-C", str(checkout), "fetch", "--prune", "--no-prune-tags",
+             "--no-tags", "--no-recurse-submodules", "origin", "+refs/heads/*:refs/remotes/origin/*"],
+            verbose=verbose, fallback="Check Git access to the project workflow repository.",
+        )
         if not git_commit(checkout, selected):
             run_git(checkout, "remote", "set-head", "origin", "--auto")
     if git_commit(checkout, selected):
@@ -156,7 +161,7 @@ def _checkout_branch(checkout, branch, *, existing=False, announce=None):
     if default.startswith(ORIGIN_REFS) and git_commit(checkout, default):
         _switch(checkout, "-c", branch, "--no-track", default)
         if announce is not None:
-            print(f"Created local branch {branch} from the remote default {default.removeprefix(ORIGIN_REFS)} in {announce}.")
+            progress(f"Created local branch {branch} from the remote default {default.removeprefix(ORIGIN_REFS)} in {announce}.")
         return
     refs = _git_checked(checkout, "for-each-ref", "--format=%(refname)", ORIGIN_REFS, "refs/tags/",
                         error="Could not inspect the remote Git branch list.").splitlines()
@@ -165,18 +170,13 @@ def _checkout_branch(checkout, branch, *, existing=False, announce=None):
     _git_checked(checkout, "symbolic-ref", "HEAD", f"refs/heads/{branch}",
                  error=f"Could not select branch {branch} in the empty repository.")
     if announce is not None:
-        print(f"The remote repository is empty. Using branch {branch} in {announce}.")
+        progress(f"The remote repository is empty. Using branch {branch} in {announce}.")
 
 
 def _track_branch(checkout, branch):
     for key, value in (("remote", "origin"), ("merge", f"refs/heads/{branch}")):
         _git_checked(checkout, "config", "--local", "--replace-all", f"branch.{branch}.{key}", value,
                      error=f"Could not configure origin tracking for {branch} in {checkout}.")
-
-
-def _clone(source, checkout):
-    subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "clone", "--origin", "origin", "--no-local",
-                    "--no-checkout", "--", source, str(checkout)], check=True)
 
 
 def publish_download(checkout, destination, empty):
@@ -222,7 +222,8 @@ def _select_local_branch(checkout, branch):
                      error=f"Could not select branch {branch} in {checkout}.")
 
 
-def _acquire_checkout(destination, source, branch):
+def acquire_workprompts(destination, source, branch="main", *, verbose=False):
+    destination = Path(destination)
     branch = branch_name(branch)
     source = github_clone_url(source) if source is not None else None
     state = destination_state(destination, source)
@@ -230,26 +231,26 @@ def _acquire_checkout(destination, source, branch):
         if source is None:
             _select_local_branch(destination, branch)
         else:
-            _checkout_branch(destination, branch, existing=True, announce=destination)
+            _checkout_branch(destination, branch, existing=True, announce=destination, verbose=verbose)
+        progress(f"Using the existing project workflow repository at {destination}.")
         return destination
     empty = destination.lstat() if state == "empty" else None
-    if source is None:
-        print(f"Initializing a local Git repository at {destination}.")
-    else:
-        print(f"Cloning the GitHub repository into {destination}.")
     with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".hermes-clone-") as temporary:
         checkout = Path(temporary) / "repository"
         if source is None:
-            subprocess.run(["git", "init", "--quiet", "--template=", f"--initial-branch={branch}", str(checkout)], check=True)
+            run_stage(
+                "Initializing the local project workflow repository", f"at {destination}",
+                ["git", "init", "--quiet", "--template=", f"--initial-branch={branch}", str(checkout)],
+                fallback="Check Git and write permissions in the installation directory.", verbose=verbose,
+            )
         else:
-            _clone(source, checkout)
+            run_stage(
+                "Cloning the project workflow repository", f"into {destination}",
+                ["git", "-c", "core.hooksPath=/dev/null", "clone", "--origin", "origin", "--no-local",
+                 "--no-checkout", "--", source, str(checkout)],
+                fallback="Check Git access to the project workflow repository.", verbose=verbose,
+            )
             validate_download_checkout(checkout, source)
             _checkout_branch(checkout, branch, announce=destination)
         publish_download(checkout, destination, empty)
     return destination
-
-
-
-
-def acquire_workprompts(destination, source, branch="main"):
-    return _acquire_checkout(Path(destination), source, branch)

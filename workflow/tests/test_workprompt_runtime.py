@@ -1,12 +1,10 @@
 # Copyright (c) 2026
 
-from contextlib import contextmanager, redirect_stdout
-from io import StringIO
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
 import shlex
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -19,25 +17,62 @@ SCRIPTS = WORKFLOW.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(WORKFLOW))
 
-from card_attention import (ATTENTION, LEGACY_CONFLICT, OPERATOR_HOLD, coordinator_decision,
-                            pending_alerts, preserve_legacy_holds)
 import role_evidence
 import role_plugin
 import roles
 import kanban
 from evidence_only import REQUEST_FILE
+from codex_session import WorkflowError
 from runtime_packages import deploy, prepare
 import workprompts
 
 
 @unittest.skipUnless(os.environ.get("TEST_HERMES_PROJECT_CLI") == "1", "requires native Hermes")
 class KanbanConflictReopenTest(unittest.TestCase):
-    def setUp(self):
-        # These dispatcher ticks use stand-in workers to test board routing.
-        self.enterContext(patch("hermes_cli.kanban_db_dispatch._memory_pressure_level", return_value="ok"))
+    def test_project_alert_reaches_coordinator_without_changing_the_card(self):
+        from gateway.kanban_watchers_notifier import TERMINAL_KINDS
+        from hermes_cli import kanban_db as board, kanban_db_connect
+
+        def action(*arguments):
+            return roles.perform(roles.parser().parse_args(arguments))
+
+        with tempfile.TemporaryDirectory() as area:
+            home = Path(area)
+            path = home / "kanban.db"
+            with kanban_db_connect.connect_closing(db_path=path) as connection, \
+                    patch.object(roles, "hermes_home", return_value=home), \
+                    patch.object(roles, "policy", return_value={"board": "default"}), \
+                    patch.object(roles, "references_db", return_value=path):
+                card = board.create_task(connection, title="Synthetic review retry", assignee="release-audit")
+                self.assertTrue(board.block_task(connection, card, reason="Synthetic recovery needed"))
+                for _ in range(2):
+                    action("--profile", "release-audit", "alert", card, "Route the review retry")
+                alert, = action("attention")["alerts"]
+                self.assertEqual((card, "blocked", "release-audit", "COORDINATOR ATTENTION: Route the review retry"),
+                                 (alert["card"], alert["lane"], alert["actor"], alert["message"]))
+                note, = board.list_comments(connection, card)
+                self.assertEqual(alert["message"], note.body)
+                events = board.list_events(connection, card)
+                self.assertNotIn("coordinator_attention", TERMINAL_KINDS)
+                self.assertEqual(1, sum(event.kind == "blocked" for event in events))
+                task = board.get_task(connection, card)
+                self.assertEqual(("Synthetic review retry", "blocked", "release-audit"),
+                                 (task.title, task.status, task.assignee))
+
+                action("--profile", "flow-owner", "acknowledge-attention", card, str(alert["event_id"]))
+                self.assertEqual([], action("attention")["alerts"])
+                self.assertEqual("blocked", board.get_task(connection, card).status)
+                action("--profile", "flow-owner", "escalate", card, "Approve the fixture access",
+                       "The project has no access to the fixture", "Resume the independent review")
+                task = board.get_task(connection, card)
+                self.assertEqual((roles.MARKER + "Synthetic review retry", "blocked"), (task.title, task.status))
+                self.assertIn("Resume the independent review", board.list_comments(connection, card)[-1].body)
 
     def test_repeated_card_creation_keeps_one_card_and_preserves_its_hold(self):
         import argparse
+        from contextlib import redirect_stdout
+        from io import StringIO
+
         from gateway.kanban_watchers_dispatcher import _KanbanDispatcher, _resolve_dispatcher_settings
         from hermes_cli import kanban_db as board, kanban_db_connect, kanban_db_dispatch as native
         from hermes_cli.kanban import kanban_command
@@ -63,11 +98,9 @@ class KanbanConflictReopenTest(unittest.TestCase):
                     patch.object(roles, "hermes_home", return_value=Path(area)), \
                     patch.object(roles, "references_db", return_value=db_path):
                 card = roles.create(args)["id"]
-                preserve_legacy_holds(db_path)
-                escalated = coordinator_decision(db_path, card, "coordinator", "escalate",
-                                                 action="Confirm fixture scope", reason="Scope needs a decision",
-                                                 next_step="Resume after reply")
-                self.assertEqual("blocked", escalated["status"])
+                escalation = roles.parser().parse_args(["--profile", "coordinator", "escalate", card,
+                                                       "Confirm fixture scope", "Keep the card", "Resume after reply"])
+                self.assertTrue(roles.escalate(escalation)["held"])
                 args.title = "Renamed fixture issue"
                 gateway = _KanbanDispatcher(board, _resolve_dispatcher_settings({}, board))
                 with patch.object(native, "_profile_exists_fn", return_value=lambda _: True), \
@@ -82,150 +115,6 @@ class KanbanConflictReopenTest(unittest.TestCase):
                 self.assertEqual(1, connection.execute(
                     "SELECT count(*) FROM tasks WHERE idempotency_key = ?", (args.key,),
                 ).fetchone()[0])
-
-    def test_field_service_conflict_reuses_triage_card_and_preserves_escalation(self):
-        import argparse
-
-        import field_service
-        from hermes_cli import kanban_db as board, kanban_db_connect
-        from hermes_cli.kanban import kanban_command
-        from hermes_cli.kanban_parser import build_parser
-
-        cli = argparse.ArgumentParser()
-        build_parser(cli.add_subparsers())
-
-        def native_command(root, *arguments, capture=False):
-            output = StringIO()
-            with redirect_stdout(output):
-                self.assertEqual(0, kanban_command(cli.parse_args(list(arguments))))
-            return output.getvalue()
-
-        with tempfile.TemporaryDirectory() as area:
-            root = Path(area)
-            home = root / ".hermes-local"
-            home.mkdir()
-            path = home / "kanban.db"
-            conflict = SimpleNamespace(local="a" * 40, target="b" * 40, paths=("workflow/test.py",), aborted=True)
-            with patch.dict(os.environ, {"HERMES_HOME": str(home)}), \
-                    kanban_db_connect.connect_closing(db_path=path) as connection, \
-                    patch.object(field_service, "configured_board", return_value="default"), \
-                    patch.object(field_service, "hermes", side_effect=native_command), redirect_stdout(StringIO()):
-                preserve_legacy_holds(path)
-                field_service.report_conflict(root, home, conflict)
-                alert, = pending_alerts(path)
-                card = alert["card"]
-                self.assertTrue(alert["title"].startswith(ATTENTION))
-                self.assertEqual((conflict.local, conflict.target), (alert["local"], alert["incoming"]))
-                self.assertEqual("triage", alert["status"])
-                self.assertEqual([], board.list_comments(connection, card))
-                field_service.report_conflict(root, home, conflict)
-                self.assertEqual([alert], pending_alerts(path))
-
-                updated = coordinator_decision(path, card, "flow-owner", "escalate", action="Select a policy",
-                                               reason="Two incompatible settings require approval",
-                                               next_step="Prepare the reconciliation")
-                self.assertTrue(updated["title"].startswith(roles.MARKER))
-                self.assertEqual("triage", updated["status"])
-                field_service.report_conflict(root, home, conflict)
-                self.assertEqual([], pending_alerts(path))
-                self.assertEqual(updated["title"], board.get_task(connection, card).title)
-                self.assertEqual(1, connection.execute("SELECT count(*) FROM tasks").fetchone()[0])
-                note, = board.list_comments(connection, card)
-                self.assertEqual("flow-owner", note.author)
-                self.assertIn("Two incompatible settings require approval", note.body)
-
-    def test_unavailable_fixture_alert_deduplicates_and_preserves_native_guard(self):
-        from gateway.kanban_watchers_dispatcher import _KanbanDispatcher, _resolve_dispatcher_settings
-        from gateway.kanban_watchers_notifier import diagnostic_event
-        from hermes_cli import kanban_db as board, kanban_db_connect, kanban_db_dispatch as native
-
-        with tempfile.TemporaryDirectory() as area, patch.dict(os.environ, {"HERMES_HOME": area}):
-            path = Path(area) / "kanban.db"
-            with kanban_db_connect.connect_closing(db_path=path) as connection:
-                preserve_legacy_holds(path)
-                card = board.create_task(connection, title="Synthetic fixture work", assignee="developer")
-                for title in ("NEEDS YOU: Fixture", " needs you:Fixture", "COORDINATOR ATTENTION: Fixture"):
-                    with self.assertRaisesRegex(sqlite3.IntegrityError, "reserved card titles"):
-                        board.create_task(connection, title=title)
-                    with self.assertRaisesRegex(sqlite3.IntegrityError, "reserved card titles"):
-                        board.edit_task(connection, card, title=title)
-
-                reason = "fixture_busy: shared Hermes test fixture unavailable"
-                self.assertTrue(board.block_task(connection, card, reason=reason))
-                alert, = pending_alerts(path)
-                self.assertEqual(("kanban", "blocked", reason), (alert["source"], alert["kind"], alert["reason"]))
-                blocked = next(event for event in board.list_events(connection, card) if event.kind == "blocked")
-                self.assertTrue(diagnostic_event(blocked))
-                with self.assertRaisesRegex(sqlite3.IntegrityError, "reserved card titles"):
-                    board.edit_task(connection, card, title="Synthetic fixture work")
-                self.assertTrue(board.unblock_task(connection, card))
-                self.assertTrue(board.block_task(connection, card, reason=reason))
-                current, = pending_alerts(path)
-                self.assertEqual(alert["alert_event"], current["alert_event"])
-                self.assertEqual("triage", current["status"])
-
-                with self.assertRaisesRegex(ValueError, "alert changed"):
-                    coordinator_decision(path, card, "coordinator", "resolve",
-                                         alert_event=str(alert["alert_event"] + 1), reason="Capacity returned")
-                resolved = coordinator_decision(path, card, "coordinator", "resolve",
-                                                alert_event=str(alert["alert_event"]), reason="Capacity returned")
-                self.assertEqual(("Synthetic fixture work", "triage"), (resolved["title"], resolved["status"]))
-                self.assertEqual([], pending_alerts(path))
-                gateway = _KanbanDispatcher(board, _resolve_dispatcher_settings({}, board))
-                with patch.object(native, "_profile_exists_fn", return_value=lambda _: True), \
-                        patch.object(native, "_default_spawn", return_value=None) as launch:
-                    gateway.tick_once_for_board("default")
-                    launch.assert_not_called()
-                    self.assertTrue(board.specify_triage_task(connection, card))
-                    gateway.tick_once_for_board("default")
-                    self.assertEqual(card, launch.call_args.args[0].id)
-
-    def test_native_input_request_waits_for_coordinator_confirmation(self):
-        from gateway.kanban_watchers_notifier import diagnostic_event
-        from hermes_cli import kanban_db as board, kanban_db_connect
-
-        with tempfile.TemporaryDirectory() as area, patch.dict(os.environ, {"HERMES_HOME": area}):
-            path = Path(area) / "kanban.db"
-            with kanban_db_connect.connect_closing(db_path=path) as connection:
-                preserve_legacy_holds(path)
-                fallback = board.create_task(connection, title="Dependency without an open parent")
-                proposed = board.create_task(connection, title="Proposed operator prerequisite")
-                confirmed = board.create_task(connection, title="Confirmed operator prerequisite")
-                self.assertTrue(board.block_task(connection, fallback, kind="dependency", reason="Review the parent"))
-                self.assertTrue(board.block_task(connection, proposed, kind="needs_input", reason="Review scope"))
-                for card in (fallback, proposed):
-                    task = board.get_task(connection, card)
-                    self.assertEqual(("blocked", "needs_input"), (task.status, task.block_kind))
-                    self.assertTrue(task.title.startswith(ATTENTION))
-                    event = next(event for event in board.list_events(connection, card) if event.kind == "blocked")
-                    self.assertTrue(diagnostic_event(event))
-                    self.assertEqual("needs_input", event.payload["native_kind"])
-                self.assertCountEqual([fallback, proposed], [alert["card"] for alert in pending_alerts(path)])
-
-                coordinator_decision(path, confirmed, "coordinator", "escalate", action="Choose a policy",
-                                     reason="The policy controls the reconciliation", next_step="Prepare a draft")
-                event = next(event for event in board.list_events(connection, confirmed) if event.kind == "blocked")
-                self.assertFalse(diagnostic_event(event))
-                self.assertTrue(board.get_task(connection, confirmed).title.startswith(roles.MARKER))
-
-    def test_upgrade_relabels_only_identified_automatic_conflict(self):
-        from hermes_cli import kanban_db as board, kanban_db_connect
-
-        with tempfile.TemporaryDirectory() as area, patch.dict(os.environ, {"HERMES_HOME": area}):
-            path = Path(area) / "kanban.db"
-            with kanban_db_connect.connect_closing(db_path=path) as connection:
-                automatic = board.create_task(connection, title=LEGACY_CONFLICT, created_by="field_service",
-                                              triage=True, idempotency_key="field-service-merge:" + "a" * 40 + ":" + "b" * 40)
-                confirmed = board.create_task(connection, title=LEGACY_CONFLICT, created_by="field_service",
-                                              triage=True, idempotency_key="field-service-merge:" + "b" * 40 + ":" + "c" * 40)
-                preexisting = "NEEDS YOU: Select an install policy"
-                board.add_comment(connection, confirmed, "coordinator", preexisting)
-                preserve_legacy_holds(path)
-                preserve_legacy_holds(path)
-                alert, = pending_alerts(path)
-                self.assertEqual((automatic, "triage"), (alert["card"], alert["status"]))
-                self.assertEqual(LEGACY_CONFLICT, board.get_task(connection, confirmed).title)
-                self.assertEqual(preexisting, board.list_comments(connection, confirmed)[0].body)
 
     def test_upgrade_preserves_legacy_escalations_before_enabling_dispatch(self):
         import install
@@ -303,8 +192,6 @@ class KanbanConflictReopenTest(unittest.TestCase):
                     gateway.tick_once()
                     gateway.tick_once()
                     launch.assert_not_called()
-                    for database, card in ((path, legacy), (path, review), (board.kanban_db_path("other"), other_legacy)):
-                        coordinator_decision(database, card, "coordinator", "clear", reason="Operator choice verified")
                     self.assertTrue(board.unblock_task(connection, legacy))
                     self.assertTrue(board.unblock_task(connection, review))
                     self.assertTrue(board.unblock_task(other, other_legacy))
@@ -322,8 +209,7 @@ class KanbanConflictReopenTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as area, patch.dict(os.environ, {"HERMES_HOME": area}):
             home = Path(area)
             board.create_board("other")
-            with kanban_db_connect.connect_closing(db_path=home / "kanban.db"), \
-                    kanban_db_connect.connect_closing(board="other") as connection:
+            with kanban_db_connect.connect_closing(board="other") as connection:
                 ready = board.create_task(connection, title="NEEDS YOU: Settled card", assignee="developer")
                 active = board.create_task(connection, title="NEEDS YOU: Active card", assignee="developer")
                 self.assertIsNotNone(board.claim_task(connection, active))
@@ -355,7 +241,6 @@ class KanbanConflictReopenTest(unittest.TestCase):
                 self.assertTrue(board.schedule_task(connection, cards["scheduled"], until="2020-01-01T00:00:00Z"))
                 self.assertTrue(board.request_review(connection, cards["review"], reviewer="reviewer", summary="Synthetic"))
                 spawned = []
-                preserve_legacy_holds(path)
 
                 def launch(task, *_):
                     spawned.append((task.id, task.assignee))
@@ -366,10 +251,11 @@ class KanbanConflictReopenTest(unittest.TestCase):
                         patch.object(native, "_default_spawn", side_effect=launch):
                     for lane, card in cards.items():
                         self.assertEqual(lane, board.get_task(connection, card).status)
-                        for _ in range(2):
-                            coordinator_decision(path, card, "coordinator", "escalate",
-                                                 action="Confirm the plan", reason="Scope needs a decision",
-                                                 next_step="Resume the existing work")
+                        args = SimpleNamespace(action="escalate", card=card, profile="coordinator",
+                                               question="Confirm the plan", recommendation="Keep the draft",
+                                               after_reply="Resume the existing work")
+                        self.assertTrue(roles.escalate(args)["held"])
+                        roles.escalate(args)
                         updated = board.get_task(connection, card)
                         self.assertTrue(updated.title.startswith(roles.MARKER))
                         self.assertEqual("triage" if lane == "triage" else "blocked", updated.status)
@@ -381,20 +267,6 @@ class KanbanConflictReopenTest(unittest.TestCase):
                         gateway.tick_once_for_board("default")
                     self.assertEqual([], spawned)
 
-                    with self.assertRaisesRegex(sqlite3.IntegrityError, OPERATOR_HOLD):
-                        board.specify_triage_task(connection, cards["triage"])
-                    with self.assertRaisesRegex(sqlite3.IntegrityError, OPERATOR_HOLD):
-                        board.unblock_task(connection, cards["review"])
-                    for lane, card in cards.items():
-                        task = board.get_task(connection, card)
-                        self.assertTrue(task.title.startswith(roles.MARKER))
-                        self.assertEqual("triage" if lane == "triage" else "blocked", task.status)
-                        cleared = coordinator_decision(path, card, "coordinator", "clear",
-                                                       reason="Operator choice verified")
-                        self.assertEqual(task.status, cleared["status"])
-                        self.assertEqual(task.title.removeprefix(roles.MARKER), cleared["title"])
-                        self.assertEqual("Operator choice verified", board.list_comments(connection, card)[-1].body)
-
                     for lane in ["todo", "ready", "scheduled", "review"]:
                         self.assertTrue(board.unblock_task(connection, cards[lane]))
                     gateway.tick_once_for_board("default")
@@ -403,8 +275,6 @@ class KanbanConflictReopenTest(unittest.TestCase):
                          for lane in ("todo", "ready", "scheduled", "review")], spawned,
                     )
                     self.assertEqual("triage", board.get_task(connection, cards["triage"]).status)
-                    self.assertTrue(board.specify_triage_task(connection, cards["triage"]))
-                    self.assertEqual("ready", board.get_task(connection, cards["triage"]).status)
 
     def test_stack_recovery_exposes_only_the_developer_queue_to_gateway_ticks(self):
         from gateway.kanban_watchers_dispatcher import _KanbanDispatcher, _resolve_dispatcher_settings
@@ -537,10 +407,13 @@ class KanbanConflictReopenTest(unittest.TestCase):
                 completion = next(event for event in board.list_events(connection, parent) if event.kind == "completed")
                 child = board.create_task(connection, title="Consumer change", parents=[parent])
                 self.assertTrue(board.complete_task(connection, child, result="Accepted"))
+                pin = {"pr": "example/project#42", "review_run_id": completion.run_id}
+                board._append_event(connection, parent, "pr_rework_pending", pin)
                 receipt = {"card": parent, "review_run_id": completion.run_id, "implementer": "build-local",
-                           "database": str(path), "reason": "Resolve conflict in example/project#42"}
+                           "database": str(path), "reason": "Resolve conflict in example/project#42",
+                           "body": board.get_task(connection, parent).body, "pin": pin, "review_decision": None}
 
-            self.assertEqual("ready", role_plugin.reopen_conflicted_card(receipt)["status"])
+            self.assertEqual("ready", role_plugin.reopen_reviewed_card(receipt)["status"])
             with kanban_db_connect.connect_closing(db_path=path) as connection:
                 task = board.get_task(connection, parent)
                 self.assertEqual(("ready", "build-local", None), (task.status, task.assignee, task.completed_at))
@@ -548,7 +421,158 @@ class KanbanConflictReopenTest(unittest.TestCase):
                 self.assertEqual(receipt["reason"], board.list_comments(connection, parent)[-1].body)
                 self.assertIn("review_reopened", [event.kind for event in board.list_events(connection, parent)])
             with self.assertRaisesRegex(ValueError, "changed"):
-                role_plugin.reopen_conflicted_card(receipt)
+                role_plugin.reopen_reviewed_card(receipt)
+
+    def test_release_rework_fences_native_claim_and_requires_fresh_approval(self):
+        from dataclasses import asdict
+
+        from hermes_cli import kanban_db as board, kanban_db_connect
+        from hermes_cli.kanban_db_dispatch import check_respawn_guard
+
+        url = "https://github.com/example/project/pull/42"
+        head, revised = "a" * 40, "b" * 40
+        body = f"## Worker links\n\n- Pull request: [PR #42]({url})\n"
+        manifest = {"board": "default", "operator": "maintainer", "repositories": [
+            {"url": "example/project", "final_branch": "main", "approvers": ["maintainer"], "required_checks": []},
+        ]}
+
+        def approval(review_id, commit, login="maintainer"):
+            return {"id": review_id, "commit_id": commit, "user": {"type": "User", "login": login},
+                    "state": "APPROVED", "submitted_at": "2026-01-01T10:00:00Z"}
+
+        for scenario in ("approved", "draft", "dismissed", "partial", "permission", "unverified", "concurrent", "stale decision"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as area, patch.dict(os.environ, {
+                "HERMES_HOME": area, "HERMES_ENABLE_PROJECT_PLUGINS": "0",
+            }), kanban_db_connect.connect_closing(db_path=Path(area) / "kanban.db") as conn:
+                path = Path(area) / "kanban.db"
+                (path.parent / "kanban-workflow").mkdir()
+                card = board.create_task(conn, title="Fixture release", body=body, assignee="build-local",
+                                         workspace_kind="scratch", completion_contract="local-only")
+
+                def review_current(commit):
+                    impl = board.claim_task(conn, card, expect_assignee="build-local")
+                    self.assertIsNotNone(impl)
+                    metadata = {"pull_requests": [{"pr_url": url, "head_sha": commit, "base_branch": "main"}]}
+                    self.assertTrue(board.request_review(conn, card, reviewer="qa-local", metadata=metadata,
+                                                         expected_run_id=impl.current_run_id))
+                    reviewer = board.claim_review_task(conn, card, expect_assignee="qa-local")
+                    self.assertIsNotNone(reviewer)
+                    review_id = reviewer.current_run_id
+                    self.assertTrue(board.complete_task(conn, card, summary="Fixture checked", expected_run_id=review_id,
+                                                        metadata={"approved_prs": {url: commit}}))
+                    return review_id
+
+                original_review = review_current(head)
+                pr = {"url": url, "headRefOid": head, "headRefName": "fixture", "baseRefName": "main", "state": "OPEN",
+                      "isDraft": scenario == "draft", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+                      "statusCheckRollup": [], "author": {"login": "fixture-app"}}
+                reviews = [approval(1, head)]
+                if scenario == "draft":
+                    reviews.append(approval(2, head, login="another-reviewer"))
+                if scenario == "dismissed":
+                    reviews[0]["state"] = "DISMISSED"
+                writes = []
+                failure = scenario
+                verifying_rework = True
+
+                def show(_):
+                    return {"task": asdict(board.get_task(conn, card)),
+                            "events": [asdict(event) for event in board.list_events(conn, card)],
+                            "runs": [asdict(run) for run in board.list_runs(conn, card)]}
+
+                def before_dispatch():
+                    if verifying_rework:
+                        self.assertEqual("done", board.get_task(conn, card).status)
+                        self.assertIsNone(board.claim_task(conn, card, expect_assignee="build-local"))
+
+                def live(_):
+                    before_dispatch()
+                    approved = failure == "stale decision" or any(review["state"] == "APPROVED" for review in reviews)
+                    decision = "APPROVED" if approved else None
+                    return "example/project", "42", {**pr, "reviewDecision": decision}
+
+                def list_reviews(endpoint, *, paginate):
+                    before_dispatch()
+                    self.assertEqual(("repos/example/project/pulls/42/reviews", True), (endpoint, paginate))
+                    return [review.copy() for review in reviews]
+
+                def write(argv, *, cwd, env):
+                    before_dispatch()
+                    if argv[1] == "api":
+                        writes.append("dismiss")
+                        self.assertIn("repos/example/project/pulls/42/reviews/1/dismissals", argv)
+                        self.assertIn("PUT", argv)
+                        self.assertTrue(any(value.startswith("message=") and card in value and head in value
+                                            for value in argv))
+                        if failure == "permission":
+                            raise WorkflowError(f"gh: HTTP 403 at {url}")
+                        if failure != "unverified":
+                            reviews[0]["state"] = "DISMISSED"
+                        if failure == "concurrent":
+                            pr["headRefOid"] = revised
+                            reviews.append(approval(2, revised))
+                        return
+                    self.assertEqual(["gh", "pr", "ready", "42", "--repo", "example/project", "--undo"], argv)
+                    writes.append("draft")
+                    if failure == "partial":
+                        raise WorkflowError(f"gh: draft update timed out for {url}")
+                    pr["isDraft"] = True
+
+                args = SimpleNamespace(card=card, url=url, actor="release-coordinator", head=head, method="squash")
+                with patch.object(role_evidence, "policy", return_value=manifest), \
+                        patch.object(role_evidence, "show", side_effect=show), \
+                        patch.object(role_evidence, "hermes_home", return_value=Path(area)), \
+                        patch.object(role_evidence, "references_db", return_value=path), \
+                        patch.object(role_evidence, "pull_request", side_effect=live), \
+                        patch.object(role_evidence, "gh_api", side_effect=list_reviews), \
+                        patch.object(role_evidence, "app_github", return_value=nullcontext({"GH_CONFIG_DIR": area})), \
+                        patch.object(role_evidence, "command", side_effect=write), \
+                        patch.object(role_evidence, "merge_pr") as merge:
+                    if scenario in {"partial", "permission", "unverified", "concurrent", "stale decision"}:
+                        with self.assertRaisesRegex(WorkflowError, "Retry the managed rework action"):
+                            role_evidence.prepare_rework(args)
+                        before_dispatch()
+                        self.assertNotIn(url, board.list_comments(conn, card)[-1].body)
+                        with self.assertRaisesRegex(WorkflowError, "pending PR rework"):
+                            role_evidence.merge(args)
+                        if scenario == "concurrent":
+                            with self.assertRaisesRegex(WorkflowError, "independently accepted head"):
+                                role_evidence.prepare_rework(args)
+                            self.assertEqual(["dismiss"], writes)
+                            self.assertEqual("APPROVED", reviews[1]["state"])
+                            pr["headRefOid"] = head
+                        failure = None
+                    receipt = role_evidence.prepare_rework(args)
+                    before_dispatch()
+                    self.assertEqual("DISMISSED", reviews[0]["state"])
+                    self.assertTrue(pr["isDraft"])
+                    self.assertEqual({"approved": ["dismiss", "draft"], "draft": ["dismiss"], "dismissed": ["draft"],
+                                      "partial": ["dismiss", "draft", "draft"], "permission": ["dismiss", "dismiss", "draft"],
+                                      "unverified": ["dismiss", "draft", "dismiss"], "concurrent": ["dismiss", "draft"],
+                                      "stale decision": ["dismiss", "draft"]}[scenario],
+                                     writes)
+                    self.assertEqual("APPROVED" if len(reviews) > 1 else None, receipt["review_decision"])
+                    self.assertEqual("ready", role_plugin.reopen_reviewed_card(receipt)["status"])
+                    self.assertIsNone(check_respawn_guard(conn, card))
+                    self.assertFalse(role_evidence.pending_rework(show(card)))
+                    with self.assertRaisesRegex(WorkflowError, "fresh independent reviewer completion"):
+                        role_evidence.latest_review(show(card), require_done=False)
+                    verifying_rework = False
+                    pr["headRefOid"] = revised
+                    self.assertGreater(review_current(revised), original_review)
+                    self.assertEqual({url: (url, revised)}, role_evidence.all_reviewed_prs(show(card)))
+                    history = {run["id"]: run["metadata"] for run in show(card)["runs"]}
+                    self.assertEqual({url: head}, history[original_review]["approved_prs"])
+                    self.assertEqual(body, board.get_task(conn, card).body)
+                    self.assertEqual("fixture", pr["headRefName"])
+                    pr["isDraft"] = False
+                    # In this scenario GitHub already has a distinct approval for the revised head.
+                    if scenario != "concurrent":
+                        with self.assertRaisesRegex(WorkflowError, "current formal approval"):
+                            role_evidence.merge(args)
+                        reviews.append(approval(3, revised))
+                    self.assertEqual(revised, role_evidence.inspect_release(manifest, url, revised, merged=False)[2]["headRefOid"])
+                    merge.assert_not_called()
 
 
 class PluginFixture:
@@ -591,28 +615,6 @@ class WorkpromptRuntimeTest(unittest.TestCase):
         with patch.object(role_plugin, "__file__", str(location)):
             role_plugin.register(fixture)
         return fixture
-
-    def test_marker_authorization_uses_active_profile_and_effective_coordinator(self):
-        developer = self.plugin("developer").tools["hermes_escalate_to_operator"]["handler"]
-        coordinator = self.plugin("flow-owner").tools["hermes_escalate_to_operator"]["handler"]
-        fields = {"task_id": "t_a", "action": "Choose a policy", "reason": "Two settings conflict",
-                  "next_step": "Resume the original draft"}
-        context = {"profile": "flow-owner", "database": str(self.runtime / "kanban.db")}
-        with patch("hermes_constants.get_hermes_home", return_value=self.runtime / "profiles/developer") as active, \
-                patch.dict(os.environ, {"HERMES_PROFILE": "flow-owner"}, clear=True), \
-                patch.object(role_plugin.subprocess, "run") as run, \
-                patch.object(role_plugin, "coordinator_decision", return_value={"status": "blocked"}) as write:
-            run.return_value.stdout = json.dumps(context)
-            self.assertIn("configured Coordinator", json.loads(developer(fields))["reason"])
-            self.assertIn("active Coordinator", json.loads(coordinator(fields))["reason"])
-            write.assert_not_called()
-            active.return_value = self.runtime / "profiles/flow-owner"
-            with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "t_a"}):
-                self.assertIn("active Coordinator", json.loads(coordinator(fields))["reason"])
-            write.assert_not_called()
-            self.assertEqual({"status": "blocked"}, json.loads(coordinator(fields)))
-            write.assert_called_once_with(self.runtime / "kanban.db", "t_a", "flow-owner", "escalate",
-                                          action=fields["action"], reason=fields["reason"], next_step=fields["next_step"])
 
     def test_developer_records_pending_references_before_reviewing_its_card(self):
         before_review = self.plugin("developer").hooks["pre_tool_call"]
@@ -700,7 +702,8 @@ class WorkpromptRuntimeTest(unittest.TestCase):
                 self.assertNotIn("kanban_task_completed", plugin.hooks)
                 self.assertEqual({"hermes_restart_codex_session", "hermes_recover_worker_handoff",
                                   "hermes_supersede_worker_handoff", "hermes_merge_reviewed_pr",
-                                  "hermes_return_merge_conflict", "hermes_archive_delivered_card"},
+                                  "hermes_return_pr_for_rework", "hermes_return_merge_conflict",
+                                  "hermes_archive_delivered_card"},
                                  {name for name, tool in plugin.tools.items()
                                   if tool["toolset"] == role_plugin.DELIVERY_TOOLSET})
                 self.assertNotIn("hermes_kanban_role", plugin.tools)
@@ -817,12 +820,15 @@ class WorkpromptRuntimeTest(unittest.TestCase):
     def test_dedicated_tools_use_fixed_commands_and_typed_arguments(self):
         plugin = self.plugin("qa-checker")
         url = "https://github.com/example/project/pull/42"
+        head = "a" * 40
         cases = [
             ("hermes_restart_codex_session", {"reason": "Saved thread is broken"},
              ["restart-session", "--", "t_a", "Saved thread is broken"]),
             ("hermes_merge_reviewed_pr", {"pr_url": url, "method": "squash"},
              ["merge", "--method", "squash", "--", "t_a", url]),
-            ("hermes_return_merge_conflict", {"pr_url": url}, ["rework-conflict", "--", "t_a", url]),
+            ("hermes_return_pr_for_rework", {"pr_url": url, "head_sha": head},
+             ["rework", "--actor", "qa-checker", "--head=" + head, "--", "t_a", url]),
+            ("hermes_return_merge_conflict", {"pr_url": url}, ["rework-conflict", "--actor", "qa-checker", "--", "t_a", url]),
             ("hermes_archive_delivered_card", {}, ["archive", "--", "t_a"]),
         ]
         for name, arguments, command in cases:

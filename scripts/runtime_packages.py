@@ -17,10 +17,11 @@ WORKFLOW_FILES = (
     "references.py", "components.py", "worker_sandbox.py", "evidence_only.py",
     "board_settings.py", "profile_github.py", "command_approvals.py", "worker.py", "worker_contract.py",
     "review_contracts.py", "copilot_runner.py", "card_settings.py", "upgrade_configuration.py", "github_signature.py",
-    "profile_history.py", "profile_report.py", "host_admission.py", "comment_text.py", "card_attention.py",
+    "profile_history.py", "profile_report.py", "host_admission.py", "comment_text.py",
 )
 PROJECT_FILES = (
-    "deployment.py", "field_service.py", "field_service_settings.py", "hermes_dashboard.py", "profile_names.py",
+    "deployment.py", "field_service.py", "field_service_conflicts.py", "field_service_settings.py",
+    "hermes_dashboard.py", "profile_names.py",
     "project.py", "project_branches.py", "project_policy.py", "runtime_packages.py", "runtime_sources.py",
     "template_guard.py", "template_update.py", "workprompts.py", "worker_settings.py", "project_setup.py",
 )

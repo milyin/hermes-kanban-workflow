@@ -177,7 +177,7 @@ class WorkerRunTest(unittest.TestCase):
                 root = Path(temporary)
                 args = SimpleNamespace(card="t_1", board="project", worker="reviewer", run_id=3)
                 show = {"task": {"body": BODY}}
-                client = Mock(permission_profile="profile")
+                client = Mock(permission_profile="profile", approval_policy="never")
                 client.open_thread.return_value = "thread"
                 client.start_turn.side_effect = [str(index) for index in range(len(responses))]
                 client.completed = {str(index): {"status": "completed"} for index in range(len(responses))}
@@ -221,7 +221,7 @@ class WorkerRunTest(unittest.TestCase):
                 self.assertIn("Sign every GitHub issue", instructions)
                 self.assertEqual("reviewer", client.start_turn.call_args_list[0].kwargs["signing_profile"])
                 self.assertEqual(len(responses), client.start_turn.call_count)
-                self.assertEqual(1, len({call.kwargs["deadline"] for call in wait.call_args_list}))
+                self.assertEqual(1, len({call.kwargs["budget"] for call in wait.call_args_list}))
                 prompts = [call.args[2] for call in client.start_turn.call_args_list]
                 self.assertIn("Original task", prompts[0])
                 if diagnostic:
@@ -240,7 +240,7 @@ class WorkerRunTest(unittest.TestCase):
                 root = Path(temporary)
                 marker = root / "live.json"
                 args = SimpleNamespace(card="t_1", board="project", worker="reviewer", run_id=3)
-                client = Mock(permission_profile="profile", active=set())
+                client = Mock(permission_profile="profile", approval_policy="never", active=set())
                 turns = list(range(len(responses)))
                 client.start_turn.side_effect = turns
                 client.open_thread.return_value = "thread"

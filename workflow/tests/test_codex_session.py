@@ -19,10 +19,11 @@ class HandoffHistoryTest(unittest.TestCase):
         request.assert_called_once_with("thread/start", {
             "cwd": "/work", "model": "worker-model", "approvalPolicy": "never", "permissions": "sandbox",
             "developerInstructions": UNATTENDED_INSTRUCTIONS,
-        })
+        }, timeout=45)
 
     def test_resume_applies_the_unattended_instructions_to_the_saved_thread(self):
-        response = {"thread": {"id": "thread"}, "activePermissionProfile": {"id": "sandbox"}}
+        response = {"thread": {"id": "thread"}, "activePermissionProfile": {"id": "sandbox"},
+                    "approvalPolicy": "never"}
         instructions = UNATTENDED_INSTRUCTIONS + "\n\nSign GitHub publications."
         with patch.object(self.client, "request", return_value=response) as request:
             self.assertEqual("thread", self.client.resume_thread("thread", Path("/work"), "worker-model",
@@ -31,8 +32,9 @@ class HandoffHistoryTest(unittest.TestCase):
         request.assert_called_once_with("thread/resume", {
             "threadId": "thread", "cwd": "/work", "model": "worker-model", "approvalPolicy": "never",
             "permissions": "sandbox", "developerInstructions": instructions, "excludeTurns": True,
-        })
+        }, timeout=45)
         self.assertEqual("sandbox", self.client.permission_profile)
+        self.assertEqual("never", self.client.approval_policy)
 
     def test_host_mode_and_reasoning_effort_are_explicit_rpc_options(self):
         reply = {"thread": {"id": "thread"}, "sandbox": {"type": "dangerFullAccess"}}

@@ -8,7 +8,8 @@ usage() {
         printf 'Usage: %s <worker> <card-id> [--board <board>] [--take]\n' "$0"
         printf '       %s --deployment-root DIRECTORY <worker> <card-id> [--board <board>] [--take]\n' "$0"
     fi
-    printf '\nView the live or saved transcript by default. Use --take for exclusive interactive control.\n'
+    printf '\nUse --forget-copilot to delete a saved Copilot conversation.\n'
+    printf 'View the live or saved transcript by default. Use --take for exclusive interactive control.\n'
 }
 
 deployment_root=

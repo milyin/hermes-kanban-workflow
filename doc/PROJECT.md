@@ -127,14 +127,15 @@ controls are in **Cards**. Workflow schedule settings are in **Cron**.
 ### Configure workers for an active card
 
 Open **Workflow → Cards** in the workspace dashboard. Filter the active board by status,
-assignee, or **Attention**, or search by title or card ID. Each card shows its named links
+assignee, or **Needs you**, or search by title or card ID. Each card shows its named links
 and current block reason. Save Developer and Reviewer overrides independently. Blank model and
 effort fields keep the selected worker's defaults. Changes apply when the next worker starts. Reopening a stopped Codex thread also reads the current Unsafe setting for that role.
 
+Profiles can use `roles.py --profile PROFILE alert CARD_ID "ROUTING REQUEST"` with the installed workflow Python to flag an existing project card for the Coordinator. The alert is recorded on the card as `COORDINATOR ATTENTION:`. The Coordinator reads pending alerts with `roles.py attention` and acknowledges an alert with `roles.py acknowledge-attention CARD_ID EVENT_ID` after recording how it was handled. These operations leave the card's lane in place. The Coordinator uses the existing `NEEDS YOU:` escalation for confirmed operator action.
+
 Use **Relaunch** after resolving a card's blocker. A blocked or scheduled card follows Hermes'
 native Ready-drop behavior. It can return to Review or wait in Todo for its parents. A Todo or
-Triage card can move to Ready once its parents have finished. For a card marked `NEEDS YOU:`,
-the Coordinator records how the prerequisite was met and clears the escalation before relaunch.
+Triage card can move to Ready once its parents have finished.
 
 Unsafe mode is a separate opt-in for each role and requires confirmation when saved.
 It gives that worker access as the Hermes host user, including host files and the inherited
@@ -196,7 +197,7 @@ The board uses the slug set by `board` in the workflow checkout's `board.yaml`, 
 - Issue: [Approved increment](https://github.com/owner/repo/issues/123)'
 ```
 
-Run `./session.sh WORKER CARD_ID` from the installation directory to view a named worker’s transcript. Use `--take` to attach interactively or resume the worker’s saved thread. If the original scratch directory has been cleaned up, `--take` opens the saved thread read-only. Record scope decisions in the linked issue or PR and return the card to Ready after the discussion.
+Run `./session.sh WORKER CARD_ID` from the installation directory to view a named worker’s transcript. Use `--take` to attach interactively or resume the worker’s saved thread with the current project and card permissions. A cleaned-up scratch directory is recreated empty when its original path can be verified. For archived threads, use transcript viewing. Record scope decisions in the linked issue or PR and return the card to Ready after the discussion.
 
 ### Configure named workers
 
@@ -219,6 +220,26 @@ From the installation directory, show or update a profile’s worker preset. Cha
 ```
 
 These settings control the named worker. Hermes profile models still come from the Hermes profile configuration. Preset changes take effect on the next dispatch and are synchronized like other project workflow edits.
+
+#### Managed worker deadlines
+
+Set these integer values in the environment of the gateway that launches the profile. Both managed runners read them on dispatch.
+
+| Environment variable | Default | Range | What it bounds |
+| --- | ---: | ---: | --- |
+| `HERMES_KANBAN_WORKER_STARTUP_SECONDS` | 120 | 10–300 | Provider startup and turn launch. Individual socket, RPC and CLI prerequisite checks also have shorter limits. |
+| `HERMES_KANBAN_WORKER_IDLE_SECONDS` | 600 | 30–1,800 | Time since the current turn started or last reported progress. A quiet command or model request can reach this deadline. |
+| `HERMES_KANBAN_WORKER_ABSOLUTE_SECONDS` | 2,400 | 60–7,200 | Wall time from the first provider dispatch, including result corrections, any pause before requeue, and the same-card continuation. |
+
+Runs 291 and 394 reached the former 780-second limit with unfinished edits. Run 394 still emitted heartbeats, and its saved checkout later led to a draft through a separate dispatch. The 40-minute default gives a progressing turn time for several implementation and verification steps and reserves time to requeue after a 10-minute idle stop. The observed runs do not establish an optimal value. The earliest applicable deadline wins even when a phase is configured longer than the absolute budget.
+
+Codex counts completed command, file-change and tool items and completed assistant messages for the managed turn. Copilot uses the new user-message record to mark startup, and counts assistant messages with content and successful tool completions from its private session event stream. Heartbeats, empty notifications, and transport traffic do not renew the idle limit. The caller's wait can return `pending` while the managed worker still holds its lease. Call the same tool again to read that dispatch's result.
+
+The worker stops its owned provider on a deadline and keeps the checkout and any saved conversation. The run receipt identifies a startup, idle or absolute deadline. An eligible startup or idle stop allows one continuation via the normal requeue on the same card with the same worker, inputs, and checkout. Check the original expiry before requeuing. Corrections can resume within the remaining budget without rerunning the task. Explicit cancellation stops that dispatch. If the continuation was cancelled, exhausted, or cannot establish the saved inputs, inspect the checkout and session before intervening.
+
+A saved verified publication uses the existing handoff recovery route. With no verified receipt, the continuation reads the current links and checks the saved branches for matching GitHub PRs, then reconciles linked discussions and durable evidence before making external writes. It reuses any existing publication and requests independent review through the usual handoff.
+
+An explicitly authorized Codex session restart on the same saved checkout starts a new budget after the existing restart workflow checks for a pending publication. It still reconciles the remote evidence before resuming the task.
 
 ### Set up managed Copilot
 
@@ -270,12 +291,14 @@ Use the card’s Worker links section to point the worker at the current task. P
 
 Setup asks whether to enable each Field Service direction. Both default to off. If either is enabled, setup installs the `field_service` profile. The schedule proxy runs maintenance every five minutes. Run `./update.sh` from the installation directory to run the enabled operations and synchronize the project branch immediately.
 
-- **Upstream** captures edits to managed profile prompts, skill packages, plugins, and shared code. Field Service reviews the changes and writes a title and description. The script opens or updates a draft PR in `milyin/hermes-kanban-workflow` using the host’s Git and GitHub CLI credentials. Sign in with an account that can push a branch and open a PR on the repository.
-- **Downstream** merges the upstream branch and local managed edits, then installs the result. If Git reports a conflict, Field Service tries to combine independent text edits. If changes overlap or Git cannot safely combine the files, Field Service leaves the active workflow in place and creates a Triage card marked `COORDINATOR ATTENTION:` on the project board. Retries reuse that card for the same pair of commits. Restart the gateway after active runs finish if the refresh calls for it.
+- **Upstream** captures edits to managed profile prompts, skill packages, plugins, and shared code. Field Service uses the configured GitHub App to open or update a draft in `milyin/hermes-kanban-workflow` when the staged candidate has a shareable source diff against current upstream. Independent reviewers review the draft through the normal project workflow.
+- **Downstream** captures the installed source and managed runtime edits, then stages the local delta in a clean checkout at the current upstream commit. It keeps compatible changes and tries to combine independent text edits. Before installing a staged update involving local changes, Field Service requires the local behavior verifier even when Git applies every edit cleanly. Missing or failed verification appears on **Workflow → Profiles → Field Service** with the pinned revisions, affected paths, diagnostic, and snapshot ref. The managed updater rechecks the source, runtime edits, upstream, and permissions before switching the installation to the verified tree. Restart the gateway after active runs finish if the refresh calls for it.
 
 To change directions, rerun `.hermes-local/kanban-workflow/source/install.sh init` from the installation directory. Once the profile is installed, you can also set `upstream` and `downstream` to `true` or `false` in `.hermes-local/kanban-workflow/field-service.yaml`.
 
-The decision card gives three ways to proceed. Reconcile the edits and retry `./update.sh`, add a rule in the project workflow prompt to retain selected local files, or turn off both Field Service directions. To retain local files for future merges, put their source paths or glob patterns in the front matter of `.hermes-kanban-project-workflow/field_service/prompt.md`.
+With a local behavior verifier installed, choose **Prepare with Field Service** to ask the model to adapt conflicting managed text files to the upstream version. Inspect the verified proposal and use a fresh **Pull** or **Push** preview to confirm the action under the configured direction. For changes that span files or need an operator decision, use the terminal procedure below. Field Service incidents stay on the installation's profile page.
+
+Finish any active source Git operation before running maintenance. To retain installation-specific source files, put their paths or glob patterns in the front matter of `.hermes-kanban-project-workflow/field_service/prompt.md`.
 
 ```yaml
 ---
@@ -284,11 +307,53 @@ keep_local:
 ---
 ```
 
-These files keep their local versions when upstream changes them. Field Service excludes the pinned differences from upstream PRs. Any prose after the closing `---` remains the project prompt for the profile. Run `./update.sh` to commit a direct edit to this file and retry the merge.
+These files keep their local versions when upstream changes them. Field Service excludes the pinned differences and the installed branch's history from upstream PRs. Keep deployment settings and credentials outside the shared source tree. Any prose after the closing `---` remains the project prompt for the profile. Run `./update.sh` to commit a direct edit to this file and retry staging.
 
 Shared workflow code is installed under `.hermes-local/kanban-workflow/code/`. Field Service captures changes there, including new shared helpers. Each installed managed skill is a complete directory under its Hermes profile. Add scripts, references, or assets inside the skill directory to carry them through updates. The capture excludes credentials, job state, project overrides, and generated bytecode.
 
 To migrate an older installation with a separate shared workflow checkout, run the bootstrap again and select the existing installation directory. The bootstrap preserves the existing checkout history while moving it into the runtime. Future setup runs reuse the checkout. Field Service handles subsequent updates.
+
+### Prepare a verified reconciliation
+
+Use the incident's upstream commit and snapshot ref. The snapshot refs in the managed source repository preserve the original source `head`, runtime `baseline`, and `captured` tree, plus the `installed` and `pending` revisions when present. Inspect `git diff "$snapshot/baseline" "$snapshot/captured"` to see captured runtime edits. To retain a private portable copy, bundle the snapshot refs from the managed source checkout. Restore or inspect the bundle in a disposable checkout. A failed stage leaves the installed source and runtime checkpoint intact. A failed managed refresh continues to use the pending-install checkpoint for retry.
+
+Put a protected executable at `.hermes-local/kanban-workflow/field-service-verify`. The operator maintains this executable and gives it checks for the local behavior at issue. It runs with the staged checkout as its working directory and receives `HERMES_FIELD_SERVICE_LOCAL`, `HERMES_FIELD_SERVICE_CAPTURED`, and `HERMES_FIELD_SERVICE_UPSTREAM` as commit IDs. It must leave the checkout clean and exit zero only when all required behavior passes. A failing check should name the behavior it could not verify. Read `.hermes-local/kanban-workflow/field-service-verifier.log` on the deployment to see the last failure's exit status and up to 64 KiB of verifier output. The dashboard incident points to this private log.
+
+For terminal preparation after a Git conflict or a verification failure, clone the managed source into a separate checkout and check out the incident's exact upstream commit. Inspect the captured edits and the incoming implementation. Record which requirements upstream absorbs, which you adapt, and which you retain. Commit the shareable adaptations in that checkout and review the diff from the pinned upstream commit. Once authorized to apply, run `./update.sh --reconcile-from "$staging_checkout"` from the deployment directory. The updater verifies the committed candidate again in a clean stage, checks the incident's snapshot against the current installation, and reports when upstream has advanced. When upstream already provides every requirement, use its commit as the candidate. A matching source tree produces no draft.
+
+For independent regression verification, use a disposable checkout of the exact PR head. Fetch `main` and `refs/pull/129/head` over the normal configured Git route first so the two pinned replay commits are available locally. Run the fixture with the absolute path of the workflow venv interpreter.
+
+```bash
+"$workflow_python" -IB scripts/tests/verify_field_service_reconciliation.py
+```
+
+The fixture runs the updater suite, the pinned #160 replay, and the Field Service tests in order. It uses system Git with file-only transport, a temporary home, and only the selected interpreter's dependencies. Each step is bounded and names the test in progress. A failing step reports recent child commands and available stacks, then stops the run. Use the normal configured Git route for remote operations.
+
+### Prepare a candidate after a squash landing
+
+The following standalone procedure remains available for examining legacy reconciliation evidence from a reviewed squash landing.
+
+The command below uses the original independent approval and the reviewed and landed Git trees to prepare a candidate. Get the local commit from the Field Service page or maintenance output. Work from a disposable copy or backup of the clean installed **source** checkout at that exact commit. Confirm the snapshot represents the managed files at capture time. A Git bundle captures committed source, so capture any runtime edits first.
+
+In a checkout of this repository, use Git with `git merge-tree --write-tree` support and a signed-in `gh` with `gh api --paginate --slurp` support. Record the upstream GitHub repository and branch, the reconciliation PR number, the independent maintainer's GitHub review ID, and the full installed, reviewed and landed commit IDs. Use the original PR’s squash commit as the landing even if upstream has advanced. The review ID is the numeric suffix of the approval's `#pullrequestreview-…` link.
+
+```bash
+reconciliation_dir=$(mktemp -d)
+git -C "$disposable_source" bundle create "$reconciliation_dir/installed.bundle" HEAD
+python3 scripts/prepare_field_service_reconciliation.py \
+  --repository "$upstream_repository" --branch "$upstream_branch" \
+  --pr "$reconciliation_pr" --review "$approval_id" \
+  --installed "$installed_sha" --reviewed "$reviewed_sha" --landed "$landed_sha" \
+  --snapshot "$reconciliation_dir/installed.bundle" --output "$reconciliation_dir/candidate.bundle"
+```
+
+The command checks the exact head, landing and approval against GitHub and checks that the landing is in the fetched upstream history. The approval must predate the landing. At preparation time, GitHub must report effective Write access or higher for the approving account on the upstream repository. The command stops if the permission lookup is unavailable. The [GitHub repository permissions API](https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user) requires repository Metadata read access for fine-grained tokens.
+
+The command confirms the original conflict against the landing and requires the installed commit to merge cleanly with the reviewed head, producing the exact tree of both the review and the landing. A different tree, uncovered change or real conflict stops preparation and leaves the relevant Git diagnostics visible. Use ordinary reconciliation for conflicts that still need a content decision.
+
+On success, the command prints the candidate commit, its two parents in order (installed, landed), the tree, the upstream tip tested and the approval link. The bundle contains the candidate commit and requires the installed and landed histories. Keep both bundles in the authorized review workspace. In a separate disposable Git repository containing both histories, the independent reviewer can run `git bundle verify`, fetch `refs/heads/field-service-candidate` from the candidate bundle, and inspect `git show -s --format='%H %P %T' FETCH_HEAD`. Check `git merge-tree --write-tree FETCH_HEAD UPSTREAM_TIP` against the tree of the current upstream tip.
+
+Preparation and review operate on the snapshot and candidate. Applying the candidate to an installation requires separate operator authorization. Before that operation, verify that the installed commit and managed files still match the snapshot and recheck the candidate against the current upstream tip.
 
 ### Switch an existing board to scratch cards
 
@@ -300,9 +365,7 @@ The refresh clears the board's project and default working directory settings. I
 
 Install and update set `kanban.dispatch_in_gateway: true`, `kanban.review_dispatch: true`, and `kanban.auto_decompose: false` on the default profile. Run the default gateway for this deployment. Restart it after active runs settle so it starts the dispatcher with the updated settings. If the gateway environment overrides `HERMES_KANBAN_DISPATCH_IN_GATEWAY` to false, remove the override before starting it. Set `kanban.max_spawn` to limit spawns per board on each tick.
 
-Use Hermes with native gateway dispatch, native review dispatch, and a separate automatic decomposition setting. Upgrade an incompatible runtime before installing or updating. Existing Triage cards stay parked. Before enabling dispatch, the updater protects attention titles at the Kanban database write boundary. It relabels unfinished Field Service conflict cards whose creator, title, and stable key match the previous automatic producer and whose history has no escalation comment. Other legacy `NEEDS YOU:` cards retain their operator holds, prerequisites, and review routing. The updater keeps original card IDs, comments, and run evidence. If a held card has an active run, the update names the board and card. Stop the gateway, let the run settle, and retry the update. Existing explicit blocks and unfinished prerequisites remain gates. Use the Coordinator for diagnosis and recovery of exceptions. Native dispatch guards also apply to evidence-only continuations. Native decomposition is available to operators outside the normal workflow.
-
-The profile assigned to `jobs.operational.elements.keep-flowing.profile` in the effective cron configuration owns operator escalation. Its Hermes tools record the operator action, reason, and next step. Native blocks awaiting verification and dispatch failures that trip the failure breaker appear under Coordinator attention and retain their existing dispatch behavior. A worker input request or an automatic dependency fallback keeps the native hold and uses diagnostic notifications pending Coordinator confirmation. The Coordinator can read pending alerts with `roles.py attention`. Alert dispositions and escalation decisions are recorded in the card history.
+Use Hermes with native gateway dispatch, native review dispatch, and a separate automatic decomposition setting. Upgrade an incompatible runtime before installing or updating. Existing Triage cards stay parked. Before enabling dispatch, the updater converts legacy `NEEDS YOU:` escalations on every live board into native operator holds while preserving prerequisites and review routing. If a held card has an active run, the update names the board and card. Stop the gateway, let the run settle, and retry the update. Existing explicit blocks and unfinished prerequisites remain gates. Use the Coordinator for diagnosis and recovery of exceptions. Native dispatch guards also apply to evidence-only continuations. Native decomposition is available to operators outside the normal workflow.
 
 Run the first configured board prompt for a profile from the project shell. Replace `PROFILE` with its Hermes name, or pass `--prompt` with an explicit instruction.
 
@@ -430,6 +493,56 @@ To exercise the native approval guard, put a provisioned Hermes CLI on `PATH` an
 TEST_HERMES_APPROVALS_CLI=1 PYTHONPATH=workflow:scripts \
   python3 -m unittest discover -s workflow/tests -p test_command_approvals.py -v
 ```
+
+## Profile controls
+
+Open **Workflow → Profiles** in the authenticated dashboard and select an installed
+profile. **Hermes model** edits `model.default` in the profile's native
+`config.yaml`. Use a model ID supported by the configured provider. The **SOUL
+prompt** editor writes the adjacent `SOUL.md`. These settings take effect on a
+fresh profile turn. Saved SOUL edits stay local to the installation and are
+retained through Workflow updates. Use **Reload controls** before retrying an
+edit made against an older copy of a source file.
+
+Enter a **One-off prompt** and choose **Run prompt** to start a fresh turn under
+the selected Hermes profile's model and configuration. This prompt surface
+grants zero model tools. It has no board assignment, review authority, or
+scheduled reservation. A concurrent Workflow run can defer the request. If a
+scheduled occurrence encounters the manual turn's lease, Cron keeps that
+occurrence pending even when another occurrence becomes due. The result links to a report and a local event log under the same turn ID. These
+artifacts record the outcome and timestamps. Prompt and response text stay in
+native Hermes history. A retried request after a lost response retrieves the
+existing receipt.
+
+The Developer and Reviewer profile pages also edit named worker defaults in
+the bound project's `<profile>/worker.yaml`. Existing presets without `effort`
+or `unsafe` continue with the worker's default effort and managed permissions.
+Explicit card values take precedence. Switching agents uses the chosen agent's
+defaults for omitted model, effort, and access settings. Confirm Unsafe on each
+deployment to grant Hermes host access. A Git-synced Unsafe request uses Managed
+access until approved for that preset on the deployment. The local approval lives
+in `kanban-workflow/worker-access/<profile>.grant`. Editing the approved preset
+or changing its inherited model requires confirmation again. An explicit Managed
+card setting overrides profile Unsafe. Live workers retain the permissions of their running process.
+New dispatches and reopened Codex workers read the saved configuration.
+Copilot presets must pass the managed preflight using the deployment's
+credential file. Other worker guidance in `worker.yaml` stays in place.
+
+On the **Field Service** profile, inspect the source and installed revisions,
+managed runtime edits, and any source conflicts. Each action requires its
+direction in `kanban-workflow/field-service.yaml` and confirmation of a fresh
+preview.
+
+- **Pull** fetches and reconciles the configured inbound revision and reads
+  back the installed commit. With a prepared reconciliation, confirm the
+  preview for its exact candidate and input revisions.
+- **Push** uses the deployment GitHub App to publish the managed changes to
+  the installation branch and verify a draft pull request. If another writer
+  changes the branch after preview, get a fresh preview and confirm again. The draft stays
+  subject to independent review in the upstream repository. A matching
+  prepared reconciliation can supply the candidate while the local source
+  is behind the base. The publication confirmation retains the configured
+  GitHub App and remote branch checks.
 
 ## Profile turn history
 
