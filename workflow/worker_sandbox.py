@@ -19,35 +19,50 @@ LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 DOMAIN = re.compile(rf"(?:\*\.)?{LABEL}(?:\.{LABEL})*", re.ASCII)
 
 
+def _validate_keys(data, field, required, optional=()):
+    if not isinstance(data, dict):
+        raise ValueError(f"{field} must be a mapping")
+    for key, expected in required.items():
+        if key not in data:
+            path = f"{field}.{key}" if field == "network" else key
+            raise ValueError(f"{path} is required and must be {expected}")
+    for position, key in enumerate(data, 1):
+        if key not in required and key not in optional:
+            # Arbitrary keys can contain sensitive text. Identify their position without echoing them.
+            if field == "network" and key == "mode":
+                raise ValueError("network.mode is unsupported")
+            raise ValueError(f"{field} has an unexpected key at mapping entry {position}")
+
+
 def validate_policy(data):
-    if not isinstance(data, dict) or set(data) != {"version", "filesystem", "network"}:
-        raise ValueError("Codex sandbox policy requires only version, filesystem and network")
+    _validate_keys(data, "Policy", {"version": "the integer 1", "filesystem": "a string", "network": "a mapping"})
     if type(data["version"]) is not int or data["version"] != 1:
-        raise ValueError("Codex sandbox policy version must be 1")
+        raise ValueError("version must be the integer 1")
     if data["filesystem"] not in ("workspace", "read-only"):
-        raise ValueError("Codex sandbox filesystem must be workspace or read-only")
+        raise ValueError("filesystem must be the string workspace or read-only")
     network = data["network"]
-    required = {"enabled", "domains"}
-    if not isinstance(network, dict) or not required <= network.keys() <= required | {"direct", "allow_local_binding"}:
-        raise ValueError("Codex sandbox network requires enabled and domains, with optional direct and allow_local_binding")
+    _validate_keys(network, "network", {"enabled": "a boolean", "domains": "a mapping"},
+                   ("direct", "allow_local_binding"))
+    direct = network.get("direct", DEFAULT_POLICY["network"]["direct"])
     allow_local_binding = network.get("allow_local_binding", DEFAULT_POLICY["network"]["allow_local_binding"])
-    if type(network["enabled"]) is not bool or type(allow_local_binding) is not bool:
-        raise ValueError("Codex sandbox network enabled and allow_local_binding must be boolean")
-    direct = network.get("direct", False)
-    if type(direct) is not bool:
-        raise ValueError("Codex sandbox network direct must be boolean")
+    for key, value in (("enabled", network["enabled"]), ("direct", direct), ("allow_local_binding", allow_local_binding)):
+        if type(value) is not bool:
+            raise ValueError(f"network.{key} must be a boolean")
     if not isinstance(network["domains"], dict):
-        raise ValueError("Codex sandbox domains must map host patterns to allow or deny")
+        raise ValueError("network.domains must be a mapping of DNS host patterns to allow or deny")
     domains = {}
-    for domain, action in network["domains"].items():
-        if not isinstance(domain, str) or not DOMAIN.fullmatch(domain.lower()) or action not in ("allow", "deny"):
-            raise ValueError("Codex sandbox domains must use DNS host patterns and allow or deny")
+    for position, (domain, action) in enumerate(network["domains"].items(), 1):
+        if not isinstance(domain, str) or not DOMAIN.fullmatch(domain.lower()):
+            raise ValueError(f"network.domains entry {position} must use a DNS host pattern as its key")
+        if action not in ("allow", "deny"):
+            raise ValueError(f"network.domains entry {position} must use the string allow or deny as its value")
         canonical = domain.lower()
         if canonical in domains:
-            raise ValueError("Codex sandbox domains must be unique ignoring case")
+            raise ValueError(f"network.domains entry {position} duplicates a host pattern ignoring case")
         domains[canonical] = action
     if network["enabled"] and not direct and "allow" not in domains.values():
-        raise ValueError("Enabling the Codex sandbox network requires at least one allowed domain")
+        raise ValueError("network.domains must contain an allow rule when network.enabled is true "
+                         "and network.direct is false")
     return {**data, "network": {"enabled": network["enabled"], "direct": direct,
                                 "allow_local_binding": allow_local_binding,
                                 "domains": dict(sorted(domains.items()))}}

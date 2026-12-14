@@ -15,6 +15,20 @@ from test_bootstrap import BOOTSTRAP, ORIGIN, TEMPLATE, run_piped_bootstrap
 PROJECT_URL = "https://github.com/example/transcript-workflow.git"
 PROJECT = ".hermes-kanban-project-workflow"
 SECRET = "synthetic-transcript-credential"
+PUBLICATION_PROMPT = "Allow setup to sync and publish this policy branch (yes/no) [no]: "
+GUIDED_SETUP = [
+    ("Publish Field Service drafts to shared upstream (yes/no) [no]: ", ""),
+    ("Install Field Service updates here (yes/no) [no]: ", ""),
+    ("GitHub App for this deployment", "skip"),
+    ("Dashboard access (local/ssh) [local]: ", ""),
+    ("Dashboard port on this host (choose a free port, Enter for CLI-only): ", ""),
+    ("Hermes model for the developer profile", ""),
+    ("Hermes model for the reviewer profile", ""),
+    ("Hermes model for the coordinator profile", ""),
+    ("Hermes model for the architect profile", ""),
+    ("Codex agent model for workflow jobs", ""),
+    ("Customize the named workers (yes/no) [no]: ", ""),
+]
 TOOLS = """
 import json
 import os
@@ -92,6 +106,8 @@ else:
 """
 
 INSTALL_DRIVER = """
+import json
+import os
 import shutil
 import sys
 
@@ -100,7 +116,13 @@ import install
 # Substitute the platform operations after the dependency setup. The shipped
 # installer handles acquisition, all prompts, branch setup, and final status.
 sys.executable = shutil.which("python3")
-install.prepare_board = lambda root: "default"
+
+def prepare_board(root):
+    with open(os.environ["TRANSCRIPT_CALLS"], "a") as sink:
+        sink.write(json.dumps(["board", []]) + "\\n")
+    return "default"
+
+install.prepare_board = prepare_board
 install.configure_approvals = lambda *args: None
 install.configure_cron_jobs = lambda root: None
 install.configure_native_dispatch = lambda *args: None
@@ -125,6 +147,7 @@ class InstallationTranscriptTest(unittest.TestCase):
             "TRANSCRIPT_CALLS": str(self.calls_file),
             "TRANSCRIPT_TEMPLATE_URL": ORIGIN,
             "BOOTSTRAP_SCRIPT": str(BOOTSTRAP),
+            "GIT_ALLOW_PROTOCOL": "file",
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_COUNT": "2",
@@ -189,18 +212,7 @@ class InstallationTranscriptTest(unittest.TestCase):
             [("Installation directory > ", self.root.name),
              ("Project workflow policy repository (", PROJECT_URL),
              ("Policy starting branch [main]: ", ""),
-             ("Allow setup to sync and publish this policy branch (yes/no) [no]: ", "yes"),
-             ("Publish Field Service drafts to shared upstream (yes/no) [no]: ", ""),
-             ("Install Field Service updates here (yes/no) [no]: ", ""),
-             ("GitHub App for this deployment", "skip"),
-             ("Dashboard access (local/ssh) [local]: ", ""),
-             ("Dashboard port on this host (choose a free port, Enter for CLI-only): ", ""),
-             ("Hermes model for the developer profile", ""),
-             ("Hermes model for the reviewer profile", ""),
-             ("Hermes model for the coordinator profile", ""),
-             ("Hermes model for the architect profile", ""),
-             ("Codex agent model for workflow jobs", ""),
-             ("Customize the named workers (yes/no) [no]: ", "")],
+             (PUBLICATION_PROMPT, "yes"), *GUIDED_SETUP],
         )
         self.assertEqual(0, status, transcript)
         self.assert_concise(transcript)
@@ -215,7 +227,7 @@ class InstallationTranscriptTest(unittest.TestCase):
             "Creating the workflow Python environment", "Installing workflow Python dependencies",
             "Project workflow branch:", "Publish Field Service drafts to shared upstream", "Project initialized.",
         )
-        self.assertEqual(["template", "project", "hermes", "venv", "pip", "workflow"],
+        self.assertEqual(["template", "project", "hermes", "venv", "pip", "board", "workflow"],
                          [stage for stage, _ in self.calls()])
         branch = self.git(self.root / PROJECT, "branch", "--show-current")
         self.assertTrue(branch.startswith("hermes-project/"))
@@ -227,7 +239,7 @@ class InstallationTranscriptTest(unittest.TestCase):
             [("Installation directory > ", self.root.name),
              ("Project workflow policy repository (", PROJECT_URL),
              ("Policy starting branch [main]: ", ""),
-             ("Allow setup to sync and publish this policy branch (yes/no) [no]: ", "")],
+             (PUBLICATION_PROMPT, "")],
         )
         self.assertEqual(1, status, transcript)
         self.assert_concise(transcript)
@@ -236,6 +248,36 @@ class InstallationTranscriptTest(unittest.TestCase):
                              "Installation cancelled before publishing the project workflow.")
         self.assertEqual(["template", "project"], [stage for stage, _ in self.calls()])
         self.assertEqual("", self.git(self.remote, "for-each-ref", "--format=%(refname)"))
+        self.assertFalse((self.root / ".hermes-local/kanban-workflow/workprompts-root").exists())
+
+    def test_invalid_remote_sandbox_policy_stops_confirmed_publication(self):
+        seed = self.area / "policy seed"
+        seed.mkdir()
+        self.git(seed, "init", "-b", "main")
+        (seed / "codex-sandbox.yaml").write_text(
+            f"version: 1\nfilesystem: read-only\nnetwork:\n  enabled: {SECRET}\n  domains: {{}}\n",
+            encoding="utf-8",
+        )
+        self.git(seed, "add", "codex-sandbox.yaml")
+        self.git(seed, "commit", "-m", "Seed invalid synthetic policy")
+        self.git(seed, "push", PROJECT_URL, "main")
+        refs = ("for-each-ref", "--format=%(refname) %(objectname)")
+        before = self.git(self.remote, *refs)
+
+        status, transcript = run_piped_bootstrap(
+            self.area, self.env, (),
+            [("Installation directory > ", self.root.name),
+             ("Project workflow policy repository (", PROJECT_URL),
+             ("Policy starting branch [main]: ", ""),
+             (PUBLICATION_PROMPT, "yes")],
+        )
+        self.assertEqual(1, status, transcript)
+        self.assert_concise(transcript)
+        self.assert_in_order(transcript, PUBLICATION_PROMPT, "Installing workflow Python dependencies",
+                             "Installation failed", "network.enabled must be a boolean")
+        self.assertEqual(["template", "project", "hermes", "venv", "pip"],
+                         [stage for stage, _ in self.calls()])
+        self.assertEqual(before, self.git(self.remote, *refs))
         self.assertFalse((self.root / ".hermes-local/kanban-workflow/workprompts-root").exists())
 
     def test_closed_stdin_and_repeat_setup_keep_the_same_operations(self):
@@ -251,12 +293,78 @@ class InstallationTranscriptTest(unittest.TestCase):
             self.assert_in_order(transcript, "Installing Hermes runtime dependencies",
                                  "Installing workflow Python dependencies", "Project initialized.")
         self.assertIn("Initializing the local project workflow repository", first)
+        policy = self.root / PROJECT / "codex-sandbox.yaml"
+        self.assertTrue(policy.is_file())
         self.assertIn("Using the existing shared workflow template", repeat)
         self.assertIn("Using the existing project workflow repository", repeat)
         self.assertIn("Using the existing workflow Python environment", repeat)
         self.assertNotIn("Cloning", repeat)
-        self.assertEqual(["template", "hermes", "venv", "pip", "workflow", "hermes", "pip", "workflow"],
+        self.assertEqual(["template", "hermes", "venv", "pip", "board", "workflow",
+                          "hermes", "pip", "board", "workflow"],
                          [stage for stage, _ in self.calls()])
+
+    def test_existing_sandbox_policy_stops_init_until_repaired(self):
+        header = "version: 1\nfilesystem: read-only\n"
+        valid = f"{header}network:\n  enabled: false\n  domains: {{}}\n"
+        invalid = (
+            (f"{valid}unfinished: [{SECRET}\n", "must contain valid YAML"),
+            (f"{header}network: !!float {SECRET}\n", "must contain valid YAML"),
+            (f"{header}network:\n  enabled: false\n", "network.domains is required and must be a mapping"),
+            (f"{valid}  mode: {SECRET}\n", "network.mode is unsupported"),
+            (f"{valid}{SECRET}: extra\n", "Policy has an unexpected key at mapping entry 4"),
+            (valid.replace("enabled: false", f"enabled: {SECRET}"), "network.enabled must be a boolean"),
+            (valid.replace("domains: {}", f"domains: [{SECRET}]"), "network.domains must be a mapping"),
+        )
+        for guided in (True, False):
+            with self.subTest(guided=guided):
+                self.root = self.area / ("guided" if guided else "unattended")
+                checkout = self.root / PROJECT
+                checkout.mkdir(parents=True)
+                self.git(checkout, "init", "-b", "main")
+                policy = checkout / "codex-sandbox.yaml"
+                home = self.root / ".hermes-local"
+
+                def run_init():
+                    args = ("--workflow-repo", "", "--workflow-branch", "main")
+                    if guided:
+                        return run_piped_bootstrap(self.area, self.env, ("--parent", self.root, *args), GUIDED_SETUP)
+                    return self.unattended(*args)
+
+                for content, diagnostic in invalid:
+                    with self.subTest(diagnostic=diagnostic):
+                        policy.write_text(content, encoding="utf-8")
+                        self.git(checkout, "add", policy.name)
+                        self.git(checkout, "commit", "-m", "Synthetic sandbox policy")
+                        head = self.git(checkout, "rev-parse", "HEAD")
+                        self.calls_file.unlink(missing_ok=True)
+                        status, transcript = run_init()
+                        self.assertEqual(1, status, transcript)
+                        self.assert_concise(transcript)
+                        self.assert_in_order(transcript, "Installing workflow Python dependencies", "Installation failed",
+                                             "shared sandbox policy for managed Codex and Copilot workers",
+                                             str(policy), diagnostic, "network.enabled: false", "network.domains: {}")
+                        for later in ("Project workflow branch:", "GitHub App for this deployment", "Hermes model for",
+                                      "Customize the named workers", "Project initialized."):
+                            self.assertNotIn(later, transcript)
+                        self.assertFalse({"board", "workflow"} & {stage for stage, _ in self.calls()})
+                        self.assertEqual(head, self.git(checkout, "rev-parse", "HEAD"))
+                        self.assertEqual("main", self.git(checkout, "branch", "--list", "--format=%(refname:short)"))
+                        self.assertEqual("", self.git(checkout, "status", "--porcelain"))
+                        self.assertEqual(content, policy.read_text(encoding="utf-8"))
+                        for artifact in ("kanban-workflow/workprompts-root", "kanban-workflow/field-service.yaml",
+                                         "dashboard.env"):
+                            self.assertFalse((home / artifact).exists(), artifact)
+
+                # Retry in the same checkout with the operator's corrected policy.
+                valid_with_comment = "# Keep this project policy.\n" + valid
+                policy.write_text(valid_with_comment, encoding="utf-8")
+                self.git(checkout, "add", policy.name)
+                self.git(checkout, "commit", "-m", "Repair synthetic sandbox policy")
+                status, transcript = run_init()
+                self.assertEqual(0, status, transcript)
+                self.assertIn("Project initialized.", transcript)
+                self.assertTrue(self.git(checkout, "branch", "--show-current").startswith("hermes-project/"))
+                self.assertEqual(valid_with_comment, policy.read_text(encoding="utf-8"))
 
     def test_verbose_diagnostics_are_explicit_and_sanitized(self):
         status, transcript = self.unattended("--workflow-repo", PROJECT_URL, "--verbose")
