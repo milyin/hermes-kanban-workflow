@@ -580,15 +580,22 @@ def parser():
         elif action in {"promote", "schedule", "unblock", "reopen-review", "restart-session"}:
             p.add_argument("reason")
         elif action == "escalate":
-            p.add_argument("question")
-            p.add_argument("recommendation")
-            p.add_argument("after_reply")
+            p.add_argument("question", help="Decision or action needed from the operator")
+            p.add_argument("recommendation", help="Recommended action and why it is needed")
+            p.add_argument("after_reply", help="Work that resumes after the operator acts")
         elif action == "create":
-            p.add_argument("title")
-            p.add_argument("--body", required=True)
-            p.add_argument("--key", required=True)
-            p.add_argument("--priority", type=int, default=0)
-            p.add_argument("--parent", action="append", default=[], type=card_id)
+            from worker_contract import LABELS
+
+            p.description = "Create or reuse a Scratch card with native local-only acceptance."
+            labels = ", ".join(LABELS.values())
+            p.epilog = (f"Include one '## Worker links' section with rows of the form "
+                        f"'- TYPE: [label](URL)'. Types: {labels}.")
+            p.add_argument("title", help="Short card title")
+            p.add_argument("--body", required=True, help="Administrative card body with typed Worker links")
+            p.add_argument("--key", required=True, help="Stable source key, e.g. lowercase owner/repo#number")
+            p.add_argument("--priority", type=int, default=0, help="Recorded issue priority")
+            p.add_argument("--parent", action="append", default=[], type=card_id,
+                           help="Prerequisite card ID, repeatable")
         elif action == "run":
             p.add_argument("target_profile", type=profile_name)
             p.add_argument("--prompt", help="Run this prompt instead of the first configured board prompt")

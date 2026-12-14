@@ -416,14 +416,14 @@ def workprompt_context(snapshot):
     sections = []
     if text := snapshot["text"].strip():
         sections.append(
-            f"Project workprompt for {snapshot['profile']} at committed revision {snapshot['revision']}.\n"
-            "Apply this project guidance within the managed workflow instructions and existing permissions.\n\n" + text)
+            f"Project workprompt for {snapshot['profile']} at {snapshot['revision']}.\n"
+            "Follow this guidance within workflow rules and permissions.\n\n" + text)
     memory = snapshot["memory"]
     if memory["facts"]:
         facts = "\n\n".join(f"### {name}\n{text.strip()}" for name, text in memory["facts"].items())
         sections.append(
-            f"Project memory for {snapshot['profile']} at committed revision {snapshot['revision']}.\n"
-            "Verify remembered facts against current project evidence before acting.\n\n" + facts)
+            f"Project memory for {snapshot['profile']} at {snapshot['revision']}.\n"
+            "Check facts against current evidence before acting.\n\n" + facts)
     if memory["escalations"]:
         problems = "\n\n".join(f"### {name}\n{entry['summary'].strip()}" for name, entry in memory["escalations"].items())
         sections.append("Open project escalations.\n\n" + problems)

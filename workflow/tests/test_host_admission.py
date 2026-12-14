@@ -179,7 +179,7 @@ class HostAdmissionTest(unittest.TestCase):
         client.open_thread.assert_called_once()
         first, second = client.start_turn.call_args_list
         self.assertEqual("synthetic instruction", first.args[2])
-        self.assertIn("Re-emit only", second.args[2])
+        self.assertIn("Return only the corrected JSON object", second.args[2])
         self.assertNotIn("synthetic instruction", second.args[2])
         self.assertEqual(3, self.metrics.call_count)
         self.assertGreater(self.clock.monotonic(), 100 + host_admission.SETTLE_SECONDS)
@@ -207,7 +207,7 @@ class HostAdmissionTest(unittest.TestCase):
         session = next(arg.removeprefix("--session-id=") for arg in original if arg.startswith("--session-id="))
         self.assertIn(f"--resume={session}", correction)
         self.assertIn("synthetic instruction", original[-1])
-        self.assertIn("Re-emit only", correction[-1])
+        self.assertIn("Return only the corrected JSON object", correction[-1])
         self.assertNotIn("synthetic instruction", correction[-1])
         self.assertEqual(first.kwargs["env"]["COPILOT_HOME"], second.kwargs["env"]["COPILOT_HOME"])
         self.assertEqual(2, self.metrics.call_count)
@@ -313,7 +313,7 @@ class HostAdmissionTest(unittest.TestCase):
                     self.assertEqual("same-thread", client.resume_thread.call_args.args[0])
                     self.assertEqual(2, client.start_turn.call_count)
                     prompt = client.start_turn.call_args.args[2]
-                self.assertIn("Re-emit only", prompt)
+                self.assertIn("Return only the corrected JSON object", prompt)
                 self.assertNotIn("Original task", prompt)
 
     def test_corrected_review_reuses_saved_response_after_verification_and_routing_failures(self):

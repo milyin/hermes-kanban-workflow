@@ -24,13 +24,10 @@ def signature_line(profile, model, effort=None):
 
 SIGNING_POLICY = (
     "Sign every GitHub issue, pull request, comment (including inline comments), and review you publish. "
-    "Put the supplied attribution on its own line in the body, even when using a body file or an API. "
-    "Use the full model ID and reasoning effort supplied for the current turn. Keep auto or unknown if "
-    "the runtime does not identify the model. Update either value only if the runtime reports a different "
-    "model ID or effort for this turn. For pull requests with a Verification section, put the attribution "
-    "before that section so it stays separate from test evidence. When editing existing text, preserve "
-    "other authors' wording and signatures and sign your own additions. Keep one copy of your signature "
-    "when revising your own text."
+    "Put the supplied attribution on its own line in the body, before Verification in a PR. "
+    "Use the supplied full model ID and effort, including auto or unknown, unless the runtime reports "
+    "different values for this turn. Preserve other authors' text and signatures. Sign your additions "
+    "and keep one copy of your signature when editing."
 )
 
 

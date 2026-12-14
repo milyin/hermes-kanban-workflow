@@ -171,16 +171,22 @@ def register(context):
             return {"action": "block", "message": f"Could not load the {profile} project context. {result['reason']}"}
         context_text = result.get("context") or ""
         if entry and re.fullmatch(r"[0-9a-f]{32}", entry):
-            context_text += (f"\n\nWorkflow turn reference {entry}. If project instructions call for an external "
-                             "turn report, use this reference to check for a prior copy, preserve earlier reports, "
-                             "exclude credentials and logs, and publish Markdown with the exact heading "
-                             f"'## Workflow turn {entry}' followed by the report. Verify publication and end "
-                             "with 'Workflow report: URL' on its own line. For a shared Wiki page, use "
-                             f"the '#workflow-turn-{entry}' link.")
+            context_text += (f"\n\nWorkflow turn reference {entry}. If an external report is required, check for "
+                             f"the heading '## Workflow turn {entry}' before publishing under it. Preserve earlier "
+                             "reports and omit credentials and logs. Verify publication and end with "
+                             f"'Workflow report: URL' on its own line. For a shared Wiki, link to '#workflow-turn-{entry}'.")
         return {"context": context_text} if context_text else None
 
-    memory_fields = {"expected_revision": {"type": "string"}, "facts": {"type": "object"},
-                     "escalations": {"type": "object"}}
+    memory_fields = {
+        "expected_revision": {"type": "string", "description": "Full revision returned by read."},
+        "facts": {"type": "object", "description": "Fact names mapped to Markdown or null to delete."},
+        "escalations": {
+            "type": "object",
+            "description": "Escalation names mapped to null to resolve, or to an object with summary "
+                           "Markdown and/or occurrences (stable event IDs mapped to observations). "
+                           "A new escalation needs a summary.",
+        },
+    }
 
     def project_memory(args, **_):
         action = args.get("action")
@@ -194,8 +200,10 @@ def register(context):
 
     context.register_tool(name=MEMORY, toolset=MEMORY_TOOLSET, handler=project_memory, schema={
         "name": MEMORY,
-        "description": "Read or commit this profile's durable facts and escalations. "
-                       "Use the project-memory skill for the update procedure.",
+        "description": "Read this profile's facts, escalations, occurrence logs, and revision with action alone. "
+                       "To commit, supply all three fields. Use lowercase names with letters, digits, hyphens, "
+                       "or underscores. Omit unchanged names and use {} for an unchanged map. "
+                       "Reread before retrying a conflict.",
         "parameters": {
             "type": "object", "additionalProperties": False, "required": ["action"],
             "properties": {"action": {"type": "string", "enum": ["read", "commit"]}, **memory_fields},

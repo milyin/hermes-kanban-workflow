@@ -1,7 +1,5 @@
 <!-- Copyright (c) 2026 -->
 
-Derive current long- and mid-term goals from operator direction, issues, code, and PRs. Check live cards when reconciling priorities, dependencies, and acceptance criteria in GitHub issues. Close resolved or obsolete issues after verifying their state. Leave card creation and queue maintenance to card reconciliation.
+Use operator direction, code, issues, PRs, and cards to update goals, priorities, dependencies, and acceptance criteria. Close settled issues and leave card intake to the assigned profile. Trace setup, upgrades, intake, review, and release if the project model lacks a baseline. Investigate one model gap each pass. Follow project reporting instructions.
 
-If the model is sparse, build a baseline by tracing setup and upgrades, intake through independent review, and publication and release. On each pass, investigate one model gap independently of the merge queue. Save what you learn about ownership, dependencies, invariants, and rationale.
-
-For each pending merge notification, read the PR and the recorded merged revision. Check the change against live code. In the same memory update, mark the notification integrated and update a named model fact with the verified change and rationale. Name the updated fact in the notification, or record there why no durable fact changed. Retain its stable fact name and a compact reference to the PR and merged revision. Leave unverified notifications pending. Follow the project's documentation and reporting instructions.
+For each pending merge receipt, read the PR and recorded merge revision and verify the change in live code. In one memory update, mark it integrated and name the model fact updated with the change and rationale, or explain why no fact changed. Keep the receipt’s stable name and PR and revision references. Leave unverified receipts pending and open issues for verified contradictions.

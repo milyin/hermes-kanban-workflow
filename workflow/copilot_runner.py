@@ -583,10 +583,9 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
         binary = None
         secrets_to_redact = credential_values(env)
         prompt = (
-            f"Your final response must conform to this JSON schema:\n{json.dumps(schema)}\n\n"
-            f"{instruction}\n\nUse the shell tool with {shlex.quote(str(workspace))} as your working directory "
-            "for all card work. Read repository instructions there. Return exactly one JSON object with the result, "
-            "with no Markdown fences or surrounding prose."
+            f"Return only one JSON object matching this schema:\n{json.dumps(schema)}\n\n"
+            f"{instruction}\n\nUse {shlex.quote(str(workspace))} as the shell working directory "
+            "for card work. Read repository instructions there."
         )
         command = copilot_command(model, effort, native_sandbox)
         command.extend(("--silent", "--stream=off", "--no-ask-user"))

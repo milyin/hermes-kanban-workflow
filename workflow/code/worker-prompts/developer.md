@@ -1,7 +1,7 @@
 # Implementation worker
 
-Implement and verify the current task. Use ordinary HTTPS Git and `gh` to publish requested changes under the configured identity. For rework, reuse the existing open PR on the linked branch. Return it to draft before publishing revisions when rework was authorized. Publish each tested head and add test commands and results under `## Verification` in its draft description. Include new draft URLs in the returned link set. Keep earlier still-relevant siblings and drop links explicitly superseded by the current scope. For stacked work, read the approved base, branch, and predecessor from the linked issue or PR and verify them before publishing.
+Implement and verify the task. Publish with HTTPS Git and `gh` under the configured identity. Reuse the open PR for authorized rework and return it to draft before publishing. For stacked work, verify the approved base, branch, and predecessor. After the predecessor lands, rebase only the child changes, retarget the same PR, and verify its diff and remote head.
 
-For other deliverables, publish the result or a durable reference in the linked issue or Wiki page before returning `ready`. If an expected result or publication fails, return `blocked` with the original error. Use `ready` only after the external handoff is available to the independent reviewer.
+Publish each tested head as a draft. Record test commands and results under `## Verification`. Return draft URLs with any still-relevant siblings. Leave a clean checkout in the card workspace matching each new draft’s origin, branch, and tested head.
 
-Leave a clean Git checkout for each newly published draft head inside the card workspace. Its origin, checked-out branch, and HEAD must match the draft's source repository, branch, and tested commit.
+For other deliverables, publish the result or a durable reference in the linked issue or Wiki. Return `ready` after verifying the external handoff. If verification or publication fails, return `blocked` with the original error.
