@@ -40,10 +40,11 @@ from runtime_packages import (BUILTINS, CODE_ROOT, check_parents, info, read_fil
 from template_guard import protect_if_deployed
 from workprompts import edit_lock, initialize, prompt_commit, register as register_workprompts
 from workprompts import registered_repository
-from project_branches import configure_branch, project_branch, sync_project_branch
+from project_branches import configure_branch, git as project_git, installation_branch, project_branch, sync_project_branch
+from template_update import PUBLICATION_REPOSITORY
 from upgrade_configuration import add_upgrade_options, approval_args, reconcile_upgrade
-from workspace_setup import (WORKPROMPTS_NAME, acquire_workprompts, branch_name, git_commit,
-                             github_clone_url, validate_download_checkout, workprompts_destination)
+from workspace_setup import (WORKPROMPTS_NAME, acquire_workprompts, branch_name, current_branch, destination_state,
+                             git_commit, github_clone_url, workprompts_destination)
 
 
 FRESH_INSTALL_PENDING = Path("kanban-workflow/fresh-install-pending")
@@ -53,6 +54,10 @@ DISABLED_GATEWAY_CONFIG = b"kanban:\n  dispatch_in_gateway: false\n"
 GATEWAY_SUSPENSION_BLOCK = b"\n# Temporary Hermes Kanban uninstall setting\n" + DISABLED_GATEWAY_CONFIG
 MIN_CODEX = (0, 172, 0)
 HERMES_PROVIDER = "openai-codex"
+APP_PUBLICATION_UNAVAILABLE = (
+    "GitHub App publication is unavailable until the App settings, host PEM key, and repository grants "
+    "are in place. This includes upstream Field Service drafts. Local Kanban setup can continue."
+)
 DEFAULT_NETWORK_DOMAINS = (
     "api.github.com",
     "github.com",
@@ -612,6 +617,8 @@ def configure_workprompts(root, home, new_checkout=None):
 
 
 def select_github_app(home):
+    print("The deployment GitHub App supplies the bot identity for later managed GitHub commands. "
+          "Initial project checkout and synchronization use the Git access already configured for setup.")
     try:
         current = read_project_config(home)
     except (OSError, ValueError) as error:
@@ -633,7 +640,9 @@ def select_github_app(home):
     action = ask(f"GitHub App for this deployment ({'/'.join(choices)})", default, choice)
     if action == "skip":
         if not current or not key_exists:
-            print("GitHub App publication is unavailable until App settings and a host PEM key are configured.")
+            print(APP_PUBLICATION_UNAVAILABLE)
+        else:
+            print("Keeping the saved GitHub App settings and host key. Repository grants are checked when used.")
         return
 
     if action == "import":
@@ -643,7 +652,7 @@ def select_github_app(home):
         if action == "create":
             print("Register the App in your browser: https://github.com/settings/apps/new")
             print("For an organization, open its Settings, Developer settings, GitHub Apps.")
-            print("Use the project's GitHub repository URL as the Homepage URL.")
+            print("Use the project policy repository's GitHub URL as the Homepage URL if it has one.")
             print("Registration guide: https://docs.github.com/en/apps/creating-github-apps/"
                   "registering-a-github-app/registering-a-github-app")
         print("Turn off the webhook. Grant Contents and Pull requests read/write under Repository permissions.")
@@ -693,7 +702,7 @@ def select_github_app(home):
         if replacing:
             print("A different App ID requires its own PEM. Kept the existing App settings and key.")
         elif not key_exists:
-            print("GitHub App publication is unavailable until a host PEM key is installed.")
+            print(APP_PUBLICATION_UNAVAILABLE)
         return
     try:
         revision = configure_github_app(home, config, key_path=key_path, key_only=action == "import")
@@ -705,7 +714,7 @@ def select_github_app(home):
     if key_path is not None:
         print("Installed the GitHub App PEM in the host credentials directory.")
     elif not key_exists:
-        print("GitHub App publication is unavailable until a host PEM key is installed.")
+        print(APP_PUBLICATION_UNAVAILABLE)
 
 
 def configure_approvals(root, desired):
@@ -728,9 +737,15 @@ def configure_cron_jobs(root):
 def configure_field_service(home, non_interactive, requested):
     settings = directions(home)
     if not non_interactive:
-        print("Field Service can publish locally edited workflow files upstream and merge upstream workflow updates here.")
-        for direction, label in (("upstream", "Publish Field Service pull requests upstream"),
-                                 ("downstream", "Apply Field Service workflow updates downstream")):
+        print("Field Service draft publication and installation updates are independent choices. Both start off.")
+        print(f"Publication opens or updates a draft for independent review in {PUBLICATION_REPOSITORY} "
+              "from a shareable workflow change. It requires the deployment App's Contents and Pull requests "
+              "write grants, plus Contents write on the policy repository if it has pending commits to publish.")
+        print("Installation stages changes on current shared upstream and replays local edits. "
+              "When required behavior verification is missing or fails, Field Service saves the snapshot "
+              "and pauses with the installed version intact.")
+        for direction, label in (("upstream", "Publish Field Service drafts to shared upstream"),
+                                 ("downstream", "Install Field Service updates here")):
             if direction in requested:
                 continue
             settings[direction] = ask(label + " (yes/no)", "yes" if settings[direction] else "no",
@@ -744,6 +759,52 @@ def yes_no(value):
     if value.lower() not in ("yes", "no"):
         raise ValueError("Answer yes or no.")
     return value.lower() == "yes"
+
+
+class ProjectPublicationCancelled(Exception):
+    pass
+
+
+def review_project_workflow(home, checkout, *, interactive):
+    urls = {}
+    for key in ("url", "pushurl"):
+        result = project_git(checkout, "config", "--null", "--get-all", f"remote.origin.{key}", check=False)
+        if result.returncode not in (0, 1):
+            raise ValueError("Could not read the project workflow's Git origin.")
+        urls[key] = result.stdout.split("\0")[:-1]
+    origin = urls["url"]
+    push = urls["pushurl"]
+    repository = None
+    if origin or push:
+        try:
+            if len(origin) != 1 or len(push) > 1:
+                raise ValueError
+            repository = github_repo(origin[0])
+            if push and github_repo(push[0]) != repository:
+                raise ValueError
+        except ValueError:
+            raise ValueError("Use one credential-free GitHub repository for the policy checkout's fetch and push.") from None
+
+    branch = installation_branch(home)
+    if project_branch(checkout):
+        starting = f"{current_branch(checkout)} (existing installation checkout)"
+    else:
+        starting = branch_name(current_branch(checkout))
+    policy = f"GitHub {repository}" if repository else f"local Git at {checkout}"
+    print(f"Project workflow policy repository — {policy}")
+    print(f"Starting branch — {starting}")
+    print(f"Installation branch — {branch}")
+    print(f"The shared workflow comes from {PUBLICATION_REPOSITORY}. "
+          "Cards use the code repositories and branches listed in the policy checkout's repositories.yaml.")
+    print("Setup commits missing policy defaults on the installation branch. "
+          "The optional App wizard can commit public App settings there too.")
+    if repository:
+        print(f"Setup can push any pending commits to {branch} in {repository}. "
+              "Git uses its existing bootstrap credentials before the deployment App is set up.")
+        if interactive and not ask("Allow setup to sync and publish this policy branch (yes/no)", "no", yes_no):
+            raise ProjectPublicationCancelled
+    else:
+        print("The policy commits stay local. Setup makes no project push.")
 
 
 def prepare_workflow_branch(home, checkout):
@@ -817,10 +878,14 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
                 return
             if installed and installed != revision(TEMPLATE):
                 raise ValueError("Field Service has pending workflow changes. Apply them downstream before rerunning setup.")
-            if args is not None and registered_repository(home) is None:
+            current_checkout = registered_repository(home)
+            if args is not None and current_checkout is None:
                 workprompts, _ = select_project_workflow(args, root, interactive=not non_interactive)
             elif supplied_repo:
                 raise ValueError("Repository and branch flags are for fresh init. Existing deployments keep their workflow.")
+            project = current_checkout or workprompts
+            if project is not None:
+                review_project_workflow(home, project, interactive=not non_interactive)
             if workprompts is not None:
                 write_runtime_text(pending, "pending\n")
             env = check_prerequisites(root)
@@ -901,17 +966,18 @@ def select_project_workflow(args, root, *, interactive):
     source, branch = args.workflow_repo, args.workflow_branch
     if interactive:
         if source is None:
-            source = ask("Project workflow repository (GitHub owner/repo or URL, Enter for local Git)", "",
+            print("Choose where this installation gets its project policy, prompts, and memory. "
+                  "Cards get their code targets from that policy checkout's repositories.yaml.")
+            source = ask("Project workflow policy repository (GitHub owner/repo or URL, Enter for local Git)", "",
                          lambda value: github_clone_url(value) if value else "")
         if branch is None:
-            branch = ask("Project workflow starting branch", "main", branch_name)
+            branch = ask("Policy starting branch", "main", branch_name)
     if source is None:
         raise ValueError("Unattended setup requires --workflow-repo (give an empty value for local Git)")
     branch = branch_name(branch or "main")
     destination = workprompts_destination(root, TEMPLATE)
     if destination.is_dir() and project_branch(destination):
-        if source:
-            validate_download_checkout(destination, github_clone_url(source))
+        destination_state(destination, github_clone_url(source) if source else None)
     else:
         acquire_workprompts(destination, source or None, branch)
     return destination, branch
@@ -973,6 +1039,9 @@ def main(argv=None):
             parser.error("Field Service directions can only be enabled during init")
         install(root, args.mode, not interactive, field_service=requested,
                 approve_command=args.approve_command, args=args)
+    except ProjectPublicationCancelled:
+        print("Installation cancelled before publishing the project workflow.", file=sys.stderr)
+        return 1
     except (EOFError, KeyboardInterrupt):
         print("\nInstallation cancelled.", file=sys.stderr)
         return 1

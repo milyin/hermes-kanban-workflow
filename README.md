@@ -10,7 +10,7 @@ From an interactive terminal, run:
 curl -fsSL https://raw.githubusercontent.com/milyin/hermes-kanban-workflow/main/bootstrap.sh | bash
 ```
 
-Choose an installation directory, then enter a GitHub repository for the project workflow or press Enter to start with local Git. The starting branch defaults to `main`. Setup creates a dedicated branch for the installation and pushes it if the project workflow has a GitHub remote.
+Choose an installation directory, then enter a GitHub repository for project policy or press Enter to start with local Git. The starting branch defaults to `main`. Guided setup names the repository and installation branch and asks for permission before publishing it.
 
 For terminal-free initialization, pass `--non-interactive --parent DIRECTORY --workflow-repo ''` to the bootstrap to start with local Git. [Unattended initialization and sign-in](INSTALLATION.md#initialize-without-a-terminal)
 
@@ -34,7 +34,7 @@ For disposable development installations, use the [native Hermes fixture](doc/HE
 
 Project setup registers one Hermes cron job that runs the schedule proxy every five minutes. It loads the template and project `cron.yaml` files. By default, the Architect plans daily, the Coordinator reconciles issues with cards four times a day and checks for stalled work and release tasks every ten minutes, and the four shipped profiles review memory daily. Additional Hermes profiles can join the schedule through the project configuration. Run `hermes gateway run` from the project shell to process the schedule.
 
-During setup, enable either Field Service direction independently. **Upstream** captures local edits to managed workflow files and uses the `field_service` profile to explain them in a draft PR. **Downstream** merges upstream changes with local edits and refreshes the installed workflow. Both directions start disabled. The schedule proxy runs maintenance automatically, and `./update.sh` runs it on demand. [Field Service setup](doc/PROJECT.md#maintain-the-installed-workflow)
+During setup, enable either Field Service direction independently. **Upstream** can publish shareable workflow edits as a draft PR in this shared repository. **Downstream** stages the local changes on current upstream and requires behavior verification before installing an update that involves local changes. If required verification is missing or fails, the installation stays at its current version. Both directions start disabled. The schedule proxy runs maintenance automatically, and `./update.sh` runs it on demand. [Field Service setup](doc/PROJECT.md#maintain-the-installed-workflow)
 
 Run `./session.sh WORKER CARD_ID` from the installation directory. For Codex, view a live or saved transcript and pass `--take` for exclusive interactive control. For Copilot, the command displays the most recent final response. Pass `--take` to resume the saved Copilot conversation in a terminal after the worker exits. Pass `--board BOARD` to select a different board.
 

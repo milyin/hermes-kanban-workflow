@@ -49,8 +49,12 @@ def require_branch(repo, branch):
         raise ValueError(f"Switch the project workflow checkout to its installation branch {branch}")
 
 
+def installation_branch(home):
+    return f"hermes-project/{installation_id(home)}"
+
+
 def configure_branch(repo, home):
-    branch = f"hermes-project/{installation_id(home)}"
+    branch = installation_branch(home)
     recorded = project_branch(repo)
     if recorded:
         if recorded != branch:
