@@ -84,7 +84,7 @@ class GitHubAppSetupTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "RSA private key") as error:
             self.setup_app(changed, key_path=invalid_key)
         self.assertNotIn("DO NOT LOG ME", str(error.exception))
-        with self.assertRaisesRegex(ValueError, "accepts app_id, slug, and repositories"):
+        with self.assertRaisesRegex(ValueError, "accepts app_id and slug"):
             self.setup_app({**changed, "private_key": str(self.source)}, key_path=self.source)
         self.assertEqual(original_settings, self.settings.read_bytes())
         self.settings.write_text('{"operator":"draft"}')

@@ -174,7 +174,7 @@ cadence after the run. The deployment gateway's logs provide details on failures
 
 ### Configure a GitHub App
 
-Interactive `init` offers optional App setup, including when you rerun it on an existing installation. The wizard records the public App ID, slug and repository settings in the project workflow checkout’s local Git history. Provision the private key separately on each host. [GitHub App setup](GITHUB_APP.md)
+Interactive `init` offers optional App setup, including when you rerun it on an existing installation. The wizard records the public App ID and slug in the project workflow checkout's Git history. Set repository access in the App's GitHub installation settings and provision the private key on each host. [GitHub App setup](GITHUB_APP.md)
 
 ## Initialize and check
 

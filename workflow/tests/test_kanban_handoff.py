@@ -66,6 +66,17 @@ class CodexModelSelectionTest(unittest.TestCase):
                                  "card-model")
 
 
+class ReportedWorkspaceTest(unittest.TestCase):
+    def test_app_identity_without_legacy_list_still_requires_managed_authentication(self):
+        args = SimpleNamespace(card="t_a1", run_id=42)
+        manifest = {"repositories": [{"url": "https://github.com/example/project.git", "base_branch": "main"}]}
+        with patch.object(github_app, "read_project_config", return_value={"app_id": "123", "slug": "app"}):
+            work = codex_runner.prepare_reported_workspace(args, Path("/workspace"), manifest, None)
+        self.assertTrue(codex_runner.saved_app_work(None, work))
+        self.assertNotIn("allowed_pr_repositories", work)
+        self.assertEqual({"example/project": ["main"]}, work["project_pr_bases"])
+
+
 @patch("codex_runner.admit_startup", lambda: nullcontext(lambda: None))
 class CompletedHandoffTest(unittest.TestCase):
     def run_completed(self, log_path, finish):

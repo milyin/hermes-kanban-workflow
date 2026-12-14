@@ -576,8 +576,10 @@ def prepare_reported_workspace(args, workspace, manifest, previous):
 
     config = read_project_config(hermes_home())
     if config is not None:
-        authorized = set(config["repositories"])
-        work["allowed_pr_repositories"] = sorted(authorized if repositories is None else authorized & repositories)
+        work["use_github_app"] = True
+        if "repositories" in config:
+            authorized = set(config["repositories"])
+            work["allowed_pr_repositories"] = sorted(authorized if repositories is None else authorized & repositories)
 
     previous = previous or {}
     reports = previous.get("reported_prs")

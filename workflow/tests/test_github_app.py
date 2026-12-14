@@ -16,7 +16,8 @@ import workprompts
 
 
 REPO = "example/component"
-CONFIG = {"app_id": "123", "slug": "example-app", "repositories": [REPO]}
+IDENTITY = {"app_id": "123", "slug": "example-app"}
+CONFIG = {**IDENTITY, "repositories": [REPO]}
 
 
 class GitHubAppTest(unittest.TestCase):
@@ -87,16 +88,27 @@ class GitHubAppTest(unittest.TestCase):
                 github_app.load_config(path)
 
     def test_requests_only_selected_repository_and_permissions(self):
-        with patch.object(github_app, "sign", return_value="jwt"), patch.object(github_app, "api", side_effect=[
-            {"slug": "example-app"},
-            {"app_slug": "example-app", "id": 8},
-            {"token": "app-token", "permissions": {"contents": "write"}},
-        ]) as api:
-            token = github_app.installation_token(CONFIG, REPO, required_permissions=("contents",))
-        self.assertEqual("app-token", token)
-        api.assert_called_with("/app/installations/8/access_tokens", "jwt", {
-            "repositories": ["component"], "permissions": {"contents": "write"},
-        })
+        for config in (CONFIG, IDENTITY):
+            with self.subTest(config=config), patch.object(github_app, "sign", return_value="jwt"), \
+                    patch.object(github_app, "api", side_effect=[
+                        {"slug": "example-app"},
+                        {"app_slug": "example-app", "id": 8},
+                        {"token": "app-token", "permissions": {"contents": "write"}},
+                    ]) as api:
+                token = github_app.installation_token(config, REPO, required_permissions=("contents",))
+                self.assertEqual("app-token", token)
+                self.assertEqual((f"/repos/{REPO}/installation", "jwt"), api.call_args_list[1].args)
+                api.assert_called_with("/app/installations/8/access_tokens", "jwt", {
+                    "repositories": ["component"], "permissions": {"contents": "write"},
+                })
+
+    def test_scoped_publication_requires_github_to_grant_repository_access(self):
+        error = github_app.GitHubError("/repos/other/repo/installation", 404)
+        with patch.object(github_app, "sign", return_value="jwt"), \
+                patch.object(github_app, "api", side_effect=[{"slug": "example-app"}, error]) as api:
+            with self.assertRaisesRegex(github_app.GitHubError, "HTTP 404"):
+                github_app.installation_token(IDENTITY, "other/repo")
+        self.assertEqual(2, api.call_count)
 
     def test_disallowed_repo_stops_before_signing(self):
         with patch.object(github_app, "sign") as sign, self.assertRaisesRegex(ValueError, "allowlist"):
@@ -114,6 +126,30 @@ class GitHubAppTest(unittest.TestCase):
                 self.assertEqual("app-token", github_app.deployment_token(config))
                 self.assertEqual((discovery, "jwt"), api.call_args_list[1].args)
                 api.assert_called_with("/app/installations/8/access_tokens", "jwt", {})
+
+    def test_default_installation_discovery_fetches_all_pages_and_skips_suspended_installs(self):
+        suspended = {"app_slug": "example-app", "id": 1, "suspended_at": "2026-01-01T00:00:00Z"}
+        active = {"app_slug": "example-app", "id": 8}
+        with patch.object(github_app, "sign", return_value="jwt"), \
+                patch.object(github_app, "api", side_effect=[
+                    {"slug": "example-app"}, [suspended] * 100, [active], {"token": "app-token"},
+                ]) as api:
+            self.assertEqual("app-token", github_app.deployment_token(IDENTITY))
+        self.assertEqual(["/app", "/app/installations?per_page=100&page=1",
+                          "/app/installations?per_page=100&page=2", "/app/installations/8/access_tokens"],
+                         [call.args[0] for call in api.call_args_list])
+
+    def test_managed_tokens_use_discovered_installations_and_honor_default_override(self):
+        example = {"app_slug": "example-app", "id": 8, "account": {"login": "Example"}}
+        other = {"app_slug": "example-app", "id": 9, "account": {"login": "Other"}}
+        for config, alternate_owner in ((IDENTITY, "other"), ({**IDENTITY, "installation_id": 9}, "example")):
+            with self.subTest(config=config), patch.object(github_app, "sign", return_value="jwt"), \
+                    patch.object(github_app, "api", side_effect=[
+                        {"slug": "example-app"}, [other, example], {"token": "default"}, {"token": "alternate"},
+                    ]) as api:
+                self.assertEqual(("default", {alternate_owner: "alternate"}), github_app.deployment_tokens(config))
+                default_id = config.get("installation_id", 8)
+                self.assertEqual(f"/app/installations/{default_id}/access_tokens", api.call_args_list[2].args[0])
 
     def test_managed_codex_receives_app_auth_for_the_installation(self):
         with patch.object(github_app, "configured", return_value=True), \

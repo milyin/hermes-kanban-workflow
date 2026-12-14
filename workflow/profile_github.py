@@ -90,7 +90,7 @@ def mint(home, repository=None):
             return github_app.installation_token(config, repository)
         if repository:
             owner = repository.split("/", 1)[0]
-            repository = next((repo for repo in config["repositories"] if repo.split("/", 1)[0].lower() == owner),
+            repository = next((repo for repo in config.get("repositories", ()) if repo.split("/", 1)[0].lower() == owner),
                               repository)
         return github_app.deployment_token(config, repository)
 
