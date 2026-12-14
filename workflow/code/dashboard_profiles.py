@@ -94,13 +94,17 @@ def main():
                     with schedule_lock(home, profile) as lease:
                         if lease is None:
                             raise Busy
-                        result = field.apply(home, args[0], json.load(sys.stdin))
+                        data = json.load(sys.stdin)
+                        if args[0] == "reconcile":
+                            result = field.prepare_reconciliation(home, data)
+                        else:
+                            result = field.apply(home, args[0], data)
         else:
             raise ValueError("Unknown profile action")
     except MergeConflict as conflict:
         result = {"status_code": 409, "error": (
             "Workflow changes conflict. Resolve or abort the conflict in the source checkout, then preview again."
-            if not conflict.aborted else "The pull conflicted and was rolled back. Reconcile the source and preview again."
+            if not conflict.aborted else "The pull conflicted. Review the incident on the Field Service page."
         )}
     except field.MaintenanceFailed as error:
         result = {"status_code": 422, "error": str(error)}
