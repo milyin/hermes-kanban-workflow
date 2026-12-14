@@ -50,6 +50,7 @@ from workspace_setup import (WORKPROMPTS_NAME, acquire_workprompts, branch_name,
 
 
 FRESH_INSTALL_PENDING = Path("kanban-workflow/fresh-install-pending")
+COPILOT_SETUP_PENDING = Path("kanban-workflow/pending-copilot-workers.json")
 APP_SETUP_COMPLETE = "pending\napp-setup-complete\n"
 ROOT_LAUNCHERS = ("env.sh", "update.sh", "session.sh", "quota.sh", "setup.sh")
 GATEWAY_DISPATCH = "dispatch_in_gateway"
@@ -596,12 +597,12 @@ def model_setup_choice(value):
     return value.lower()
 
 
-def model_settings(home, checkout, non_interactive, copilot_workers):
+def model_settings(home, checkout, non_interactive, worker_choices):
     models = {name: distribution.model for name, distribution in profile_distributions(home).items()}
     model_file = home / "kanban-workflow" / CODEX_MODEL_FILE
     saved_codex = model_file.is_file()
     codex = model_file.read_text(encoding="utf-8").strip() if saved_codex else DEFAULT_CODEX_MODEL
-    updates = dict.fromkeys(copilot_workers, ("copilot", ""))
+    updates = dict(worker_choices)
     if not non_interactive:
         installed = installed_profile_names(home)
         configured = {
@@ -624,7 +625,7 @@ def model_settings(home, checkout, non_interactive, copilot_workers):
                 models[profile] = ask(f"Hermes model for the {profile} profile", models[profile], codex_model_id)
             if not saved_codex:
                 codex = ask("Default Codex model for named workers", codex, codex_model_id)
-            if not saved_codex and not copilot_workers:
+            if not saved_codex and not updates:
                 for profile in CARD_WORKER_PROFILES:
                     path = worker_path(checkout, profile)
                     if info(path) is not None:
@@ -638,6 +639,65 @@ def model_settings(home, checkout, non_interactive, copilot_workers):
             print("Selected model and worker settings")
             show_model_plan(home, models, configured, codex, presets, updates)
     return models, codex or DEFAULT_CODEX_MODEL, [(name, *selection) for name, selection in updates.items()]
+
+
+def read_pending_workers(home):
+    path = home / COPILOT_SETUP_PENDING
+    check_parents(home, path)
+    if info(path) is None:
+        return {}, {}
+    try:
+        pending = json.loads(read_file(path)[0])
+        choices = {}
+        fingerprints = {}
+        for profile, (agent, model, fingerprint) in pending.items():
+            profile_name(profile)
+            validate_worker({"agent": agent, **({"model": model} if model != "" else {})}, path)
+            if fingerprint is not None and not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+                raise ValueError("Invalid worker preset fingerprint")
+            choices[profile] = (agent, model)
+            fingerprints[profile] = fingerprint
+        if not any(agent == "copilot" for agent, _ in choices.values()):
+            raise ValueError("No Copilot worker in the pending choices")
+    except (AttributeError, TypeError, ValueError) as error:
+        raise ValueError(f"Could not read the pending worker choices at {path}. {error}") from error
+    return choices, fingerprints
+
+
+def copilot_setup_action(value):
+    value = value.lower()
+    if value not in ("recheck", "defer"):
+        raise ValueError("Choose recheck or defer.")
+    return value
+
+
+def configure_workers(home, checkout, updates, *, non_interactive, new_only, expected):
+    from project_setup import WorkerPreflightError, save_workers
+
+    pending = home / COPILOT_SETUP_PENDING
+    explain = True
+    while True:
+        try:
+            save_workers(home, checkout, updates, new_only=new_only, expected=expected, explain=explain)
+        except WorkerPreflightError as error:
+            if non_interactive:
+                raise
+            print(error)
+            print("Fix the reported prerequisite, then recheck. "
+                  "To change setup's PATH or environment, defer and resume from a new shell.")
+            if ask("Managed Copilot setup (recheck/defer)", "", copilot_setup_action) == "recheck":
+                expected = error.fingerprints
+                explain = False
+                continue
+            choices = {profile: [agent, model, error.fingerprints[profile]] for profile, agent, model in updates}
+            write_runtime_text(pending, json.dumps(choices, indent=2) + "\n")
+            profiles = ", ".join(choices)
+            print(f"Deferred worker preset changes for {profiles}. The current presets stay in use.")
+            print("After fixing the Copilot prerequisite, run this command to resume the pending worker choices.")
+            print(f"  {init_command(home.parent)}")
+            return
+        pending.unlink(missing_ok=True)
+        return
 
 
 def check_managed_runtime(home):
@@ -974,11 +1034,18 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
         if setup:
             settings = setup_settings(home, non_interactive, pending=pending, resuming=resuming)
             approvals = desired_approvals(home)
-            models, codex_model, worker_updates = model_settings(home, checkout, non_interactive, copilot_workers)
+            choices, fingerprints = read_pending_workers(home)
+            if choices:
+                if copilot_workers:
+                    raise ValueError("Worker choices are pending. Rerun init without --copilot-worker to resume them.")
+                print(f"Resuming pending worker choices for {', '.join(choices)}.")
+            else:
+                choices = dict.fromkeys(copilot_workers, ("copilot", ""))
+            models, codex_model, worker_updates = model_settings(home, checkout, non_interactive, choices)
             if worker_updates:
-                from project_setup import save_workers
-
-                save_workers(home, checkout, worker_updates, new_only=not copilot_workers)
+                configure_workers(home, checkout, worker_updates, non_interactive=non_interactive,
+                                  new_only=not (copilot_workers or fingerprints),
+                                  expected=fingerprints if fingerprints or not non_interactive else None)
             refresh_workflow(root, env, models, codex_model, verbose=verbose)
             configure_approvals(root, approvals)
             if not settings_file.is_file() or read_dashboard_settings(settings_file) != settings:
@@ -1106,8 +1173,9 @@ def report_init_recovery(root, home, args, interactive):
     for direction in ("upstream", "downstream"):
         if getattr(args, f"enable_field_service_{direction}"):
             options.append(f"--enable-field-service-{direction}")
-    for profile in args.copilot_worker:
-        options.extend(("--copilot-worker", profile))
+    if info(home / COPILOT_SETUP_PENDING) is None:
+        for profile in args.copilot_worker:
+            options.extend(("--copilot-worker", profile))
     if args.verbose:
         options.append("--verbose")
     progress(f"Fix the reported problem if needed, then run this command to resume setup.\n  {init_command(root, options)}")
