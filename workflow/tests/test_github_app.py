@@ -17,7 +17,7 @@ import workprompts
 
 REPO = "example/component"
 IDENTITY = {"app_id": "123", "slug": "example-app"}
-CONFIG = {**IDENTITY, "repositories": [REPO]}
+LEGACY_CONFIG = {**IDENTITY, "repositories": [REPO]}
 
 
 class GitHubAppTest(unittest.TestCase):
@@ -27,22 +27,22 @@ class GitHubAppTest(unittest.TestCase):
         checkout = workprompts.initialize(root / ".hermes-kanban-project-workflow")
         workprompts.register(home, checkout)
         settings = checkout / "github-app.yaml"
-        settings.write_text(json.dumps(CONFIG))
+        settings.write_text(json.dumps(LEGACY_CONFIG))
         return home, settings
 
     def test_explicit_legacy_config_remains_available_to_unbound_install(self):
         with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {"HERMES_KANBAN_HOME": temporary}):
             path = Path(temporary) / "explicit-config.json"
-            legacy = {**CONFIG, "private_key": str(path.with_suffix(".pem"))}
+            config = {**IDENTITY, "private_key": str(path.with_suffix(".pem"))}
             path.touch(mode=0o600)
-            path.write_text(json.dumps(legacy))
-            self.assertEqual(legacy, github_app.load_config(path))
+            path.write_text(json.dumps({**config, "repositories": [REPO]}))
+            self.assertEqual(config, github_app.load_config(path))
 
     def test_bound_install_does_not_fall_back_to_legacy_configs(self):
         with tempfile.TemporaryDirectory() as temporary:
             home, settings = self.set_up_bound_project(temporary)
             settings.unlink()
-            legacy = {**CONFIG, "private_key": str(home / "legacy.pem")}
+            legacy = {**LEGACY_CONFIG, "private_key": str(home / "legacy.pem")}
             deployed = home / "kanban-workflow/github-app.yaml"
             explicit = home / "explicit-config.json"
             for path in (deployed, explicit):
@@ -82,22 +82,23 @@ class GitHubAppTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "mode 0700"):
                 github_app.load_config(path)
             key.parent.chmod(0o700)
-            self.assertEqual(str(key), github_app.load_config(path)["private_key"])
+            self.assertEqual({**IDENTITY, "private_key": str(key)}, github_app.load_config(path))
             subprocess.run(["git", "init", "--quiet", "--template=", str(home.parent)], check=True)
             with self.assertRaisesRegex(ValueError, "outside Git"):
                 github_app.load_config(path)
 
     def test_requests_only_selected_repository_and_permissions(self):
-        for config in (CONFIG, IDENTITY):
+        repository = "other/component"
+        for config in (LEGACY_CONFIG, IDENTITY):
             with self.subTest(config=config), patch.object(github_app, "sign", return_value="jwt"), \
                     patch.object(github_app, "api", side_effect=[
                         {"slug": "example-app"},
                         {"app_slug": "example-app", "id": 8},
                         {"token": "app-token", "permissions": {"contents": "write"}},
                     ]) as api:
-                token = github_app.installation_token(config, REPO, required_permissions=("contents",))
+                token = github_app.installation_token(config, repository, required_permissions=("contents",))
                 self.assertEqual("app-token", token)
-                self.assertEqual((f"/repos/{REPO}/installation", "jwt"), api.call_args_list[1].args)
+                self.assertEqual((f"/repos/{repository}/installation", "jwt"), api.call_args_list[1].args)
                 api.assert_called_with("/app/installations/8/access_tokens", "jwt", {
                     "repositories": ["component"], "permissions": {"contents": "write"},
                 })
@@ -110,20 +111,21 @@ class GitHubAppTest(unittest.TestCase):
                 github_app.installation_token(IDENTITY, "other/repo")
         self.assertEqual(2, api.call_count)
 
-    def test_disallowed_repo_stops_before_signing(self):
-        with patch.object(github_app, "sign") as sign, self.assertRaisesRegex(ValueError, "allowlist"):
-            github_app.installation_token(CONFIG, "other/repo")
+    def test_invalid_repo_stops_before_signing(self):
+        with patch.object(github_app, "sign") as sign, self.assertRaisesRegex(ValueError, "owner/repo"):
+            github_app.installation_token(IDENTITY, "invalid")
         sign.assert_not_called()
 
     def test_deployment_mints_an_unrestricted_installation_token(self):
-        for config, discovery in ((CONFIG, f"/repos/{REPO}/installation"),
-                                  ({**CONFIG, "installation_id": 8}, "/app/installations/8")):
+        config = {**IDENTITY, "installation_id": 8}
+        for repository, discovery in ((REPO, f"/repos/{REPO}/installation"),
+                                      (None, "/app/installations/8")):
             with self.subTest(discovery=discovery), patch.object(github_app, "sign", return_value="jwt"), \
                     patch.object(github_app, "api", side_effect=[
                         {"slug": "example-app"}, {"app_slug": "example-app", "id": 8},
                         {"token": "app-token"},
                     ]) as api:
-                self.assertEqual("app-token", github_app.deployment_token(config))
+                self.assertEqual("app-token", github_app.deployment_token(config, repository))
                 self.assertEqual((discovery, "jwt"), api.call_args_list[1].args)
                 api.assert_called_with("/app/installations/8/access_tokens", "jwt", {})
 
@@ -134,7 +136,7 @@ class GitHubAppTest(unittest.TestCase):
                 patch.object(github_app, "api", side_effect=[
                     {"slug": "example-app"}, [suspended] * 100, [active], {"token": "app-token"},
                 ]) as api:
-            self.assertEqual("app-token", github_app.deployment_token(IDENTITY))
+            self.assertEqual("app-token", github_app.deployment_token(LEGACY_CONFIG))
         self.assertEqual(["/app", "/app/installations?per_page=100&page=1",
                           "/app/installations?per_page=100&page=2", "/app/installations/8/access_tokens"],
                          [call.args[0] for call in api.call_args_list])
@@ -153,8 +155,8 @@ class GitHubAppTest(unittest.TestCase):
 
     def test_managed_codex_receives_app_auth_for_the_installation(self):
         with patch.object(github_app, "configured", return_value=True), \
-                patch.object(github_app, "load_config", return_value=CONFIG), \
-                patch.object(github_app, "deployment_token", return_value="fixture-token"), \
+                patch.object(github_app, "load_config", return_value=IDENTITY), \
+                patch.object(github_app, "deployment_tokens", return_value=("fixture-token", {})), \
                 profile_github.codex_environment(
                     {"PATH": os.environ["PATH"], "GH_TOKEN": "personal"}, Path("/fixture"),
                     require_app=True,
@@ -170,12 +172,10 @@ class GitHubAppTest(unittest.TestCase):
         self.assertFalse(config.exists())
 
     def test_managed_codex_selects_the_installation_for_each_repository_owner(self):
-        config = {**CONFIG, "repositories": [REPO, "other/component"]}
-        responses = [{"slug": "example-app"},
-                     {"app_slug": "example-app", "id": 8, "account": {"login": "example"}},
-                     {"token": "default-fixture"}, {"app_slug": "example-app", "id": 9},
-                     {"token": "other-fixture"}]
-        with tempfile.TemporaryDirectory() as path, patch.object(profile_github, "app_config", return_value=config), \
+        installations = [{"app_slug": "example-app", "id": 8, "account": {"login": "example"}},
+                         {"app_slug": "example-app", "id": 9, "account": {"login": "other"}}]
+        responses = [{"slug": "example-app"}, installations, {"token": "default-fixture"}, {"token": "other-fixture"}]
+        with tempfile.TemporaryDirectory() as path, patch.object(profile_github, "app_config", return_value=IDENTITY), \
                 patch.object(github_app, "sign", return_value="jwt"), \
                 patch.object(github_app, "api", side_effect=responses) as api:
             binary = Path(path) / "gh"
@@ -192,8 +192,8 @@ class GitHubAppTest(unittest.TestCase):
                 self.assertEqual("other-fixture", gh("pr", "view", "https://github.com/other/component/pull/10"))
                 with patch.dict(os.environ, env):
                     self.assertEqual("other-fixture", profile_github.worker_token("other/another-granted-repo"))
-            self.assertEqual(["/app", f"/repos/{REPO}/installation", "/app/installations/8/access_tokens",
-                              "/repos/other/component/installation", "/app/installations/9/access_tokens"],
+            self.assertEqual(["/app", "/app/installations?per_page=100&page=1",
+                              "/app/installations/8/access_tokens", "/app/installations/9/access_tokens"],
                              [call.args[0] for call in api.call_args_list])
 
     def test_configured_gh_fails_before_invoking_cli_when_app_auth_fails(self):

@@ -88,10 +88,6 @@ def mint(home, repository=None):
         config = app_config(home)
         if repository and repository.casefold() == scratch_repository(home):
             return github_app.installation_token(config, repository)
-        if repository:
-            owner = repository.split("/", 1)[0]
-            repository = next((repo for repo in config.get("repositories", ()) if repo.split("/", 1)[0].lower() == owner),
-                              repository)
         return github_app.deployment_token(config, repository)
 
 

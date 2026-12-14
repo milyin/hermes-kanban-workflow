@@ -240,8 +240,8 @@ class ProjectHandoffTest(unittest.TestCase):
             worker.pop("HERMES_KANBAN_RUN_ID")
             worker["HERMES_DELEGATED_CHILD_CONTEXT"] = str(self.home)
         with patch.dict(os.environ, worker), \
-                patch.object(github_app, "load_config", return_value={"slug": "example-app", "repositories": ["example/client"]}), \
-                patch.object(github_app, "deployment_token", return_value="fixture"), \
+                patch.object(github_app, "load_config", return_value={"slug": "example-app"}), \
+                patch.object(github_app, "deployment_tokens", return_value=("fixture", {})), \
                 patch.object(codex_runner, "app_server", return_value=contextlib.nullcontext((client, None))), \
                 patch.object(codex_runner, "wait_for_handoff", return_value=False):
             code, result = self.invoke("run")
@@ -388,10 +388,10 @@ class ProjectHandoffTest(unittest.TestCase):
         client.messages = {"turn": json.dumps({"status": "ready", "summary": "Ready",
                                                 "verification": "Tests passed", "pull_requests": urls,
                                                 "artifacts": []})}
-        config = {"slug": "fixture-app", "repositories": ["example/client", "example/server"]}
+        config = {"slug": "fixture-app"}
         with patch.object(github_app, "read_project_config", return_value=config), \
                 patch.object(github_app, "load_config", return_value=config), \
-                patch.object(github_app, "deployment_token", return_value="fixture") as tokens, \
+                patch.object(github_app, "deployment_tokens", return_value=("fixture", {})) as tokens, \
                 patch.object(codex_runner, "app_server", return_value=contextlib.nullcontext((client, None))), \
                 patch.object(codex_runner, "wait_for_handoff", return_value=False):
             code, result = self.invoke("run", request_args=["--instruction-file", str(task_file)])

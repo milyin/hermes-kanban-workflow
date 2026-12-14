@@ -376,7 +376,7 @@ class RolesTest(unittest.TestCase):
                 project_app_settings(path, "example/other", slug="renamed-app")
                 role_evidence.merge_pr("example/other", "8", "squash", HEAD)
                 self.assertEqual("renamed-app", token.call_args.args[0]["slug"])
-                self.assertEqual(["example/other"], token.call_args.args[0]["repositories"])
+                self.assertNotIn("repositories", token.call_args.args[0])
                 path.unlink()
                 with self.assertRaisesRegex(ValueError, "has no github-app.yaml"):
                     role_evidence.merge_pr("example/other", "8", "squash", HEAD)

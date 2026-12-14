@@ -230,7 +230,7 @@ class ProjectPublicationConsentTest(unittest.TestCase):
 
 
 class GitHubAppWizardTest(unittest.TestCase):
-    settings = {"app_id": "123", "slug": "original-app", "repositories": ["example/workspace"]}
+    settings = {"app_id": "123", "slug": "original-app"}
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

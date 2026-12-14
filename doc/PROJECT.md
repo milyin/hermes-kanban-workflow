@@ -20,7 +20,7 @@ repositories:
 
 - `base_branch` is the project's starting PR base. `final_branch` defaults to the base branch. Both are allowed PR targets.
 - `source_url` can name a different GitHub repository to clone from. It defaults to the destination repository. A relative `path` can specify a checkout layout for tasks that need several repositories.
-- `operator`, `approvers`, and `required_checks` express automated merge authority and required verification. Configure the GitHub App's repository access separately in `github-app.yaml`.
+- `operator`, `approvers`, and `required_checks` express automated merge authority and required verification. Manage the App's repository access in its GitHub installation settings.
 - Use the source repositories' usual `AGENTS.md` for build and repository instructions. Put project-wide goals and operating rules in the project workflow repository.
 
 Cards can include their repository, PR, branch, and dependency details as part of the task. Before completing a scratch card, publish its PRs or save the deliverables as card attachments or durable links.

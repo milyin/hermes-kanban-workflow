@@ -738,16 +738,12 @@ def select_github_app(home):
 
         config = {"app_id": ask("GitHub App ID (numeric)", identity.get("app_id", ""), app_id),
                   "slug": ask("GitHub App slug (without [bot])", identity.get("slug", ""), app_slug)}
-        if config["app_id"] == identity.get("app_id"):
-            for setting in ("installation_id", "repositories"):
-                if setting in identity:
-                    config[setting] = identity[setting]
+        if config["app_id"] == identity.get("app_id") and "installation_id" in identity:
+            config["installation_id"] = identity["installation_id"]
 
         config = validate_project_config(config)
         print(f"Install the App: https://github.com/apps/{config['slug']}/installations/new")
         print("Choose the repositories the workflow needs in the App's GitHub installation settings.")
-        if "repositories" in config:
-            print("Keeping the existing repository list in github-app.yaml.")
 
     replacing = key_exists and (current is None or config["app_id"] != current["app_id"])
     if not key_exists or replacing or action == "import":

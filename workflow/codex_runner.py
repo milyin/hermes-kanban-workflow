@@ -438,6 +438,7 @@ def allowlist_block(log_path, error="", *, sandbox=None):
 
 
 def saved_app_work(thread, work):
+    # Older saved work used allowed_pr_repositories to indicate that App authentication was required.
     return bool((thread or {}).get("github_app_required") or "allowed_pr_repositories" in work
                 or work.get("use_github_app") is True or (work.get("host_publication") is True
                 and any(item.get("mode") == "pr" for item in work.get("components", []))))
@@ -562,7 +563,6 @@ def prepare_reported_workspace(args, workspace, manifest, previous):
     from github_app import read_project_config
 
     work = {"cwd": str(workspace), "repository": None}
-    repositories = None
     if manifest is not None:
         work["project_repositories"] = manifest["repositories"]
         bases = {}
@@ -572,14 +572,9 @@ def prepare_reported_workspace(args, workspace, manifest, previous):
                     branch for branch in (entry["base_branch"], entry.get("final_branch")) if branch
                 ))
         work["project_pr_bases"] = bases
-        repositories = set(bases)
 
-    config = read_project_config(hermes_home())
-    if config is not None:
+    if read_project_config(hermes_home()) is not None:
         work["use_github_app"] = True
-        if "repositories" in config:
-            authorized = set(config["repositories"])
-            work["allowed_pr_repositories"] = sorted(authorized if repositories is None else authorized & repositories)
 
     previous = previous or {}
     reports = previous.get("reported_prs")

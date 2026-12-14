@@ -67,8 +67,9 @@ def private_file(path):
 
 def validate_project_config(config):
     required = {"app_id", "slug"}
+    # Accept the obsolete repositories field while deployments migrate their saved file.
     if not isinstance(config, dict) or not required <= config.keys() <= required | {"installation_id", "repositories"}:
-        raise ValueError("Project github-app.yaml accepts app_id and slug, with optional installation_id and legacy repositories")
+        raise ValueError("Project github-app.yaml accepts app_id and slug, with optional installation_id")
     app_id = config["app_id"]
     slug = config["slug"]
     if type(app_id) not in (str, int) or not APP_ID.fullmatch(str(app_id)):
@@ -76,14 +77,6 @@ def validate_project_config(config):
     if not isinstance(slug, str) or not APP_SLUG.fullmatch(slug):
         raise ValueError("Provide the GitHub App slug for its bot identity")
     settings = {"app_id": str(app_id), "slug": slug}
-    if "repositories" in config:
-        allowed = config["repositories"]
-        if not isinstance(allowed, list) or not allowed or any(not valid_repo(repo) for repo in allowed):
-            raise ValueError("List the GitHub App repositories as owner/repo entries")
-        repositories = sorted({repo.casefold() for repo in allowed})
-        if len(repositories) != len(allowed):
-            raise ValueError("List each GitHub App repository once")
-        settings["repositories"] = repositories
     if "installation_id" in config:
         installation_id = config["installation_id"]
         if type(installation_id) not in (str, int) or not re.fullmatch(r"[1-9][0-9]*", str(installation_id)):
@@ -206,11 +199,9 @@ def load_config(path=None):
         raise ValueError(f"GitHub App configuration disappeared: {path}")
     if not isinstance(config.get("slug"), str) or not APP_SLUG.fullmatch(config["slug"]):
         raise ValueError("Configure the GitHub App slug")
-    repos = config.get("repositories")
-    if not isinstance(repos, list) or not repos or any(not valid_repo(repo) for repo in repos):
-        raise ValueError("Configure the GitHub App repository allowlist as owner/repo entries")
     if not isinstance(config.get("private_key"), str) or not Path(config["private_key"]).expanduser().is_absolute():
         raise ValueError("Configure an absolute path to the host-only GitHub App private key")
+    config.pop("repositories", None)
     return config
 
 
@@ -269,9 +260,6 @@ def api(path, bearer, payload=None, *, method=None):
 def installation_token(config, repository, *, required_permissions=("contents", "pull_requests")):
     if not valid_repo(repository):
         raise ValueError("Provide the GitHub repository as owner/repo")
-    legacy_repositories = config.get("repositories")
-    if legacy_repositories is not None and repository.casefold() not in {repo.casefold() for repo in legacy_repositories}:
-        raise ValueError("Repository is outside the GitHub App allowlist")
     jwt = deployment_jwt(config)
     installation = deployment_installation(config, jwt, repository)
     requested = dict.fromkeys(required_permissions, "write")
@@ -327,8 +315,6 @@ def deployment_installation(config, jwt, repository=None):
         path = f"/repos/{repository}/installation"
     elif installation_id is not None:
         path = f"/app/installations/{int(installation_id)}"
-    elif "repositories" in config:
-        path = f"/repos/{config['repositories'][0]}/installation"
     else:
         return min(active_installations(config, jwt), key=lambda item: item["id"])
     installation = api(path, jwt)
@@ -348,39 +334,21 @@ def deployment_token(config, repository=None):
 
 
 def deployment_tokens(config):
-    if "repositories" not in config:
-        jwt = deployment_jwt(config)
-        installations = active_installations(config, jwt)
-        installation_id = config.get("installation_id")
-        if installation_id is None:
-            installation_id = min(item["id"] for item in installations)
-        if not any(item["id"] == installation_id for item in installations):
-            raise ValueError("The configured GitHub App installation is inactive")
-        default = full_installation_token(jwt, installation_id)
-        by_owner = {
-            item["account"]["login"].lower(): full_installation_token(jwt, item["id"])
-            for item in installations if item["id"] != installation_id
-        }
-        return default, by_owner
-
-    repositories = {repo.split("/")[0].lower(): repo for repo in reversed(config["repositories"])}
-    if len(repositories) == 1 and config.get("installation_id") is None:
-        return deployment_token(config), {}
     jwt = deployment_jwt(config)
-    default = deployment_installation(config, jwt)
-    tokens = {default["id"]: full_installation_token(jwt, default["id"])}
-    default_owner = (default.get("account") or {}).get("login", "").lower()
-    if not default_owner and config.get("installation_id") is None:
-        default_owner = config["repositories"][0].split("/")[0].lower()
-    by_owner = {}
-    for owner, repo in repositories.items():
-        if owner == default_owner:
-            continue
-        installation_id = deployment_installation(config, jwt, repo)["id"]
-        if installation_id not in tokens:
-            tokens[installation_id] = full_installation_token(jwt, installation_id)
-        by_owner[owner] = tokens[installation_id]
-    return tokens[default["id"]], by_owner
+    installations = active_installations(config, jwt)
+    installation_id = config.get("installation_id")
+    if installation_id is None:
+        installation_id = min(item["id"] for item in installations)
+    else:
+        installation_id = int(installation_id)
+    if not any(item["id"] == installation_id for item in installations):
+        raise ValueError("The configured GitHub App installation is inactive")
+    default = full_installation_token(jwt, installation_id)
+    by_owner = {
+        item["account"]["login"].lower(): full_installation_token(jwt, item["id"])
+        for item in installations if item["id"] != installation_id
+    }
+    return default, by_owner
 
 
 def configured(home):

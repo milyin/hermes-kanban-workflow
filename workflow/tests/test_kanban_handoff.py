@@ -76,6 +76,21 @@ class ReportedWorkspaceTest(unittest.TestCase):
         self.assertNotIn("allowed_pr_repositories", work)
         self.assertEqual({"example/project": ["main"]}, work["project_pr_bases"])
 
+    def test_saved_repo_list_preserves_app_auth_but_project_policy_controls_pr_targets(self):
+        repository = "example/project"
+        url = f"https://github.com/{repository}/pull/1"
+        work = {"reported_prs": [], "allowed_pr_repositories": ["example/older"],
+                "project_pr_bases": {repository: ["main"]}}
+        pr = {"url": url, "headRefOid": "a" * 40, "baseRefName": "main",
+              "state": "OPEN", "isDraft": True, "body": "## Verification\nTests passed"}
+        self.assertTrue(codex_runner.saved_app_work(None, work))
+        with patch.object(kanban, "read_pr", return_value=pr) as read:
+            (link,) = kanban.reported_pr_links(None, work, [url], "Tests passed")
+            self.assertEqual(url, link["pr_url"])
+            with self.assertRaisesRegex(WorkflowError, "outside the project's approved PR repositories"):
+                kanban.reported_pr_links(None, work, ["https://github.com/example/older/pull/1"], "Tests passed")
+        read.assert_called_once_with(url, repository)
+
 
 @patch("codex_runner.admit_startup", lambda: nullcontext(lambda: None))
 class CompletedHandoffTest(unittest.TestCase):

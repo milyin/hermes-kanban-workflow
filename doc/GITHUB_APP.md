@@ -26,7 +26,7 @@ slug: example-project-app
 
 The runtime reads `github-app.yaml` when it authenticates. GitHub installations supply the account, repository access, and permissions for ordinary commands. HTTPS Git uses the remote's repository. For `gh`, use `--repo OWNER/REPO` to choose a repository explicitly, especially from outside its checkout. Managed workers can use the App's active installations by repository owner. Set the optional numeric `installation_id` as the default for commands without a repository. Otherwise the lowest active installation ID is the default. [List GitHub App installations](https://docs.github.com/en/rest/apps/apps#list-installations-for-the-authenticated-app)
 
-An existing `repositories` entry keeps its prior routing and limits for review handoff and managed publication. Its first repository in alphabetical order selects the default when `installation_id` is absent. To switch an existing deployment to GitHub installation grants for repository access, remove that entry from `github-app.yaml` and commit the change. [Project settings](PROJECT.md#edit-project-settings)
+An update removes a saved `repositories` entry from the active `github-app.yaml`. For a bound project, the update commits the removal on the project checkout and the regular project sync publishes that commit. The App ID, slug, optional installation ID, and host key are preserved. [Project settings](PROJECT.md#edit-project-settings)
 
 If you deferred the key, rerun interactive `init` and choose `import`. You can also provision it manually from a local PEM in the project shell. The installer stores imported keys in the same private host directory (mode `0700`) with file mode `0600`.
 
