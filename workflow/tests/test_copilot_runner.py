@@ -8,12 +8,14 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 import copilot_runner
 import worker
 from codex_session import WorkflowError
 from host_admission import HostResourcePressure
 from worker_sandbox import DEFAULT_POLICY
+from worker_contract import WorkerBudget, WorkerDeadline
 from workprompts import WORKPROMPTS_ROOT_FILE
 
 
@@ -423,6 +425,54 @@ print(json.dumps({{"type": "assistant.message", "data": {{"content": content}}}}
                 private_paths=(), environment=self.env, token=self.env.get("COPILOT_GITHUB_TOKEN", ""), role="developer",
                 host_mode=host_mode,
             )
+
+    def test_idle_deadline_stops_the_cli_and_resumes_saved_events(self):
+        edited = self.workspace / "edit.txt"
+        stopped = self.workspace / "stopped"
+        session_id = uuid4()
+        history = self.run_dir / "history.jsonl"
+        self.executable("copilot", f"""#!{sys.executable}
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+
+if "--version" in sys.argv:
+    print("GitHub Copilot CLI 1.0.124.")
+    raise SystemExit(0)
+session = {str(session_id)!r}
+events = Path(os.environ["COPILOT_HOME"]) / "session-state" / session / "events.jsonl"
+if "--resume=" + session in sys.argv:
+    assert "--allow-tool=shell" in sys.argv
+    assert Path({str(edited)!r}).read_text() == "saved edit"
+    assert "synthetic-token" not in events.read_text()
+    assert "[redacted]" in events.read_text()
+    print(json.dumps({{"status": "blocked", "links": None, "reason": "Resumed"}}))
+    raise SystemExit(0)
+assert "--session-id=" + session in sys.argv
+def terminate(_signum, _frame):
+    Path({str(stopped)!r}).write_text("terminated")
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, terminate)
+Path({str(edited)!r}).write_text("saved edit")
+events.parent.mkdir(parents=True)
+events.write_text(json.dumps({{"type": "session.start", "data": {{"sessionId": session}}}}) + "\\n"
+                  + json.dumps({{"type": "user.message", "data": {{"content": "synthetic-token"}}}}) + "\\n")
+while True:
+    signal.pause()
+""")
+        with (self.run_dir / "lease").open("w") as lease:
+            options = dict(policy=DEFAULT_POLICY, private_paths=(), environment=self.env, token="synthetic-token",
+                           role="developer", session_id=session_id, history=history)
+            with self.assertRaisesRegex(WorkerDeadline, "idle deadline"):
+                copilot_runner.run_copilot(self.workspace, "task", "model", self.run_dir, lease,
+                                           budget=WorkerBudget(8, 4, 0.1), **options)
+            self.assertEqual("terminated", stopped.read_text())
+            result, _ = copilot_runner.run_copilot(self.workspace, "resume", "model", self.run_dir, lease,
+                                                   budget=WorkerBudget(8, 4, 2), resume_saved=True, **options)
+            self.assertEqual("Resumed", result["reason"])
+            self.assertEqual([], list(self.run_dir.glob("copilot-*")))
 
     def test_format_correction_continues_the_isolated_session_without_shell_permission(self):
         publication = self.workspace / "published"

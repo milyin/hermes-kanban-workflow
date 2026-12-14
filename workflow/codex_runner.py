@@ -266,27 +266,35 @@ def codex_instruction(card, intake, workspace_context, thread, *, restarting=Fal
     return "\n\n".join(sections)
 
 
-def wait_for_handoff(client, initial, directory, live, *, deadline=None):
+def wait_for_handoff(client, initial, directory, live, *, budget=None):
     operator_attached = False
-
-    def bounded_timeout(default):
-        if deadline is None:
-            return default
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise WorkflowError("The managed Codex worker exhausted its execution timeout")
-        return min(default, remaining)
+    seen = set()
 
     while True:
         try:
-            client.receive(bounded_timeout(0.25))
+            event = client.receive(budget.remaining(0.25) if budget else 0.25)
         except TimeoutError:
-            pass
+            event = None
+        if budget:
+            budget.remaining()
+            if isinstance(event, dict) and event.get("method") == "item/completed":
+                params = event.get("params") or {}
+                item = params.get("item") or {}
+                item_id = item.get("id")
+                if (params.get("threadId") == live["thread_id"] and params.get("turnId") == initial
+                        and isinstance(item_id, str) and item_id not in seen
+                        and (item.get("type") == "agentMessage" and item.get("text")
+                             or item.get("type") in ("commandExecution", "fileChange", "mcpToolCall",
+                                                     "dynamicToolCall") and item.get("status") == "completed")):
+                    seen.add(item_id)
+                    budget.progress()
         if initial not in client.completed or client.active:
             continue
         with lock(directory / "join.lock"):
             with lock(directory / "operator.lock", blocking=False) as disconnected:
-                if disconnected and client.settled(timeout=bounded_timeout(45)):
+                if disconnected and client.settled(timeout=budget.remaining(45) if budget else 45):
+                    if budget:
+                        budget.remaining()
                     current = load(directory / "live.json", live)
                     operator_attached = current.get("operator_attached", False)
                     save(directory / "live.json", {**current, "accepting": False})
