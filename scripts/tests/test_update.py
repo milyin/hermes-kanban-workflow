@@ -152,6 +152,13 @@ class TemplateUpdateTest(unittest.TestCase):
         (path / "memory").write_bytes(b"preserve local memory")
         return path
 
+    def behavior_verifier(self, expected):
+        verifier = self.area / "verify-behavior"
+        checks = [f"grep -qxF -- {shlex.quote(value)} {shlex.quote(path)}" for path, value in expected.items()]
+        verifier.write_text("#!/bin/sh\nset -eu\n" + "\n".join(checks) + "\n")
+        verifier.chmod(0o700)
+        return verifier
+
     def run_update(self, *, downstream=True, publish=False, install_status=None, partial_copy=False, keep_local=(),
                    approve_command=None, proposed=None, verifier=None):
         env = dict(os.environ, UPDATE_TEST_RECEIPT=str(self.receipt))
@@ -192,7 +199,7 @@ class TemplateUpdateTest(unittest.TestCase):
             again = self.run_update(downstream=False, publish=True)
             self.assertEqual(0, again.returncode, again.stderr)
         self.assertEqual(["create"], self.requests.read_text().splitlines())
-        applied = self.run_update()
+        applied = self.run_update(verifier=self.behavior_verifier({"managed-source": "local revision"}))
         self.assertEqual(0, applied.returncode, applied.stderr)
         self.assertEqual("updated installer", self.receipt.read_text().splitlines()[0])
         self.assertEqual(self.git(self.template, "rev-parse", "HEAD"),
@@ -207,7 +214,8 @@ class TemplateUpdateTest(unittest.TestCase):
         self.assertFalse(self.receipt.exists())
         self.assertEqual("new upstream setting\n", (self.template / "managed-source").read_text())
 
-        installed = self.run_update(keep_local=("managed-source",))
+        verifier = self.behavior_verifier({"managed-source": "upstream baseline"})
+        installed = self.run_update(keep_local=("managed-source",), verifier=verifier)
         self.assertEqual(0, installed.returncode, installed.stderr)
         self.assertTrue(self.receipt.exists())
         self.assertEqual("upstream baseline\n", (self.template / "managed-source").read_text())
@@ -218,10 +226,12 @@ class TemplateUpdateTest(unittest.TestCase):
         (runtime / "managed-extra").write_text("shared workflow change\n")
         (self.source / "managed-source").write_text("new upstream source\n")
         upstream = self.commit("Update installation-specific source")
+        verifier = self.behavior_verifier({"managed-source": "only for this installation",
+                                             "managed-extra": "shared workflow change"})
         with patch.dict(os.environ, self.fake_github()):
-            result = self.run_update(publish=True, keep_local=("managed-source",))
+            result = self.run_update(publish=True, keep_local=("managed-source",), verifier=verifier)
             self.assertEqual(0, result.returncode, result.stderr)
-            repeated = self.run_update(publish=True, keep_local=("managed-source",))
+            repeated = self.run_update(publish=True, keep_local=("managed-source",), verifier=verifier)
             self.assertEqual(0, repeated.returncode, repeated.stderr)
             self.assertEqual(["create"], self.requests.read_text().splitlines())
         branch = self.git(self.template, "branch", "--show-current")
@@ -518,7 +528,8 @@ github_app.api = api
         self.git(self.template, "commit", "-m", "Local development")
         local = self.git(self.template, "rev-parse", "HEAD")
         upstream = self.next_release()
-        result = self.run_update()
+        verifier = self.behavior_verifier({"local-addition": "keep this local commit"})
+        result = self.run_update(verifier=verifier)
         self.assertEqual(0, result.returncode, result.stderr)
         branch = self.git(self.template, "branch", "--show-current")
         self.assertRegex(branch, r"^hermes-local/template-checkout-[a-f0-9]+$")
@@ -530,7 +541,7 @@ github_app.api = api
         self.assertEqual(f"origin/{branch}", self.git(self.template, "rev-parse", "--abbrev-ref", "@{upstream}"))
         self.install_version("third installer")
         upstream = self.commit("Third upstream release")
-        rerun = self.run_update()
+        rerun = self.run_update(verifier=verifier)
         self.assertEqual(0, rerun.returncode, rerun.stderr)
         self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD^"))
         saved = json.loads(self.git(self.template, "config", "--local", "--get", "hermes.templateUpstream"))
@@ -562,7 +573,8 @@ github_app.api = api
         self.assertEqual(self.old, self.git(self.template, "rev-parse", "refs/hermes/runtime-source"))
         self.assertEqual("partially refreshed runtime\n", (runtime / "managed-source").read_text())
         (runtime / "managed-extra").write_text("new operator edit while refresh was pending\n")
-        retried = self.run_update()
+        verifier = self.behavior_verifier({"managed-extra": "new operator edit while refresh was pending"})
+        retried = self.run_update(verifier=verifier)
         self.assertEqual(0, retried.returncode, retried.stderr)
         installed = self.git(self.template, "rev-parse", "HEAD")
         self.assertEqual(head, self.git(self.template, "rev-parse", "HEAD^1"))
@@ -578,7 +590,8 @@ github_app.api = api
         runtime = self.runtime(self.root)
         (runtime / "managed-source").write_text("operator runtime adaptation\n")
         upstream = self.next_release()
-        result = self.run_update()
+        verifier = self.behavior_verifier({"managed-source": "operator runtime adaptation"})
+        result = self.run_update(verifier=verifier)
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("operator runtime adaptation\n", (self.template / "managed-source").read_text())
         self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD^"))
@@ -628,7 +641,9 @@ github_app.api = api
             self.assertNotEqual(0, self.run_update().returncode)
             self.assertEqual(self.old, self.git(self.template, "rev-parse", "HEAD"))
             self.assertEqual("", self.git(self.template, "for-each-ref", "refs/hermes/runtime-source"))
-        resolved = self.run_update(keep_local=("managed-source",))
+        verifier = self.behavior_verifier({"managed-source": "operator runtime adaptation",
+                                             "managed-extra": "new related setting"})
+        resolved = self.run_update(keep_local=("managed-source",), verifier=verifier)
         self.assertEqual(0, resolved.returncode, resolved.stderr)
         self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD^"))
         self.assertEqual("operator runtime adaptation\n", (self.template / "managed-source").read_text())
@@ -639,7 +654,7 @@ github_app.api = api
         (runtime / "managed-source").write_text("operator baseline\n")
         (self.source / "managed-source").write_text("upstream revision\n")
         upstream = self.commit("Change the same line")
-        result = self.run_update()
+        result = self.run_update(verifier=self.behavior_verifier({"managed-source": "operator revision"}))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(upstream, self.git(self.template, "rev-parse", "HEAD^"))
         self.assertEqual("operator revision\n", (self.template / "managed-source").read_text())

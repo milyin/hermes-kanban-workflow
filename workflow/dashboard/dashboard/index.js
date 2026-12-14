@@ -751,10 +751,12 @@
         h(ChangedPaths, { label: "Committed source changes", data: state.local }),
         h(ChangedPaths, { label: "Installed runtime edits", data: state.runtime }),
         state.conflicts.count > 0 && h(ChangedPaths, { label: "Conflicts", data: state.conflicts }),
-        state.incident && h("div", { className: "space-y-2 rounded border p-3", "aria-label": "Field Service conflict" },
+        state.incident && h("div", { className: "space-y-2 rounded border p-3",
+          "aria-label": state.incident.verification_failed ? "Field Service verification incident" : "Field Service conflict" },
           h("p", { className: "break-all text-sm" }, "Paused reconciliation between ",
             h("code", null, state.incident.local), " and ", h("code", null, state.incident.incoming)),
-          h(ChangedPaths, { label: "Conflicting files", data: state.incident.files }),
+          h(ChangedPaths, { label: state.incident.verification_failed ? "Affected files" : "Conflicting files",
+            data: state.incident.files }),
           h("a", { className: historyLink,
             href: "https://github.com/milyin/hermes-kanban-workflow/blob/main/doc/PROJECT.md#prepare-a-verified-reconciliation" },
             "Prepare a verified reconciliation"),
@@ -770,7 +772,7 @@
               h("p", { className: "text-sm" }, "Send the conflicting managed files to the Field Service model for a proposal."),
               h("button", { type: "button", className: buttonClass, disabled: busy, onClick: reconcile },
                 "Prepare with Field Service")),
-          !state.incident.candidate && !state.incident.can_prepare &&
+          !state.incident.candidate && !state.incident.can_prepare && !state.incident.verification_failed &&
             h("p", { className: "text-sm" }, "Resolve the current source conflict or retry with the current revisions.")),
         h("div", { className: "flex gap-2" }, ["pull", "push"].map((action) =>
           h("button", { key: action, type: "button", className: buttonClass, disabled: busy || !state.allowed[action],

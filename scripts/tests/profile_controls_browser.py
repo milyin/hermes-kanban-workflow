@@ -380,6 +380,21 @@ def field_checks(browser, base, token, home, fixture):
     browser.expect("Confirm push")
     browser.click("Confirm push")
     browser.expect("Verified draft head " + head)
+
+    (home / "kanban-workflow/field-service-verify").unlink()
+    browser.click("Pull")
+    browser.expect("Confirm pull")
+    browser.click("Confirm pull")
+    browser.expect("Staged verification paused")
+    browser.expect("requires a behavior verifier")
+    incident = api()["incident"]
+    assert incident["verification_failed"] and not incident["can_prepare"]
+    assert git(source, "rev-parse", "HEAD") == candidate
+    assert git(source, "rev-parse", INSTALLED_REF) == candidate
+    assert git(source, "rev-parse", SOURCE_REF) == candidate
+    assert git(source, "rev-parse", incident["snapshot"] + "/head") == candidate
+    assert git(remote, "rev-parse", "refs/heads/hermes-local/fixture") == head
+
     put(home / "kanban-workflow/uninstalled", "fixture only\n")
     api(status=404)
     (home / "kanban-workflow/uninstalled").unlink()

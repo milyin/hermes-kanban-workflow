@@ -14,9 +14,9 @@ from project import github_repo
 from project_branches import INSTALLATION_ID
 from runtime_packages import read_file
 from runtime_sources import REVISION, _capture_changes, capture_runtime
-from template_update import (INSTALLED_REF, PENDING_REF, PUBLICATION_REPOSITORY, SOURCE_REF,
-                             MergeConflict, PublicationRefChanged, current_branch, fetch_upstream, git, git_path,
-                             import_staged, publication_tip, publish_pull_request, require_clean, revision,
+from template_update import (INSTALLED_REF, PENDING_REF, PUBLICATION_REPOSITORY, SOURCE_REF, MergeConflict,
+                             PublicationRefChanged, ReconciliationPaused, current_branch, fetch_upstream, git,
+                             git_path, import_staged, publication_tip, publish_pull_request, require_clean, revision,
                              rollback_snapshot, run_update, staged_candidate, template_lease, tree, unmerged_paths,
                              upstream_settings)
 from workprompts import registered_repository
@@ -173,8 +173,8 @@ def push(home, checkout, state, settings, upstream, captured, rules, expected_he
             with staged_candidate(checkout, head, state["baseline"], revision(checkout, saved + "/captured"),
                                   upstream, pins, saved, verifier=conflicts.verifier(home)) as (staging, tip, _):
                 head = upstream if tip == upstream else import_staged(checkout, staging, tip)
-        except MergeConflict as conflict:
-            conflicts.record(home, conflict, pins)
+        except ReconciliationPaused as pause:
+            conflicts.record(home, pause, pins)
             raise
     if (not directions(home)["upstream"] or state != snapshot(home, checkout)
             or merge_rules(registered_repository(home)) != rules):
@@ -228,8 +228,8 @@ def apply(home, action, data):
                                 expected_upstream=preview["upstream"], expected_tree=tree(checkout, captured),
                                 quiet=True, proposed=proposal, verifier=verifier, check_permissions=check_permissions,
                                 expected_snapshot=prepared["snapshot"] if prepared else None)
-        except MergeConflict as conflict:
-            conflicts.record(home, conflict, rules)
+        except ReconciliationPaused as pause:
+            conflicts.record(home, pause, rules)
             raise
         installed = revision(checkout, INSTALLED_REF)
         if status or not installed or installed != revision(checkout) or revision(checkout, PENDING_REF):

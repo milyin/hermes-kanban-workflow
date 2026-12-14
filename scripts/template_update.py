@@ -121,17 +121,26 @@ def upstream_settings(template, current_branch, installation_name, *, save=True)
     return settings
 
 
-class MergeConflict(ValueError):
-    def __init__(self, repository, target, paths, *, aborted=False):
+class ReconciliationPaused(ValueError):
+    def __init__(self, message, local, target, paths, *, captured=None, snapshot=None):
+        super().__init__(message)
         self.target = target
-        self.local = revision(repository)
+        self.local = local
         self.paths = paths
+        self.pinned_from = captured
+        self.snapshot = snapshot
+
+
+class MergeConflict(ReconciliationPaused):
+    def __init__(self, repository, target, paths, *, aborted=False):
         self.aborted = aborted
-        self.pinned_from = None
-        self.snapshot = None
         message = ("Field Service could not merge without dropping changes. The active workflow is unchanged."
                    if aborted else conflict_instructions(repository, "workflow"))
-        super().__init__(message)
+        super().__init__(message, revision(repository), target, paths)
+
+
+class StageVerificationFailed(ReconciliationPaused):
+    """A staged tree failed verification and can be repaired from its saved inputs."""
 
 
 def unmerged_paths(repository):
@@ -250,11 +259,11 @@ def commit_index(checkout, message):
     return revision(checkout)
 
 
-def verify_stage(checkout, upstream, candidate, verifier, *, local, captured, snapshot):
+def verify_stage(checkout, upstream, candidate, verifier, *, local, captured):
     if not ancestor(checkout, upstream, candidate):
         raise ValueError("The Field Service candidate is not based on the pinned upstream revision.")
     if git(checkout, "diff", "--check", upstream, candidate, "--", check=False).returncode:
-        raise ValueError(f"The staged source diff failed whitespace or conflict-marker checks. Snapshot: {snapshot}")
+        raise ValueError("The staged source diff failed whitespace or conflict-marker checks.")
     installer = checkout / "install.sh"
     if installer.is_symlink() or not installer.is_file():
         raise ValueError("The staged workflow has no regular install.sh.")
@@ -272,7 +281,7 @@ def verify_stage(checkout, upstream, candidate, verifier, *, local, captured, sn
             "PYTHONDONTWRITEBYTECODE": "1",
         })
         if result.returncode:
-            raise ValueError(f"Field Service verifier {verifier} exited {result.returncode}. Snapshot: {snapshot}")
+            raise ValueError(f"Field Service verifier {verifier} exited {result.returncode}.")
     require_clean(checkout, kind="staged workflow")
     if revision(checkout) != candidate:
         raise ValueError("The Field Service verifier changed the candidate revision.")
@@ -338,8 +347,12 @@ def staged_candidate(template, head, baseline, captured, upstream, rules, snapsh
             candidate = tip
         else:
             candidate = commit_index(checkout, "Reapply local workflow behavior on upstream")
-        verify_stage(checkout, upstream, candidate, verifier, local=head, captured=captured, snapshot=snapshot)
         remaining = set(changed_paths(checkout, upstream, candidate))
+        try:
+            verify_stage(checkout, upstream, candidate, verifier, local=head, captured=captured)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise StageVerificationFailed(f"{error} Snapshot: {snapshot}", head, upstream,
+                                          sorted(set(changed) | remaining), captured=captured, snapshot=snapshot) from error
         adapted = remaining.intersection(changed_paths(checkout, local if proposed is None else head, candidate))
         record = {"absorbed": sorted(set(changed) - remaining), "adapted": sorted(adapted),
                   "retained": sorted(remaining - adapted)}
@@ -583,7 +596,7 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
         raise ValueError("Workflow is uninstalled.")
     rules = keep_local if downstream else ()
     candidate = head
-    if (proposed is not None or captured != baseline or head != previously_installed
+    if (proposed is not None or captured != baseline or head != previously_installed or (downstream and pending)
             or not ancestor(template, upstream, head) or rules):
         snapshot = rollback_snapshot(template, head, baseline, captured, installed_ref, pending)
         if expected_snapshot is not None and snapshot != expected_snapshot:
@@ -593,11 +606,16 @@ def run_update(template, root, home, *, downstream, describe=None, keep_local=()
                               verifier=verifier, proposed=proposed) as (checkout, staged, record):
             if tree(checkout, staged) == tree(template, head) and ancestor(template, upstream, head):
                 candidate = head
-            elif staged == upstream:
-                candidate = upstream
             else:
-                candidate = import_staged(template, checkout, staged)
-            if any(record.values()):
+                candidate = staged
+            affected = sorted({path for paths in record.values() for path in paths})
+            if downstream and (candidate != previously_installed or pending) and verifier is None and affected:
+                details = ("Field Service requires a behavior verifier before installing local changes. "
+                           f"Affected paths: {', '.join(affected)}. Snapshot: {snapshot}")
+                raise StageVerificationFailed(details, head, upstream, affected, captured=captured, snapshot=snapshot)
+            if candidate != head and candidate != upstream:
+                import_staged(template, checkout, candidate)
+            if affected:
                 print(f"Field Service reconciliation {json.dumps(record, sort_keys=True)}", flush=True)
 
     ensure_upstream_current(template, remote, source, upstream)
@@ -702,10 +720,10 @@ def update(template, root, *, downstream, describe=None, keep_local=(), on_confl
                 if status == 0 and on_complete is not None:
                     on_complete()
                 return status
-            except MergeConflict as conflict:
-                print(f"Update paused: {conflict}", file=sys.stderr)
+            except ReconciliationPaused as pause:
+                print(f"Update paused: {pause}", file=sys.stderr)
                 if on_conflict is not None:
-                    on_conflict(conflict)
+                    on_conflict(pause)
                 return 1
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         if isinstance(error, subprocess.CalledProcessError) and error.stderr:

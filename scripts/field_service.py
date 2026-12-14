@@ -103,9 +103,9 @@ def merge_rules(project):
     return tuple(patterns)
 
 
-def report_conflict(home, conflict, rules):
-    incident = field_service_conflicts.record(home, conflict, rules)
-    print(f"Field Service conflict {incident[:12]}. Open Workflow → Profiles → Field Service to review it.")
+def report_pause(home, pause, rules):
+    incident = field_service_conflicts.record(home, pause, rules)
+    print(f"Field Service incident {incident[:12]}. Open Workflow → Profiles → Field Service to review it.")
 
 
 def prepare_project_publication(home, checkout, branch, head, previous):
@@ -146,7 +146,7 @@ def maintain(root, approve_command=None, *, reconcile_from=None):
         proposal = checkout, revision(checkout)
         incident = field_service_conflicts.current(home)
         if not incident or not incident.get("snapshot"):
-            raise ValueError("Run ordinary maintenance to capture the current Field Service conflict first.")
+            raise ValueError("Run ordinary maintenance to capture the current Field Service incident first.")
         expected_snapshot, expected_upstream = incident["snapshot"], incident["incoming"]
     prepare_push = partial(prepare_project_publication, home) if enabled["upstream"] else None
     publish_project = None
@@ -181,7 +181,7 @@ def maintain(root, approve_command=None, *, reconcile_from=None):
     downstream = enabled["downstream"]
     rules = merge_rules(project)
     if proposal is not None and list(rules) != incident["rules"]:
-        raise ValueError("Local retention rules changed. Run ordinary maintenance to refresh the conflict.")
+        raise ValueError("Local retention rules changed. Run ordinary maintenance to refresh the incident.")
 
     def check_permissions():
         if directions(home) != enabled or merge_rules(registered_repository(home)) != rules:
@@ -191,7 +191,7 @@ def maintain(root, approve_command=None, *, reconcile_from=None):
                     keep_local=rules, approve_command=approve_command, verifier=verifier, proposed=proposal,
                     expected_snapshot=expected_snapshot, expected_upstream=expected_upstream,
                     check_permissions=check_permissions,
-                    on_conflict=lambda conflict: report_conflict(home, conflict, rules if downstream else ()),
+                    on_conflict=lambda pause: report_pause(home, pause, rules if downstream else ()),
                     on_complete=lambda: field_service_conflicts.clear(home))
     if status == 0 and publish_project is not None:
         publish_project()

@@ -17,7 +17,7 @@ from kanban import hermes_home, lock
 from profile_history import ID, begin, dashboard_turn, finish
 from profile_names import installed_profile_names, profile_name
 from roles import fresh_role_chat, private_role_directory, schedule_lock
-from template_update import MergeConflict
+from template_update import MergeConflict, StageVerificationFailed
 
 
 def require_installed(home, profile):
@@ -106,6 +106,8 @@ def main():
             "Workflow changes conflict. Resolve or abort the conflict in the source checkout, then preview again."
             if not conflict.aborted else "The pull conflicted. Review the incident on the Field Service page."
         )}
+    except StageVerificationFailed:
+        result = {"status_code": 422, "error": "Staged verification paused. Review the incident on the Field Service page."}
     except field.MaintenanceFailed as error:
         result = {"status_code": 422, "error": str(error)}
     except PermissionError:

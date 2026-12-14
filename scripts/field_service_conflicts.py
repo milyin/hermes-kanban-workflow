@@ -13,7 +13,8 @@ from codex_session import WorkflowError
 from deployment import environment
 from field_service_settings import PROFILE
 from kanban import load, save
-from template_update import (CREDENTIAL, git, revision, staged_candidate, stage_text_resolution, text_conflict, tree)
+from template_update import (CREDENTIAL, MergeConflict, StageVerificationFailed, git, revision, staged_candidate,
+                             stage_text_resolution, text_conflict, tree)
 
 
 INCIDENT = Path("kanban-workflow/field-service/conflict.json")
@@ -43,16 +44,20 @@ def verifier(home):
     return script
 
 
-def record(home, conflict, rules):
+def record(home, pause, rules):
     incident = {
-        "local": conflict.local, "incoming": conflict.target, "captured": conflict.pinned_from,
-        "paths": sorted(set(conflict.paths)), "rules": list(rules), "aborted": conflict.aborted,
-        "snapshot": conflict.snapshot,
+        "local": pause.local, "incoming": pause.target, "captured": pause.pinned_from,
+        "paths": sorted(set(pause.paths)), "rules": list(rules),
+        "aborted": isinstance(pause, MergeConflict) and pause.aborted, "snapshot": pause.snapshot,
     }
+    if isinstance(pause, StageVerificationFailed):
+        incident["verification_failed"] = True
     incident["id"] = sha256(json.dumps(incident, sort_keys=True).encode()).hexdigest()
     existing = current(home)
-    if not existing or existing["id"] != incident["id"]:
-        save(home / INCIDENT, {**incident, "candidate": None, "problem": str(conflict)})
+    problem = str(pause)
+    if (not existing or existing["id"] != incident["id"]
+            or incident.get("verification_failed") and existing.get("problem") != problem):
+        save(home / INCIDENT, {**incident, "candidate": None, "problem": problem})
     return incident["id"]
 
 
