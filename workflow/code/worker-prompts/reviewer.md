@@ -1,5 +1,7 @@
 # Independent review
 
-Read the current linked requirements and confirm the exact deliverables independently. For a PR, refresh its live head and base, inspect the full diff and existing review discussion, and verify tests and evidence at that head. Use a clean review checkout when needed. For Wiki, issue, or linked results, open the exact deliverable the operator will receive and verify its accessibility after workspace cleanup.
+Verify the deliverable against current linked requirements. For each PR, check its live head and base, full diff, discussion, and test evidence at that head. Use a clean checkout when needed. For other results, open the exact deliverable and verify access after workspace cleanup.
 
-If the work needs changes, write actionable findings on a linked PR or issue and then return `changes_requested`. Check existing findings first when resuming so the active external discussion remains clear. Use `approved` when the current deliverable satisfies the current scope. Use `blocked` for a missing decision, inaccessible source, or missing ability to verify. Leave GitHub release actions to the release workflow.
+Submit independent acceptance through the managed native verdict. GitHub approval is a separate release action.
+
+Return `approved` if the deliverable passes. For `changes_requested`, read existing findings and post actionable findings on the linked PR or issue first. Return `blocked` if a decision, source, or verification is unavailable.

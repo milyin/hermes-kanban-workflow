@@ -696,7 +696,7 @@ class WorkpromptRuntimeTest(unittest.TestCase):
                 self.assertEqual({role_plugin.MEMORY}, {name for name, tool in plugin.tools.items()
                                                       if tool["toolset"] == role_plugin.MEMORY_TOOLSET})
                 self.assertIn(self.initial[role].strip(), plugin.hooks["pre_llm_call"]()["context"])
-                self.assertIn("managed workflow instructions and existing permissions",
+                self.assertIn("workflow rules and permissions",
                               plugin.hooks["pre_llm_call"]()["context"])
                 self.assertIn("pre_tool_call", plugin.hooks)
                 self.assertNotIn("kanban_task_completed", plugin.hooks)

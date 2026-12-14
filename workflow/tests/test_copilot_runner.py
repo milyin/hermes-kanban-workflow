@@ -395,7 +395,7 @@ if any(arg.startswith("--resume=") for arg in sys.argv):
     assert "HERMES_FIXTURE" not in os.environ
     assert "--deny-tool=shell" in sys.argv and "--allow-all-paths" not in sys.argv
     prompt = sys.argv[sys.argv.index("--prompt") + 1]
-    assert "Re-emit only the corrected JSON object" in prompt
+    assert "Return only the corrected JSON object" in prompt
     result = {{"status": "blocked", "links": None, "reason": "  Line one\\nLine two.  "}}
     content = json.dumps(result)
 else:

@@ -176,10 +176,10 @@ jobs:
         core_text = core.read_text(encoding="utf-8").strip()
         self.assertEqual([core, github], cards()["prompts"])
         self.assertTrue(cards()["prompt"].startswith(core_text + "\n\n"))
-        self.assertIn("Use `gh` directly", cards()["prompt"])
-        self.assertIn("Git over HTTPS", cards()["prompt"])
+        self.assertIn("repositories with `gh`", cards()["prompt"])
+        self.assertIn("HTTPS Git", cards()["prompt"])
         self.assertIn("GitHub App identity", cards()["prompt"])
-        self.assertIn("read it back with `gh`", cards()["prompt"])
+        self.assertIn("Verify discussion updates with `gh` readback", cards()["prompt"])
 
         config = self.project / "cron.yaml"
         source = self.project / "fixture-source.md"
@@ -204,8 +204,8 @@ jobs:
 """)
         plan = proxy_cron.effective_jobs(self.system, self.project)["strategic"]["elements"]["plan"]
         self.assertEqual("project-planner", plan["profile"])
-        self.assertIn("In the same memory update, mark the notification integrated", plan["prompt"])
-        self.assertIn("Retain its stable fact name and a compact reference to the PR and merged revision",
+        self.assertIn("In one memory update, mark it integrated", plan["prompt"])
+        self.assertIn("Keep the receipt’s stable name and PR and revision references",
                       plan["prompt"])
 
     def test_tick_deduplicates_and_runs_later_elements_after_failure(self):
@@ -216,9 +216,9 @@ jobs:
         for name, element in jobs["strategic"]["elements"].items():
             if name.endswith("-memory"):
                 self.assertIn("hermes-kanban-role:project-memory", element["prompt"])
-        self.assertIn("preserve them for the next planning pass",
+        self.assertIn("Keep pending merge receipts for planning",
                       jobs["strategic"]["elements"]["architect-memory"]["prompt"])
-        self.assertIn("read the PR and the recorded merged revision",
+        self.assertIn("read the PR and recorded merge revision",
                       jobs["strategic"]["elements"]["plan"]["prompt"])
         first = datetime(2026, 12, 4, 3, 5, tzinfo=timezone.utc).timestamp()
         launches = []

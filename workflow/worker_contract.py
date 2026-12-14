@@ -235,11 +235,9 @@ def correct_result(raw, role, retry, *, pending=None, on_deferred=None, on_corre
                 "Inspect the worker logs before requeuing."
             )
         prompt = (
-            "Re-emit only the corrected JSON object for your previous result. Preserve the outcome and reason. "
-            "Do not use tools, redo the task, or repeat any edits, tests, or external writes. "
-            "Escape line breaks inside strings and omit Markdown fences. A blocked result requires null links "
-            "and a nonempty reason. All other statuses require a null reason. Replacement links must contain "
-            "typed GitHub URLs and at least one URL.\n\n"
+            "Return only the corrected JSON object. Preserve the outcome and reason. "
+            "Do not use tools or repeat the work. For blocked, use null links and a nonempty reason. "
+            "Otherwise use null reason. Link replacements need at least one typed GitHub URL.\n\n"
             f"Validation diagnostic: {diagnostic}\nExpected schema:\n{json.dumps(result_schema(role))}"
         )
         try:
