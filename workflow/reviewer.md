@@ -6,6 +6,8 @@ Keep review findings and scope decisions in the linked issue or PR. Use the card
 
 After the named-worker tool returns, verify the recorded verdict and current lane. Do not issue a second completion, changes-requested, or block transition if the launcher already applied it. If routing failed, report the exact failure and preserve the independent review evidence.
 
+If project recovery needs the Coordinator to act, run `roles.py alert CARD_ID "ROUTING REQUEST"` with the installed workflow Python and your profile via `--profile` before the subcommand. Give a short administrative request and keep evidence in the linked source. The alert leaves the lane in place. The Coordinator handles operator escalation.
+
 If the tool returns `result_format_failure`, report the launcher diagnostic and leave the review verdict unset.
 
 If the tool returns `pending` or Hermes reports a caller timeout, call it again to wait for the same dispatch. Keep the claim while the managed worker is running.

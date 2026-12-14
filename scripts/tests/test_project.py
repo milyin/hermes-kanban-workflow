@@ -137,7 +137,6 @@ class ProjectPublicationConsentTest(unittest.TestCase):
                          "configure_native_dispatch", "protect_if_deployed", "show_next_steps"):
                 context.enter_context(patch.object(install, name))
             context.enter_context(patch.object(install, "prepare_board", return_value="default"))
-            context.enter_context(patch.object(install, "model_settings", return_value=({}, "fixture")))
             context.enter_context(patch.object(sys.stdin, "isatty", return_value=answers is not None))
             prompt = context.enter_context(patch("builtins.input", side_effect=answers or ()))
             context.enter_context(redirect_stdout(output))
@@ -518,50 +517,30 @@ class ModelSettingsTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.home = Path(temporary.name)
 
-    def test_prompts_for_codex_independently_of_shipped_profiles(self):
-        output = StringIO()
-        with patch("builtins.input", side_effect=("developer-model", "reviewer-model", "", "", "codex-model")) as prompt:
-            with redirect_stdout(output):
-                models, codex = install.model_settings(self.home, {}, False)
-        self.assertIn("A Hermes profile has its own model, skills, and memory", output.getvalue())
-        self.assertIn("Workflow jobs sent to Codex use a separate model", output.getvalue())
-        self.assertEqual([
-            "Hermes model for the developer profile [gpt-6.1-terra]: ",
-            "Hermes model for the reviewer profile [gpt-6.2-sol]: ",
-            "Hermes model for the coordinator profile [gpt-6.2-sol]: ",
-            "Hermes model for the architect profile [gpt-6.2-sol]: ",
-            "Codex agent model for workflow jobs [gpt-6.2-sol]: ",
-        ], [call.args[0] for call in prompt.call_args_list])
-        self.assertEqual({
-            "developer": "developer-model", "reviewer": "reviewer-model",
-            "coordinator": "gpt-6.2-sol", "architect": "gpt-6.2-sol",
-        }, models)
-        self.assertEqual("codex-model", codex)
-
-    def test_preserves_saved_profiles_and_codex_model(self):
+    def test_customizes_only_new_profiles_when_extending_an_installation(self):
         for role in ("developer", "reviewer", "coordinator"):
             config = self.home / "profiles" / role / "config.yaml"
             config.parent.mkdir(parents=True)
-            config.touch()
+            config.write_text("{}\n")
         model_file = self.home / "kanban-workflow" / "default-codex-model"
         model_file.parent.mkdir()
         model_file.write_text("saved-codex\n")
-        saved = {"developer": "saved-developer", "reviewer": None, "coordinator": "saved-coordinator"}
-        with patch.object(install, "profile_model", side_effect=lambda home, role, env: saved[role]):
-            with patch("builtins.input", return_value="architect-model") as prompt, redirect_stdout(StringIO()):
-                models, codex = install.model_settings(self.home, {}, False)
-        prompt.assert_called_once_with("Hermes model for the architect profile [gpt-6.2-sol]: ")
-        self.assertEqual({
-            "developer": "saved-developer", "reviewer": "gpt-6.2-sol",
-            "coordinator": "saved-coordinator", "architect": "architect-model",
-        }, models)
+        with patch("builtins.input", side_effect=("customize", "architect-model")) as prompt, redirect_stdout(StringIO()):
+            models, codex, updates = install.model_settings(self.home, self.home, False, ())
+        self.assertEqual([
+            "Model and card worker settings (keep/customize) [keep]: ",
+            "Hermes model for the architect profile [gpt-6.2-sol]: ",
+        ], [call.args[0] for call in prompt.call_args_list])
+        self.assertEqual("architect-model", models["architect"])
         self.assertEqual("saved-codex", codex)
+        self.assertEqual([], updates)
 
     def test_non_interactive_uses_model_defaults_without_prompting(self):
         output = StringIO()
         with patch("builtins.input") as prompt, redirect_stdout(output):
-            models, codex = install.model_settings(self.home, {}, True)
+            models, codex, updates = install.model_settings(self.home, self.home, True, ())
         prompt.assert_not_called()
         self.assertEqual("", output.getvalue())
         self.assertEqual({name: distribution.model for name, distribution in install.profile_distributions(self.home).items()}, models)
         self.assertEqual("gpt-6.2-sol", codex)
+        self.assertEqual([], updates)

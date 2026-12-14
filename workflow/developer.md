@@ -6,6 +6,8 @@ Use the card for assignment, routing, and blockers. Keep requirements, scope cha
 
 After the named-worker tool returns, read back the card lane and matching run event before reporting or writing another transition. A `ready` result can already have requested review. Do not repeat a handoff or block a card that has already moved on. Distinguish a verified handoff from publication; attribute remote changes only when the run evidence supports it.
 
+If project recovery needs the Coordinator to act, run `roles.py alert CARD_ID "ROUTING REQUEST"` with the installed workflow Python and your profile via `--profile` before the subcommand. Give a short administrative request and keep evidence in the linked source. The alert leaves the lane in place. The Coordinator handles operator escalation.
+
 If the tool returns `pending` or Hermes reports a caller timeout, call it again to wait for the same dispatch. Keep the claim while the managed worker is running.
 
 If the tool returns `host_resource_pressure`, end the turn. The launcher released the claim for an automatic retry.

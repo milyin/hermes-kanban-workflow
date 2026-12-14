@@ -15,7 +15,7 @@ import yaml
 from deployment import deployment_home, environment, installation_lock
 from profile_names import installed_profile_names, profile_name
 from runtime_packages import info, profile_distributions, read_file, write_atomic
-from worker_settings import AGENTS, read_worker, resolve_worker, validate_worker, worker_path
+from worker_settings import AGENTS, read_worker, resolve_worker, validate_worker, worker_launch, worker_path
 from workprompts import edit_lock, registered_repository
 
 
@@ -51,7 +51,20 @@ def show_copilot_setup():
           "restart the running gateway after active turns finish.")
 
 
-def save_workers(home, checkout, updates, *, check_only=False, host_mode=None):
+def explain_copilot_check():
+    from copilot_runner import LOGIN_TOKEN, MIN_VERSION, TOKEN_PATH
+
+    version = ".".join(map(str, MIN_VERSION))
+    print(f"Managed Copilot requires GitHub Copilot CLI {version} or later on the gateway's PATH "
+          "and administrator-managed policy. The native sandbox requires Linux user namespaces and bubblewrap.")
+    print("Copilot uses a separate login from Hermes, Codex, and GitHub App publication. "
+          "Interactive Copilot sign-in only applies to your terminal.")
+    print(f"Provide a Copilot-authorized token in .hermes-local/{TOKEN_PATH} (mode 0600) or set {LOGIN_TOKEN} "
+          "for setup and the gateway. See Set up managed Copilot in doc/PROJECT.md.")
+    print("Running the managed Copilot preflight with the selected model and worker policy.", flush=True)
+
+
+def save_workers(home, checkout, updates, *, check_only=False, host_mode=None, new_only=False):
     with edit_lock(checkout):
         changes = []
         copilot_models = set()
@@ -60,6 +73,8 @@ def save_workers(home, checkout, updates, *, check_only=False, host_mode=None):
             if profile not in eligible:
                 raise ValueError(f"Unknown Hermes profile {profile!r}")
             path = worker_path(checkout, profile)
+            if new_only and info(path) is not None:
+                raise ValueError(f"{path} was created during setup. Rerun init to review the saved settings.")
             before = read_worker(checkout, profile)
             after = dict(before)
             if agent is not None and agent != before.get("agent", "codex"):
@@ -76,33 +91,21 @@ def save_workers(home, checkout, updates, *, check_only=False, host_mode=None):
                 after["model"] = model
             validate_worker(after, path)
             if after.get("agent") == "copilot":
-                copilot_models.add((after.get("model", "auto"), after.get("host_mode", False)))
+                _, effective_model, _, use_host = worker_launch(home, after)
+                copilot_models.add((effective_model, use_host))
             elif check_only:
                 raise ValueError(f"{profile} does not use Copilot. Set --agent copilot to enable it.")
             if before != after and not check_only:
                 mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
                 changes.append((path, yaml.safe_dump(after, sort_keys=False).encode(), mode))
+        if copilot_models:
+            explain_copilot_check()
         for model, use_host in sorted(copilot_models):
             check_copilot(home, checkout, model, host_mode=use_host)
         for path, content, mode in changes:
             write_atomic(path, content, mode)
     if copilot_models:
         show_copilot_setup()
-
-
-def select_initial_workers(home, checkout, ask, yes_no):
-    profiles = [name for name in ("developer", "reviewer") if info(worker_path(checkout, name)) is None]
-    if not profiles or not ask("Customize the named workers (yes/no)", "no", yes_no):
-        return
-    updates = []
-    for profile in profiles:
-        label = f"{profile}/worker.yaml"
-        agent = ask(f"Worker for {profile} (codex/copilot)", "codex",
-                    lambda value: validate_worker({"agent": value}, label)["agent"])
-        model = ask(f"Model ID for {profile} (blank uses the worker default)", "",
-                    lambda value: validate_worker({"model": value}, label)["model"] if value else "")
-        updates.append((profile, agent, model))
-    save_workers(home, checkout, updates)
 
 
 def cron_setup(checkout, system, action):

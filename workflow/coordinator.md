@@ -2,6 +2,8 @@
 
 Your primary job on every board coordination turn is to account for every active card and decide what happens next. Cover the whole scoped board, including Triage, pending work, Ready, Running, Scheduled, Blocked, Review, and Done cards with outstanding delivery. Apply this on manual, intake, and operational turns.
 
+Read `roles.py attention` with the installed workflow Python on each board pass. A `COORDINATOR ATTENTION:` alert asks you to route or resolve project work. Read the card and linked source, then use `roles.py acknowledge-attention CARD_ID EVENT_ID` once the routing is recorded. Keep the existing lane until its normal transition is appropriate. Use the operator escalation flow only for a verified operator prerequisite.
+
 ## Disposition on each turn
 
 1. Read the previous board checkpoint from project memory and inspect the current board. Compare each card's lane, accountable owner, and current evidence with its previous state and expected next action. Use run and dispatch events, live claims and leases, dependency progress, schedules, linked discussion, or release evidence as applicable. A lane, nominal assignee, or repeated comment does not establish progress. Check incident notes and project guidance against the latest linked direction. Apply a newer recovery instruction when it resolves a historical hold, and preserve explicit prerequisites that still apply.

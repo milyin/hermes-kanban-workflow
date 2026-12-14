@@ -104,7 +104,6 @@ class CommandApprovalsTest(unittest.TestCase):
             context.enter_context(patch.object(install, "TEMPLATE", self.template))
             context.enter_context(patch.object(install, "check_prerequisites", return_value=environment(self.root)))
             context.enter_context(patch.object(install, "prepare_board", return_value="default"))
-            context.enter_context(patch.object(install, "model_settings", return_value=({}, "fixture")))
             context.enter_context(patch.object(install, "refresh_workflow", side_effect=self.refresh))
             context.enter_context(patch.object(install, "hermes", side_effect=self.hermes))
             context.enter_context(patch.object(command_approvals, "hermes", side_effect=self.hermes))
@@ -141,7 +140,8 @@ class CommandApprovalsTest(unittest.TestCase):
         self.set_allowlist("custom", [])
         self.project_approvals({"architect": [RULE, RULE], "custom": [SYNC], "reviewer": []})
         with patch.object(project_setup, "check_copilot") as check:
-            output = self.run_init([], guided_answers=["", "", "", "", "local", "yes",
+            output = self.run_init([], guided_answers=["", "", "", "", "local", "customize",
+                                                       "", "", "", "", "",
                                                        "copilot", "fixture-copilot", "", ""])
         check.assert_called_once_with(self.home, self.root / install.WORKPROMPTS_NAME, "fixture-copilot", host_mode=False)
         deployed = self.home / "kanban-workflow" / "setup.sh"
