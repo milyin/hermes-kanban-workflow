@@ -12,6 +12,7 @@ from unittest.mock import patch
 import copilot_runner
 import worker
 from codex_session import WorkflowError
+from host_admission import HostResourcePressure
 from worker_sandbox import DEFAULT_POLICY
 from workprompts import WORKPROMPTS_ROOT_FILE
 
@@ -89,6 +90,150 @@ print(json.dumps({{"status": "blocked", "links": None, "reason": "Synthetic resp
         path = self.bin / name
         path.write_text(content)
         path.chmod(0o700)
+
+    def test_retained_history_redacts_credentials_from_nested_event_values(self):
+        session_id = "3b18d03b-2291-42b7-89dc-009519cd0878"
+        config = self.run_dir / "copilot"
+        events = copilot_runner.session_events(config, session_id)
+        events.parent.mkdir(parents=True)
+        other_token = "ghp_" + "Z9" * 18
+        original = [
+            {"type": "session.start", "data": {"sessionId": session_id}},
+            {"type": "user.message", "data": {"content": f'Remember "café"\n{other_token}'}},
+            {"type": "user.message", "data": {
+                "content": 'fixture --token opaque-cli-value --api-key "synthetic key value" --token-count 7',
+            }},
+            {"type": "tool.execution_complete", "data": {"result": {
+                "auth": {"access_token": "opaque-nested-value", "clientSecret": "opaque-camel-case-value",
+                         "token_count": 7, "name": "synthetic account"},
+                "parts": ["Authorization: Bearer synthetic-opaque-value",
+                          "https://example.test/t?access_token=synthetic-query-value&line=2",
+                          'password="synthetic multiword value"', self.env["COPILOT_GITHUB_TOKEN"], 7, None],
+            }}},
+        ]
+        events.write_text("".join(json.dumps(event) + "\n" for event in original), encoding="utf-8")
+        history = self.run_dir / "history.jsonl"
+
+        copilot_runner.retain_history(config, session_id, history, self.env)
+        retained = copilot_runner.read_history(history, session_id)
+
+        self.assertEqual(original[0], retained[0])
+        self.assertEqual('Remember "café"\n[redacted]', retained[1]["data"]["content"])
+        self.assertEqual('fixture --token [redacted] --api-key "[redacted]" --token-count 7',
+                         retained[2]["data"]["content"])
+        result = retained[3]["data"]["result"]
+        self.assertEqual({"access_token": "[redacted]", "clientSecret": "[redacted]",
+                          "token_count": 7, "name": "synthetic account"}, result["auth"])
+        self.assertEqual(["Authorization: Bearer [redacted]", "https://example.test/t?access_token=[redacted]&line=2",
+                          'password="[redacted]"', "[redacted]", 7, None],
+                         result["parts"])
+
+    def test_resume_rebuilds_managed_settings_and_retains_only_redacted_events(self):
+        _, root = self.bind_policies()
+        self.policy.unlink()
+        session_id = "3b18d03b-2291-42b7-89dc-009519cd0878"
+        history = self.run_dir / "history.jsonl"
+        events = [
+            {"type": "session.start", "data": {"sessionId": session_id}},
+            {"type": "user.message", "data": {"content": "Synthetic dispatch"}},
+        ]
+        history.write_text("".join(json.dumps(event) + "\n" for event in events))
+        self.executable("copilot", f"""#!{sys.executable}
+import json
+import os
+from pathlib import Path
+import sys
+
+if "--version" in sys.argv:
+    print("GitHub Copilot CLI 1.0.124.")
+    raise SystemExit(0)
+assert "--resume={session_id}" in sys.argv
+assert "--prompt" not in sys.argv and "--allow-all" not in sys.argv
+assert "--sync-session=off" in sys.argv and "--sandbox" in sys.argv
+config = Path(os.environ["COPILOT_HOME"])
+assert json.loads((config / "config.json").read_text())["remoteExport"] is False
+sandbox = json.loads((config / "settings.json").read_text())["sandbox"]
+assert sandbox["allowBypass"] is False
+assert sandbox["userPolicy"]["filesystem"]["readwritePaths"] == [{str(self.workspace)!r}]
+assert not sandbox["userPolicy"]["network"]["allowOutbound"]
+events = config / "session-state/{session_id}/events.jsonl"
+assert "Synthetic dispatch" in events.read_text()
+with events.open("a") as log:
+    log.write(json.dumps({{"type": "assistant.message", "data": {{
+        "content": os.environ["COPILOT_GITHUB_TOKEN"] + " " + os.environ["GH_TOKEN"]
+    }}}}) + chr(10))
+(config / "credentials.json").write_text(os.environ["COPILOT_GITHUB_TOKEN"])
+""")
+        environment = {**self.env, "GH_TOKEN": "synthetic-publication-token"}
+        joins = []
+        with (self.run_dir / "lease").open("w") as lease, \
+                patch.object(sys.stdin, "isatty", return_value=True), \
+                patch.object(sys.stdout, "isatty", return_value=True), \
+                patch.object(copilot_runner, "sandbox_policy_command", side_effect=lambda command, *_: command) as mount:
+            result = copilot_runner.resume_copilot(
+                self.workspace, "model", self.run_dir, lease, policy=DEFAULT_POLICY, private_paths=(),
+                environment=environment, token=self.env["COPILOT_GITHUB_TOKEN"], host_mode=False,
+                effort=None, session_id=session_id, history=history, on_join=lambda: joins.append(True),
+            )
+        mount.assert_called_once()
+        self.assertEqual(root / "sandbox", mount.call_args.args[2])
+        self.assertEqual(0, result)
+        self.assertEqual([True], joins)
+        self.assertIn("[redacted] [redacted]", history.read_text())
+        self.assertEqual({"lease", "history.jsonl"}, {path.name for path in self.run_dir.iterdir()})
+
+    def test_deferred_correction_preserves_the_session_and_then_creates_takeover_history(self):
+        history = self.run_dir / "history.jsonl"
+        checkpoints = []
+        self.executable("copilot", f"""#!{sys.executable}
+import json
+import os
+from pathlib import Path
+import sys
+
+if "--version" in sys.argv:
+    print("GitHub Copilot CLI 1.0.124.")
+    raise SystemExit(0)
+config = Path(os.environ["COPILOT_HOME"])
+resume = next((arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--resume=")), None)
+if resume:
+    assert "--deny-tool=shell" in sys.argv
+    assert "GH_TOKEN" not in os.environ
+    events = config / "session-state" / resume / "events.jsonl"
+    assert "[redacted] [redacted]" in events.read_text()
+    print(json.dumps({{"status": "blocked", "links": None, "reason": "Corrected synthetic result"}}))
+else:
+    session = next(arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--session-id="))
+    events = config / "session-state" / session / "events.jsonl"
+    events.parent.mkdir(parents=True)
+    records = [
+        {{"type": "session.start", "data": {{"sessionId": session}}}},
+        {{"type": "user.message", "data": {{"content": "Synthetic dispatch"}}}},
+        {{"type": "assistant.message", "data": {{"content": os.environ["COPILOT_GITHUB_TOKEN"] + " " + os.environ["GH_TOKEN"]}}}},
+    ]
+    events.write_text("".join(json.dumps(record) + chr(10) for record in records))
+    print("Malformed synthetic result")
+""")
+        environment = {**self.env, "GH_TOKEN": "synthetic-publication-token"}
+        with (self.run_dir / "lease").open("w") as lease:
+            options = dict(policy=DEFAULT_POLICY, private_paths=(), environment=environment,
+                           token=self.env["COPILOT_GITHUB_TOKEN"], role="developer", history=history,
+                           save_correction=checkpoints.append)
+            pressure = HostResourcePressure({"metric": "fixture"}, {})
+            with patch.object(copilot_runner, "admit_startup",
+                              side_effect=[nullcontext(), pressure]), self.assertRaises(HostResourcePressure):
+                copilot_runner.run_copilot(self.workspace, "synthetic", "model", self.run_dir, lease, **options)
+            self.assertFalse(history.exists())
+            self.assertEqual(1, len(checkpoints))
+            (checkpoint,) = checkpoints
+            private = copilot_runner.copilot_session_path(copilot_runner.UUID(checkpoint["session_id"]), False,
+                                                           self.run_dir)
+            self.assertTrue(private.is_dir())
+            result, _ = copilot_runner.run_copilot(self.workspace, "synthetic", "model", self.run_dir, lease,
+                                                   continuation=checkpoint, **options)
+        self.assertEqual("Corrected synthetic result", result["reason"])
+        self.assertIn("[redacted] [redacted]", history.read_text())
+        self.assertFalse(private.exists())
 
     def bind_policies(self):
         root = self.root / "policies"
@@ -231,7 +376,7 @@ assert "--sandbox" not in sys.argv
 assert sys.argv[sys.argv.index("--reasoning-effort") + 1] == "max"
 assert "--output-format=json" in sys.argv
 config = Path(os.environ["COPILOT_HOME"])
-assert json.loads((config / "config.json").read_text()) == {{"trustedFolders": [str(Path.cwd())]}}
+assert json.loads((config / "config.json").read_text()) == {{"trustedFolders": [str(Path.cwd())], "remoteExport": False, "memory": False}}
 assert "--trust-folder" not in sys.argv
 settings = json.loads((config / "settings.json").read_text())
 assert settings["sandbox"]["enabled"] is False
@@ -282,7 +427,7 @@ if "--version" in sys.argv:
     print("GitHub Copilot CLI 1.0.124.")
     raise SystemExit(0)
 config = Path(os.environ["COPILOT_HOME"])
-assert json.loads((config / "config.json").read_text()) == {{"trustedFolders": [str(Path.cwd())]}}
+assert json.loads((config / "config.json").read_text()) == {{"trustedFolders": [str(Path.cwd())], "remoteExport": False, "memory": False}}
 assert Path.cwd() == config.parent / "launch"
 assert "--trust-folder" not in sys.argv
 session = config / "synthetic-session"
@@ -475,22 +620,59 @@ print(json.dumps({{"challenge": raw}}))
                                         environment={**self.env, "GH_TOKEN": "synthetic-app-token"}, token="synthetic-token")
 
     def test_copilot_output_and_diagnostics_are_redacted(self):
-        self.executable("copilot", """#!/bin/sh
-if [ "$2" = "--version" ]; then
-    echo 'GitHub Copilot CLI 1.0.124.'
-    exit 0
-fi
-printf '{"status":"blocked","links":null,"reason":"%s"}\\n' "$COPILOT_GITHUB_TOKEN"
-echo "$COPILOT_GITHUB_TOKEN" >&2
+        other_token = "github_pat_" + "Z9" * 20
+        self.executable("copilot", f"""#!{sys.executable}
+import json
+import os
+import sys
+
+if "--version" in sys.argv:
+    print("GitHub Copilot CLI 1.0.124.")
+    raise SystemExit(0)
+token = os.environ["COPILOT_GITHUB_TOKEN"]
+print(json.dumps({{"status": "blocked", "links": None, "reason": token + chr(10) + "Bearer synthetic-opaque-value"}}))
+print(token, {other_token!r}, "Authorization: Basic c3ludGhldGljCg==",
+      'fixture --token "opaque diagnostic value"', sep=chr(10), file=sys.stderr)
 """)
         with (self.run_dir / "lease").open("w") as lease:
             result, raw = copilot_runner.run_copilot(
                 self.workspace, "", "auto", self.run_dir, lease, policy=DEFAULT_POLICY,
                 private_paths=(), environment=self.env, token=self.env["COPILOT_GITHUB_TOKEN"], role="developer",
             )
-        self.assertEqual("[redacted]", result["reason"])
+        self.assertEqual("[redacted]\nBearer [redacted]", result["reason"])
         self.assertNotIn(b"synthetic-token", raw)
-        self.assertEqual("[redacted]\n", (self.run_dir / "copilot.log").read_text())
+        self.assertEqual('[redacted]\n[redacted]\nAuthorization: Basic [redacted]\nfixture --token "[redacted]"\n',
+                         (self.run_dir / "copilot.log").read_text())
+
+    def test_quoted_credentials_in_host_output_do_not_break_results(self):
+        reason = 'Denied with token: "quoted fixture value", retry later.'
+        response = json.dumps({"status": "blocked", "links": None, "reason": reason})
+        self.executable("copilot", f"""#!{sys.executable}
+import json
+import sys
+
+if "--version" in sys.argv:
+    print("GitHub Copilot CLI 1.0.124.")
+    raise SystemExit(0)
+assert not any(arg.startswith("--resume=") for arg in sys.argv)
+print(json.dumps({{"type": "assistant.message", "data": {{"content": {response!r}}}}}))
+""")
+        expected = 'Denied with token: "[redacted]", retry later.'
+        with patch.object(copilot_runner, "host_copilot_command", side_effect=lambda command, *_: command) as launch:
+            result, raw = self.run_copilot(host_mode=True)
+        launch.assert_called_once()
+        self.assertEqual(expected, result["reason"])
+        self.assertEqual(result, json.loads(raw))
+        self.assertIsInstance(raw, str)
+
+        self.policy.unlink()
+        with (self.run_dir / "lease").open("w") as lease:
+            result, raw = copilot_runner.run_copilot(
+                self.workspace, "", "auto", self.run_dir, lease, policy=None, private_paths=(),
+                environment=self.env, token=self.env["COPILOT_GITHUB_TOKEN"], role="developer",
+            )
+        self.assertEqual(expected, result["reason"])
+        self.assertEqual(result, json.loads(raw))
 
     def test_network_enabled_requires_sandbox_dependencies(self):
         policy = {**DEFAULT_POLICY, "network": {"enabled": True, "direct": True, "domains": {}}}
