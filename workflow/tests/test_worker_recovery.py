@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from comment_text import plain_comment
+import handoff_evidence
 import kanban
 import role_evidence
 import role_plugin
@@ -96,7 +97,7 @@ class WorkerDeadlineTest(unittest.TestCase):
                 release.set()
             with patch.object(role_plugin, "NAMED_WORKER_WAIT", 5):
                 self.assertEqual("ready", launcher.wait()["status"])
-            self.assertIsNone(launcher.hooks[0]("kanban_block", {"task_id": "t_a"}))
+            self.assertEqual("block", launcher.hooks[0]("kanban_block", {"task_id": "t_a"})["action"])
             launcher.launch.assert_called_once()
 
 
@@ -149,7 +150,7 @@ class DraftBlockDispatchTest(unittest.TestCase):
             stack.enter_context(patch.object(worker, "command", side_effect=native_command))
             yield db, home
 
-    def test_markdown_links_become_readable_text_in_stored_blockers(self):
+    def test_technical_blockers_never_become_card_comments(self):
         from markdown_it import MarkdownIt
 
         renderer = MarkdownIt()
@@ -180,7 +181,104 @@ class DraftBlockDispatchTest(unittest.TestCase):
                     self.assertNotIn("github.com", comment.body)
                     rendered = renderer.render(comment.body)
                     self.assertNotIn("<a ", rendered)
-                    self.assertEqual(f"<p>BLOCKED: Review {label} before retrying.</p>\n", rendered)
+                    self.assertEqual("<p>BLOCKED: Worker needs attention. Inspect the saved worker result before requeueing.</p>\n", rendered)
+
+    def test_review_waits_for_linked_report_then_retries_the_same_verdict(self):
+        for verdict in ("approved", "changes_requested"):
+            with self.subTest(verdict=verdict), self.native_board() as (db, home), ExitStack() as stack:
+                body = BODY + f"- Pull request: [Candidate](<{PR}>)\n"
+                card = board.create_task(db, title="Review a synthetic delivery", body=body, assignee="developer",
+                                         workspace_kind="scratch")
+                head, base_sha = "a" * 40, "b" * 40
+                pin = {"head": head, "base": "main", "base_sha": base_sha}
+                pr = {"url": PR, "state": "OPEN", "headRefOid": head, "baseRefName": "main", "baseRefOid": base_sha}
+                implementation = board.claim_task(db, card, expect_assignee="developer").current_run_id
+                pull = {"pr_url": PR, "head_sha": head, "base_branch": "main"}
+                self.assertTrue(board.request_review(db, card, reviewer="reviewer", summary="Synthetic handoff",
+                                                     metadata={"pull_requests": [pull]},
+                                                     expected_run_id=implementation))
+                result = {"status": verdict, "links": None, "reason": None}
+                provider = Mock(return_value=(result, json.dumps(result)))
+                publication = PR + "#issuecomment-123"
+                external = Mock(return_value="[[]]")
+                if verdict == "changes_requested":
+                    external.side_effect = WorkflowError("gh api: synthetic readback failure")
+                emitted = []
+                for key, value in {
+                    "worker_preset": Mock(return_value=("codex", "model", "Independent review", False)),
+                    "worker_sandbox_policy": Mock(return_value=None), "configured": Mock(return_value=False),
+                    "codex_environment": Mock(side_effect=lambda *_a, **_kw: nullcontext({})),
+                    "worker_workspace": Mock(return_value=home / "workspace"),
+                    "codex_turn": provider, "read_pr": Mock(return_value=pr), "emit": emitted.append, "signal": Mock(),
+                }.items():
+                    stack.enter_context(patch.object(worker, key, value))
+                stack.enter_context(patch.object(handoff_evidence, "command", external))
+
+                def dispatch():
+                    run = board.claim_review_task(db, card, expect_assignee="reviewer").current_run_id
+                    with patch.dict(os.environ, {"HERMES_KANBAN_TASK": card, "HERMES_KANBAN_BOARD": "default",
+                                                 "HERMES_KANBAN_RUN_ID": str(run)}):
+                        worker.run(SimpleNamespace(card=card, run_id=run, board="default", worker="reviewer"))
+                    return run
+
+                failed = dispatch()
+                self.assertEqual("blocked", emitted[-1]["status"])
+                self.assertTrue(emitted[-1]["evidence_pending"])
+                if verdict == "changes_requested":
+                    self.assertIn("gh api: synthetic readback failure", emitted[-1]["reason"])
+                external.side_effect = None
+                self.assertEqual("blocked", board.get_task(db, card).status)
+                self.assertFalse(any(event.kind in {"completed", "changes_requested"}
+                                     for event in board.list_events(db, card)))
+                scope = SimpleNamespace(card=card, board="default")
+                directory = worker.worker_directory(worker.card_dir(scope), "reviewer")
+                report = worker.load(directory / "reviewer-report.json")["report"]
+                checkpoint = directory / "reviewer-correction.json"
+                self.assertEqual(result, json.loads(worker.load(checkpoint)["response"]))
+                self.assertIn(report, provider.call_args.args[7])
+                technical = "Synthetic private rationale and test output"
+                comment = {"id": 123, "html_url": publication}
+
+                def published(candidate):
+                    stamp = handoff_evidence.marker(report, verdict, candidate)
+                    comment["body"] = f"## Hermes handoff {report}\n{stamp}\n\n{technical}"
+                    external.return_value = json.dumps([[], [comment]])
+
+                # Wrong-head content is present but cannot satisfy verification.
+                published({**pin, "head": "c" * 40})
+                with self.assertRaisesRegex(handoff_evidence.EvidencePending, "reviewed head and base"):
+                    handoff_evidence.verify_reports(report, verdict, card_links(body), {PR: pin}, {})
+                published(pin)
+                # The comment already exists. Readback can still fail before a later retry succeeds.
+                external.side_effect = WorkflowError("gh api: synthetic readback failure")
+                with self.assertRaisesRegex(handoff_evidence.EvidencePending, "synthetic readback failure"):
+                    handoff_evidence.verify_reports(report, verdict, card_links(body), {PR: pin}, {})
+                external.side_effect = None
+                self.assertTrue(board.unblock_task(db, card))
+                finished = dispatch()
+                self.assertNotEqual(failed, finished)
+                self.assertEqual(verdict, emitted[-1]["status"])
+                provider.assert_called_once()
+                self.assertFalse(checkpoint.exists())
+                task = board.get_task(db, card)
+                self.assertEqual("developer", task.assignee)
+                run = board.latest_run(db, card)
+                if verdict == "approved":
+                    self.assertEqual("done", task.status)
+                    self.assertEqual({PR: head}, run.metadata["approved_prs"])
+                    evidence = run.metadata["review_evidence"]
+                else:
+                    self.assertEqual("ready", task.status)
+                    receipt, = (event for event in board.list_events(db, card)
+                                if event.kind == "review_evidence_verified" and event.run_id == finished)
+                    evidence = receipt.payload
+                self.assertEqual(verdict, evidence["verdict"])
+                ref, = evidence["references"]
+                self.assertEqual((publication, pin), (ref["url"], ref["candidate"]))
+                board_text = " ".join(comment.body for comment in board.list_comments(db, card))
+                self.assertNotIn(technical, board_text)
+                self.assertNotIn("synthetic readback failure", board_text)
+                self.assertNotIn(PR, board_text)
 
     def test_not_a_draft_blocks_then_dispatches_same_card_to_same_developer(self):
         from hermes_cli import kanban_db_dispatch as dispatcher
@@ -207,7 +305,7 @@ class DraftBlockDispatchTest(unittest.TestCase):
                     patch.object(worker, "signal"), patch.object(worker, "emit"):
                 worker.run(args)
                 self.assertEqual("blocked", board.get_task(db, card).status)
-                self.assertEqual(["BLOCKED: PR #42 must be an open draft before review"],
+                self.assertEqual(["BLOCKED: Worker needs attention. Inspect the saved worker result before requeueing."],
                                  [comment.body for comment in board.list_comments(db, card)])
                 receipt = worker.card_dir(args) / "runs" / str(run) / "worker-result.json"
                 self.assertEqual({"status": "blocked", "reason": f"{PR} must be an open draft before review"},
@@ -296,7 +394,7 @@ class BoardDispositionReplayTest(unittest.TestCase):
                 ))
             self.assertTrue(held["blocked"])
             self.assertTrue(held["task"]["title"].startswith(roles.MARKER))
-            self.assertIn("Verify access and return this card", board.list_comments(db, operator_hold)[-1].body)
+            self.assertIn(roles.OPERATOR_REQUIRED, board.list_comments(db, operator_hold)[-1].body)
             healthy_row = f"{healthy} | scheduled | developer | event {healthy_event.id} | wake {wake_at}"
             stalled_row = f"{stalled} | ready | developer | event {stalled_event.id} | claim by {claim_by}"
             claimed_row = f"{claimed} | ready | developer | event {claimed_event.id} | claim by {claim_by}"
@@ -515,7 +613,7 @@ class LatePublicationTest(unittest.TestCase):
                                                             expected_run_id=run_args.run_id))
 
             pr = {"url": PR, "state": "OPEN", "headRefOid": head, "baseRefName": "main",
-                  "headRefName": "synthetic", "headRepository": {"nameWithOwner": "example/service"},
+                  "baseRefOid": "f" * 40, "headRefName": "synthetic", "headRepository": {"nameWithOwner": "example/service"},
                   "isDraft": True, "body": "## Verification\nSynthetic tests passed.\n"}
             result = {"status": "ready", "reason": None,
                       "links": {**card_links(BODY), "pull_requests": [PR]}}
@@ -558,6 +656,8 @@ class LatePublicationTest(unittest.TestCase):
                 "wait_for_handoff": wait_for_synthetic_turn, "emit": emitted.append,
                 "app_server": lambda *_, **__: nullcontext((client, home / "socket")),
                 "read_pr": lambda *_, **__: pr, "signal": Mock(),
+                "verify_reports": lambda *_, **__: [{"source": PR, "url": PR + "#issuecomment-1",
+                    "sha256": "e" * 64, "candidate": {"head": head, "base": "main", "base_sha": "f" * 40}}],
             }.items():
                 stack.enter_context(patch.object(worker, name, value))
             stack.enter_context(patch("kanban.read_pr", return_value=pr))
@@ -638,6 +738,9 @@ class LatePublicationTest(unittest.TestCase):
                         self.assertEqual(newer, board.get_task(db, card).current_run_id)
                         self.assertTrue(board.reclaim_task(db, card, reason="Settle synthetic newer claim"))
                     worker.queue_recovery(args)
+                    worker.queue_recovery(args)
+                    self.assertEqual(1, sum(event.kind == "worker_handoff_recovery"
+                                            for event in board.list_events(db, card)))
                 if scenario in {"settled", "moved"}:
                     self.assertTrue(board.unblock_task(db, card))
                 if scenario == "moved":
@@ -666,7 +769,7 @@ class LatePublicationTest(unittest.TestCase):
             self.assertIsNone(board.claim_review_task(db, card, expect_assignee="developer"))
             reviewer = board.claim_review_task(db, card, expect_assignee="reviewer")
             self.assertIsNotNone(reviewer)
-            self.assertEqual({PR: head}, worker.review_receipt(show(args)))
+            self.assertEqual({PR: {"head": head, "base": "main"}}, worker.review_receipt(show(args)))
             review = SimpleNamespace(card=card, run_id=reviewer.current_run_id, board="test", worker="reviewer")
             client.messages = {"turn": '{"status":"approved","links":null,"reason":null}'}
             with patch.dict(os.environ, {"HERMES_KANBAN_RUN_ID": str(review.run_id)}), \
@@ -708,7 +811,8 @@ class LatePublicationTest(unittest.TestCase):
         invalidation = [event for event in board.list_events(db, args.card)
                         if event.kind == "worker_handoff_superseded"]
         self.assertEqual(1, len(invalidation))
-        self.assertEqual(decision, invalidation[0].payload["reason"])
+        self.assertNotIn("reason", invalidation[0].payload)
+        self.assertEqual(decision, kanban.load(receipt.with_name("worker-supersession.json"))["reason"])
         self.assertEqual("coordinator", invalidation[0].payload["actor"])
         self.assertEqual(args.run_id, invalidation[0].payload["source_run"])
         self.assertEqual([publication], invalidation[0].payload["pull_requests"])

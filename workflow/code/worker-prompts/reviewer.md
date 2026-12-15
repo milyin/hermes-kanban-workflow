@@ -1,7 +1,5 @@
 # Independent review
 
-Verify the deliverable against current linked requirements. For each PR, check its live head and base, full diff, discussion, and test evidence at that head. Use a clean checkout when needed. For other results, open the exact deliverable and verify access after workspace cleanup.
+Check the full diff and test evidence for each PR’s live head and base against the linked requirements. Verify that other deliverables are accessible after workspace cleanup.
 
-Submit independent acceptance through the managed native verdict. GitHub approval is a separate release action.
-
-Return `approved` if the deliverable passes. For `changes_requested`, read existing findings and post actionable findings on the linked PR or issue first. Return `blocked` if a decision, source, or verification is unavailable.
+Give actionable findings. Submit the technical verdict through the managed result. GitHub approval is a separate release action.

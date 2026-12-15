@@ -192,7 +192,7 @@ class WorkerRunTest(unittest.TestCase):
                                     configured=Mock(return_value=False), private_paths=Mock(return_value=()),
                                     launch_configuration=Mock(return_value=("profile", ())),
                                     worker_sandbox_policy=Mock(return_value=None),
-                                    candidate_heads=Mock(return_value={}), update_links=Mock(),
+                                    review_candidates=Mock(return_value={}), update_links=Mock(),
                                     board_command=Mock(), emit=Mock()), \
                         patch.object(worker, "codex_environment", return_value=nullcontext({})), \
                         patch.object(worker, "app_server", return_value=nullcontext((client, root / "socket"))), \
@@ -206,7 +206,9 @@ class WorkerRunTest(unittest.TestCase):
                         self.assertEqual(blocker, receipt["reason"])
                     else:
                         self.assertIn("Worker result format failure", receipt["reason"])
-                    worker.board_command.assert_called_once_with(args, "block", "--", args.card, receipt["reason"])
+                    worker.board_command.assert_called_once_with(
+                        args, "block", "--", args.card,
+                        "Worker needs attention. Inspect the saved worker result before requeueing.")
                     worker.update_links.assert_not_called()
                     self.assertEqual([receipt, receipt], [call.args[0] for call in worker.emit.call_args_list])
                     with history(root) as db:

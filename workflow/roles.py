@@ -16,7 +16,6 @@ from websockets.exceptions import WebSocketException
 
 from board_settings import board_settings
 from codex_session import WorkflowError
-from comment_text import plain_comment
 from deployment import board_database, configured_board
 from github_signature import model_id, signing_instructions
 from kanban import (CARD_PATTERN, SESSION_RESTART, board_comment, board_event, board_write, card_dir,
@@ -48,6 +47,12 @@ BOARD_ACTIONS = {"project", "document", "list", "show", "attachments",
                  "attention", "alert", "acknowledge-attention"}
 MARKER = "NEEDS YOU: "
 ATTENTION = "COORDINATOR ATTENTION: "
+ATTENTION_REASONS = {
+    "routing": "Check the latest routing receipt.",
+    "publication": "Check linked publication and the saved worker result.",
+    "review": "Check the linked review evidence and verdict.",
+}
+OPERATOR_REQUIRED = "Operator action required. See the linked source."
 
 
 def installation_root():
@@ -183,9 +188,8 @@ def escalate(args):
             if (task["status"] not in {"triage", "todo", "ready", "scheduled", "blocked", "review"}
                     or task["claim_lock"] or task["current_run_id"] is not None):
                 raise WorkflowError("Escalation requires a settled, unfinished card")
-            message = plain_comment(f"{MARKER}{args.question}\n\nRecommendation: {args.recommendation}"
-                                    f"\n\nAfter your reply: {args.after_reply}")
-            hold_card(db, args.card, task, args.question)
+            message = MARKER + OPERATOR_REQUIRED
+            hold_card(db, args.card, task, OPERATOR_REQUIRED)
             updated_title = title if marked else MARKER + title
             last = db.execute(
                 "SELECT body FROM task_comments WHERE task_id = ? AND body LIKE ? ORDER BY id DESC LIMIT 1",
@@ -232,9 +236,9 @@ def coordinator_attention(args):
             board_event(db, args.card, "coordinator_attention_acknowledged",
                         {"actor": actor, "event_id": args.event_id})
             return {"status": "acknowledged", "card": args.card}
-        text = plain_comment(args.text.strip()).strip()
-        if not text:
-            raise WorkflowError("Describe what the Coordinator needs to handle")
+        text = ATTENTION_REASONS.get(args.text)
+        if text is None:
+            raise WorkflowError("Choose routing, publication, or review. Record details in the linked source.")
         task = db.execute("SELECT status FROM tasks WHERE id = ?", (args.card,)).fetchone()
         if task is None or task["status"] == "archived":
             raise WorkflowError("Select an active project card")
@@ -246,17 +250,24 @@ def coordinator_attention(args):
         return {"status": "recorded", "card": args.card}
 
 
-def create(args):
-    from worker_contract import card_links
+def administrative_body(body):
+    from worker_contract import card_link_section, replace_card_links
 
+    start, end, links = card_link_section(body)
+    if body[:start].strip() or body[end:].strip():
+        raise WorkflowError("Keep the card body to typed Worker links. Put purpose in the short title and details in the linked source.")
+    return replace_card_links(body, links, links, canonical=True)
+
+
+def create(args):
     if not args.title.strip() or not args.body.strip() or not args.key.strip():
-        raise WorkflowError("Specify a title, an actionable body and a stable idempotency key")
-    card_links(args.body)
+        raise WorkflowError("Specify a title, typed Worker links and a stable idempotency key")
+    body = administrative_body(args.body)
     if args.title.strip().startswith(MARKER):
         raise WorkflowError("File a card for dispatch only after the operator hold is resolved")
     flags = ["--workspace", "scratch", "--assignee", DEFAULT_IMPLEMENTER, "--completion-contract", "local-only",
              "--created-by", args.profile or "default",
-             "--idempotency-key", args.key, "--priority", str(args.priority), "--body=" + args.body]
+             "--idempotency-key", args.key, "--priority", str(args.priority), "--body=" + body]
     for parent in args.parent:
         show(parent)
         flags.extend(("--parent", parent))
@@ -299,7 +310,8 @@ def board_action(args):
         if latest:
             directory = hermes_home() / "kanban-workflow" / "cards" / policy()["board"] / args.card
             try:
-                result = load(directory / "runs" / str(latest["id"]) / "result.json", {})
+                run = directory / "runs" / str(latest["id"])
+                result = load(run / "worker-result.json") or load(run / "result.json", {})
             except (OSError, ValueError):
                 result = {"status": "blocked", "reason": "The saved launcher result is unreadable."}
             if result.get("status") == "blocked":
@@ -312,8 +324,7 @@ def board_action(args):
     if action == "attachments":
         return json.loads(kanban("attachments", "--json", "--", args.card))
     if action == "comment":
-        kanban("comment", "--author", args.profile or "operator", "--", args.card, plain_comment(args.text))
-        return show(args.card)["comments"][-1]
+        raise WorkflowError("Publish discussion in the linked source. Use roles.py alert for Coordinator routing.")
     if action == "link":
         kanban("link", "--", args.parent, args.card)
         return show(args.card)["parents"]
@@ -322,16 +333,21 @@ def board_action(args):
             raise WorkflowError("Wait for the current worker to settle before reassigning")
         kanban("assign", "--", args.card, args.assignee)
     elif action == "edit":
+        if args.body is not None:
+            args.body = administrative_body(args.body)
         fields = [f"--{name}={getattr(args, name)}" for name in ("title", "body", "priority")
                   if getattr(args, name) is not None]
         if not fields:
             raise WorkflowError("Supply the card fields to edit")
         kanban("edit", *fields, "--", args.card)
     elif action == "unblock":
-        kanban("unblock", "--reason=" + plain_comment(args.reason), "--", args.card)
+        kanban("unblock", "--", args.card)
         if show(args.card)["task"]["title"].startswith(MARKER):
             args.action = "clear-escalation"
             escalate(args)
+    elif action == "schedule":
+        deadline = (f"--until={args.until}",) if args.until else ()
+        kanban("schedule", *deadline, "--", args.card)
     elif action == "reopen-review":
         card = show(args.card)
         if card["task"]["status"] != "review":
@@ -339,13 +355,13 @@ def board_action(args):
         implementer = implementation_handoff(card).get("profile")
         if not implementer:
             raise WorkflowError("The card has no recorded implementer to resume")
-        kanban("reopen-review", "--reason=" + plain_comment(args.reason), "--", args.card)
+        kanban("reopen-review", "--reason=Returned for rework in the linked source.", "--", args.card)
         task = show(args.card)["task"]
         if task["status"] not in {"ready", "todo"} or task["assignee"] != implementer:
             raise WorkflowError("Hermes did not restore the card to its implementer; verify routing before dispatch")
         return task
     else:
-        kanban(action, "--", args.card, plain_comment(args.reason))
+        kanban(action, "--", args.card)
     return show(args.card)["task"]
 
 
@@ -566,7 +582,7 @@ def parser():
         elif action == "document":
             p.add_argument("path")
         elif action in {"comment", "alert"}:
-            p.add_argument("text")
+            p.add_argument("text", choices=ATTENTION_REASONS if action == "alert" else None)
         elif action == "acknowledge-attention":
             p.add_argument("event_id", type=int)
         elif action == "assign":
@@ -577,12 +593,15 @@ def parser():
             p.add_argument("--priority", type=int)
         elif action == "link":
             p.add_argument("parent", type=card_id)
-        elif action in {"promote", "schedule", "unblock", "reopen-review", "restart-session"}:
+        elif action == "restart-session":
             p.add_argument("reason")
+        elif action in {"promote", "schedule", "unblock", "reopen-review"}:
+            p.add_argument("reason", nargs="?", help=argparse.SUPPRESS)
+            if action == "schedule":
+                p.add_argument("--until", help="ISO 8601 wake time")
         elif action == "escalate":
-            p.add_argument("question", help="Decision or action needed from the operator")
-            p.add_argument("recommendation", help="Recommended action and why it is needed")
-            p.add_argument("after_reply", help="Work that resumes after the operator acts")
+            for legacy_argument in ("question", "recommendation", "after_reply"):
+                p.add_argument(legacy_argument, nargs="?", help=argparse.SUPPRESS)
         elif action == "create":
             from worker_contract import LABELS
 

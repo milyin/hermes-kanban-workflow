@@ -13,12 +13,6 @@ import subprocess
 import sys
 from threading import Lock, Thread
 
-if __package__:
-    from .comment_text import plain_comment
-else:
-    from comment_text import plain_comment
-
-
 # Return before Hermes's default 420-second tool deadline. The subprocess
 # retains its original run identity and manages Codex termination.
 NAMED_WORKER_WAIT = 390
@@ -59,8 +53,8 @@ def reopen_reviewed_card(verification, *, actor="workflow"):
                 "WHERE id = ?",
                 (status, implementer, card),
             )
-            reason = verification["reason"]
-            board.add_comment(conn, card, actor, plain_comment(reason))
+            reason = "Returned to the recorded implementer for fresh review."
+            board.add_comment(conn, card, actor, reason)
             board._append_event(conn, card, "status", {"status": status, "reason": reason})
             decision = verification["review_decision"]
             board._append_event(conn, card, "review_reopened", {"status": status, "implementer": implementer,
@@ -95,9 +89,8 @@ def requeue_session_restart(verification, *, actor="workflow"):
         if current is None or current.status not in {"ready", "todo"} or current.assignee != assignee:
             raise ValueError("Hermes could not return the card to its implementer's dispatch queue")
         if moved or verification["first_request"]:
-            note = verification["reason"] if evidence else (f"Recovering the Codex session for run {run.id}. "
-                   f"{verification['reason']}\n\nStart a fresh session using the current Worker links and existing checkout.")
-            board.add_comment(conn, card, actor, plain_comment(note))
+            note = "Evidence-only retry queued." if evidence else "Worker session restart queued."
+            board.add_comment(conn, card, actor, note)
         result = {"status": current.status, "card": card}
         if evidence:
             result["run_mode"] = "evidence-only"
@@ -169,7 +162,10 @@ def register(context):
             result = {"status": "blocked", "reason": "The workflow did not return valid project context"}
         if result.get("status") == "blocked":
             return {"action": "block", "message": f"Could not load the {profile} project context. {result['reason']}"}
-        context_text = result.get("context") or ""
+        context_text = (
+            "Use Kanban only for routing. Read and record task information in the linked sources.\n\n"
+            + (result.get("context") or "")
+        )
         if entry and re.fullmatch(r"[0-9a-f]{32}", entry):
             context_text += (f"\n\nWorkflow turn reference {entry}. If an external report is required, check for "
                              f"the heading '## Workflow turn {entry}' before publishing under it. Preserve earlier "
@@ -280,65 +276,20 @@ def register(context):
                           "description": "Run and route the named worker for this dispatched card only.",
                           "parameters": {"type": "object", "properties": {}, "additionalProperties": False}})
 
-    def protect_pending_worker(tool_name="", args=None, **_):
-        if tool_name != "kanban_block" or not can_run_named_worker():
-            return
-        card = dispatcher_task()
-        board = os.environ.get("HERMES_KANBAN_BOARD", "")
-        run = os.environ.get("HERMES_KANBAN_RUN_ID", "")
-        arguments = args or {}
-        if arguments.get("task_id") not in (None, card) or arguments.get("board") not in (None, board):
-            return
-        with named_workers_lock:
-            future = named_workers.get((board, card, run))
-        if future is not None and not future.done():
-            return {"action": "block", "message": "The named worker is still running. "
-                    "Call hermes_run_named_worker again to wait for this dispatch."}
+    def protect_board_writes(tool_name="", args=None, **_):
+        if tool_name in {"kanban_complete", "kanban_request_review", "kanban_request_changes", "kanban_block"}:
+            return {"action": "block", "message": "Use hermes_run_named_worker for the dispatched card. "
+                    "It verifies linked evidence and owns the transition. Poll the same dispatch if it is pending."}
+        if tool_name == "kanban_create":
+            return {"action": "block", "message": "Use roles.py create with a short title and typed Worker links."}
+        if tool_name == "kanban_schedule":
+            return {"action": "block", "message": "Use roles.py schedule for administrative scheduling."}
+        if (tool_name in {"kanban_comment", "kanban_attach", "kanban_attach_url"}
+                or tool_name == "kanban_heartbeat" and (args or {}).get("note")):
+            return {"action": "block", "message": "Publish substantive records in the linked source. "
+                    "Use roles.py for administrative routing."}
 
-    context.register_hook("pre_tool_call", protect_pending_worker)
-
-    def verify_review_references(tool_name="", args=None, **_):
-        if tool_name != "kanban_request_review":
-            return
-        card = os.environ.get("HERMES_KANBAN_TASK", "")
-        run = os.environ.get("HERMES_KANBAN_RUN_ID", "")
-        board = os.environ.get("HERMES_KANBAN_BOARD", "")
-        arguments = args or {}
-        if (not re.fullmatch(r"t_[0-9a-f]+", card) or not re.fullmatch(r"[1-9][0-9]*", run)
-                or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", board)
-                or arguments.get("task_id") not in (None, card)
-                or arguments.get("board") not in (None, board)):
-            return
-        runtime = home / "kanban-workflow"
-        path = runtime / "cards" / board / card / "runs" / run / "result.json"
-        try:
-            saved = json.loads(path.read_text())
-        except FileNotFoundError:
-            return
-        except (OSError, ValueError):
-            return {"action": "block", "message": "Could not read the saved implementation handoff"}
-        if saved.get("status") == "blocked":
-            return {"action": "block", "message": saved.get("reason") or "The saved Codex run is blocked"}
-        if draft := saved.get("metadata", {}).get("evidence_draft"):
-            metadata = arguments.get("metadata") or {}
-            if (metadata.get("evidence_draft") != draft or metadata.get("pull_requests") or metadata.get("pr_url")
-                    or not metadata.get("artifact_attachment_ids")):
-                return {"action": "block", "message": "Carry the exact evidence_draft and attached test receipts into Review. "
-                        "Leave publication metadata empty for an evidence-only run."}
-        writeback = saved.get("references_writeback", {})
-        if writeback.get("status") == "failed":
-            reason = writeback.get("reason") or "No verification receipt"
-            return {"action": "block", "message": f"Could not record the verified PR links. {reason}"}
-        if writeback.get("status") != "pending":
-            return
-        result = run_json([command[0], str(runtime / "kanban.py"), "references", card, run, "--board", board],
-                          timeout=20)
-        receipt = result.get("references_writeback", {})
-        if receipt.get("status") != "verified":
-            reason = receipt.get("reason") or result.get("reason") or "No verification receipt"
-            return {"action": "block", "message": f"Could not record the verified PR links. {reason}"}
-
-    context.register_hook("pre_tool_call", verify_review_references)
+    context.register_hook("pre_tool_call", protect_board_writes)
 
     def register_card_tool(name, description, fields, handler):
         properties = {"task_id": {"type": "string", "pattern": "^t_[0-9a-f]+$"}, **fields}
