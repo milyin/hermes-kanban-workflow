@@ -103,10 +103,11 @@ def start_dashboard(workspace, home, port, log):
     env["HERMES_DASHBOARD_FILES_ROOT"] = str(recorded_repository(home) or workspace)
     log.parent.mkdir(parents=True, exist_ok=True)
     with os.fdopen(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab") as output:
-        # Keep direnv's export pipe out of the child and give this home its own backend.
+        # Keep direnv's export pipe out of the guarded dashboard and its backend.
         launch = subprocess.Popen(
             ["flock", "-n", "-E", str(LOCK_BUSY), "-o", str(log.parent / "dashboard.lock"),
-             "hermes", "-p", "default", "dashboard", "--isolated", "--host", HOST, "--port", str(port), "--no-open"],
+             sys.executable, "-B", str(Path(__file__).resolve()), "--deployment-root", str(workspace),
+             "--serve", str(port)],
             stdin=subprocess.DEVNULL,
             stdout=output,
             stderr=subprocess.STDOUT,
@@ -162,6 +163,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--export-settings", type=Path, help="print dashboard settings as Bash exports")
     parser.add_argument("--deployment-root", type=Path, help="Hermes installation directory")
+    parser.add_argument("--serve", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.export_settings is not None:
         try:
@@ -180,6 +182,17 @@ def main():
     except (OSError, ValueError) as error:
         print(f"Hermes dashboard not started: {error}", file=sys.stderr)
         return 1
+
+    if args.serve is not None:
+        try:
+            from service_guard import supervise
+
+            return supervise(workspace, home,
+                             ["hermes", "-p", "default", "dashboard", "--isolated", "--host", HOST,
+                              "--port", str(args.serve), "--no-open"], os.environ)
+        except (OSError, RuntimeError, ValueError) as error:
+            print(f"Hermes dashboard not started: {error}", file=sys.stderr)
+            return 1
 
     port_value = settings.get(PORT_ENV)
     if port_value is None:

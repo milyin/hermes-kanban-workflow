@@ -59,7 +59,7 @@ class ExternalLayoutTest(unittest.TestCase):
                 hermes_dashboard.start_dashboard(self.parent, self.home, 9120, log)
             self.assertEqual(self.parent, popen.call_args.kwargs["cwd"])
             argv = popen.call_args.args[0]
-            self.assertEqual("9120", argv[argv.index("--port") + 1])
+            self.assertEqual("9120", argv[argv.index("--serve") + 1])
             spawned = popen.call_args.kwargs["env"]
             self.assertEqual(str(self.home), spawned["HERMES_HOME"])
             self.assertEqual(str(self.workflow), spawned["HERMES_DASHBOARD_FILES_ROOT"])

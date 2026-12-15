@@ -181,6 +181,8 @@ def main(argv=None):
     models.add_argument("--default-model", action="store_true")
     cron = actions.add_parser("cron", help="show or edit the project cron YAML")
     cron.add_argument("operation", choices=("show", "edit"))
+    service = actions.add_parser("service", help="control the project gateway and check native cron readiness")
+    service.add_argument("operation", choices=("enable", "disable", "restart", "status", "run"))
     args = parser.parse_args(argv)
     try:
         home = deployment_home(args.deployment_root)
@@ -188,6 +190,16 @@ def main(argv=None):
             raise ValueError("Run setup from the project host outside worker turns")
         if args.action == "cron":
             cron_setup(project_checkout(home), Path(__file__).resolve().parent, args.operation)
+        elif args.action == "service":
+            from project_service import control, run_gateway
+
+            project_checkout(home)
+            if args.operation == "run":
+                return run_gateway(home.parent, home)
+            if args.operation == "status":
+                return control(home.parent, home, args.operation)
+            with installation_lock(home.parent):
+                return control(home.parent, home, args.operation)
         else:
             with installation_lock(args.deployment_root):
                 checkout = project_checkout(home)
@@ -204,7 +216,7 @@ def main(argv=None):
                 agent, model, _, host_mode = resolve_worker(home, args.profile)
                 mode = " in host mode" if host_mode else ""
                 print(f"{args.profile} uses {agent} with model {model}{mode}.")
-    except (ValueError, OSError, KeyboardInterrupt) as error:
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         print(f"Setup failed: {error or 'cancelled'}", file=sys.stderr)
         return 1
     return 0
