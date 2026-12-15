@@ -315,6 +315,67 @@ echo 'synthetic malformed response'
         self.assertIn("private", wrapped)
         self.assertEqual([str(selected), str(self.policy.parent), str(self.home), "--", "/bin/true"], wrapped[-5:])
 
+    def test_host_preflight_requires_the_target_deployments_binding(self):
+        binding, root = self.bind_policies()
+        second_home = self.root / "other-runtime"
+        second_binding = second_home / copilot_runner.POLICY_BINDING
+        second_binding.parent.mkdir(parents=True)
+        binding.rename(second_binding)
+        original_policy = self.policy.read_bytes()
+        original_other_binding = second_binding.read_bytes()
+        options = {
+            "policy": DEFAULT_POLICY, "private_paths": (self.home,), "host_mode": True, "require_policy_binding": True,
+            "environment": {**self.env, "HERMES_KANBAN_HOME": str(self.home)}, "token": "synthetic-token",
+        }
+        with patch("kanban.hermes_home", return_value=second_home), self.assertRaisesRegex(
+                WorkflowError, "Configure the deployment Copilot policy binding"):
+            copilot_runner.preflight_copilot("auto", **options)
+
+        host_command = copilot_runner.host_copilot_command
+
+        def complete_turn(command, env, private_paths, *, policy_directory):
+            self.assertEqual(root / "host", policy_directory)
+            self.assertEqual((self.home,), private_paths)
+            self.assertIn("--secret-env-vars=COPILOT_GITHUB_TOKEN", command)
+            self.assertNotIn("--sandbox", command)
+            self.assertEqual("synthetic-token", env["COPILOT_GITHUB_TOKEN"])
+            with patch.object(copilot_runner.os, "getuid", return_value=1000):
+                wrapped = host_command(command, env, private_paths, policy_directory=policy_directory)
+            self.assertIn("private", wrapped)
+            self.assertIn(str(self.home), wrapped)
+            return command
+
+        self.executable("copilot", f"""#!{sys.executable}
+import json
+from pathlib import Path
+import re
+import sys
+
+if "--version" in sys.argv:
+    print("GitHub Copilot CLI 1.0.124.")
+    raise SystemExit(0)
+prompt = sys.argv[sys.argv.index("--prompt") + 1]
+workspace = Path(re.search(r"Use (.+) as the shell working directory", prompt)[1])
+challenge = (workspace / "challenge").read_text()
+print(json.dumps({{"type": "assistant.message", "data": {{"content": json.dumps({{"challenge": challenge}})}}}}))
+""")
+
+        binding.write_text(f"{root}\n")
+        for global_present in (True, False):
+            with self.subTest(global_present=global_present):
+                if not global_present:
+                    self.policy.unlink()
+                with patch.object(copilot_runner, "host_copilot_command", side_effect=complete_turn) as launch:
+                    with patch("kanban.hermes_home", return_value=second_home):
+                        copilot_runner.preflight_copilot("auto", **options)
+                    launch.assert_called_once()
+                self.assertEqual(f"{root}\n", binding.read_text())
+                self.assertEqual(original_other_binding, second_binding.read_bytes())
+                if global_present:
+                    self.assertEqual(original_policy, self.policy.read_bytes())
+                else:
+                    self.assertFalse(self.policy.exists())
+
     def test_writable_binding_fails_closed(self):
         binding, _ = self.bind_policies()
         binding.chmod(0o620)

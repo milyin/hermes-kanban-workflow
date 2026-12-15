@@ -4,7 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import install
 import project_setup
@@ -89,7 +89,7 @@ class ProjectSetupTest(unittest.TestCase):
             command = ["--deployment-root", str(self.root), "worker", "custom", "--agent", "copilot"]
             self.assertEqual(0, project_setup.main([*command, "--check"]))
             self.assertFalse(preset.exists())
-            check.assert_called_once_with(self.home, self.checkout, "auto", host_mode=False)
+            check.assert_called_once_with(self.home, self.checkout, "auto", host_mode=False, require_policy_binding=False)
             self.assertEqual(0, project_setup.main(command))
             self.assertEqual("agent: copilot\n", preset.read_text())
             self.assertFalse((self.checkout / "reviewer/worker.yaml").exists())
@@ -102,7 +102,7 @@ class ProjectSetupTest(unittest.TestCase):
         preset = self.checkout / "developer/worker.yaml"
         with patch.object(project_setup, "check_copilot") as check:
             self.assertEqual(0, project_setup.main([*command, "--host-mode", "--check"]))
-            check.assert_called_once_with(self.home, self.checkout, "auto", host_mode=True)
+            check.assert_called_once_with(self.home, self.checkout, "auto", host_mode=True, require_policy_binding=False)
             self.assertFalse(preset.exists())
             self.assertEqual(0, project_setup.main([*command, "--host-mode"]))
             self.assertIn("host_mode: true", preset.read_text())
@@ -112,20 +112,29 @@ class ProjectSetupTest(unittest.TestCase):
             self.assertIn("host_mode: true", preset.read_text())
             check.side_effect = None
             self.assertEqual(0, project_setup.main([*command, "--sandboxed"]))
-            check.assert_called_with(self.home, self.checkout, "auto", host_mode=False)
+            check.assert_called_with(self.home, self.checkout, "auto", host_mode=False, require_policy_binding=False)
             self.assertIn("host_mode: false", preset.read_text())
 
     def test_checks_all_worker_candidates_before_saving(self):
-        with patch.object(project_setup, "check_copilot", side_effect=[None, ValueError("fixture failure")]):
+        reviewer = self.checkout / "reviewer/worker.yaml"
+        reviewer.parent.mkdir(exist_ok=True)
+        original = "model: previous-codex\n"
+        reviewer.write_text(original)
+        with patch.object(project_setup, "check_copilot", side_effect=[None, ValueError("fixture failure")]) as check:
             with self.assertRaisesRegex(ValueError, "fixture failure"):
                 project_setup.save_workers(self.home, self.checkout,
-                                           [("developer", "copilot", ""), ("reviewer", "copilot", "fixture-model")])
+                                           [("developer", "copilot", "", None),
+                                            ("reviewer", "copilot", "fixture-model", True)], require_local_host=True)
+            check.assert_has_calls([
+                call(self.home, self.checkout, "auto", host_mode=False, require_policy_binding=False),
+                call(self.home, self.checkout, "fixture-model", host_mode=True, require_policy_binding=True),
+            ])
         self.assertFalse((self.checkout / "developer/worker.yaml").exists())
-        self.assertFalse((self.checkout / "reviewer/worker.yaml").exists())
+        self.assertEqual(original, reviewer.read_text())
         with patch.object(project_setup, "check_copilot") as check:
             project_setup.save_workers(self.home, self.checkout,
-                                       [("developer", "codex", ""), ("reviewer", "copilot", "")])
-            check.assert_called_once_with(self.home, self.checkout, "auto", host_mode=False)
+                                       [("developer", "codex", "", None), ("reviewer", "copilot", "", None)])
+            check.assert_called_once_with(self.home, self.checkout, "auto", host_mode=False, require_policy_binding=False)
         self.assertFalse((self.checkout / "developer/worker.yaml").exists())
         self.assertEqual("agent: copilot\n", (self.checkout / "reviewer/worker.yaml").read_text())
 

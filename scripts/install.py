@@ -595,10 +595,16 @@ def show_model_plan(home, models, configured, codex, presets, updates):
     for profile, preset in presets.items():
         overrides = {}
         if profile in updates:
-            agent, model = updates[profile]
+            agent, model, host_mode = updates[profile]
             overrides = {"agent": agent, "model": model or None}
-        agent, model, _, _ = worker_launch(home, preset, overrides, codex_default=codex)
-        print(f"    {profile} — {agent} / {model or '(empty model setting)'}")
+        else:
+            host_mode = None
+        agent, model, _, saved_host_mode = worker_launch(home, preset, overrides, codex_default=codex)
+        use_host = saved_host_mode if host_mode is None else host_mode
+        mode = ""
+        if agent == "copilot":
+            mode = " (host mode)" if use_host else " (sandboxed)"
+        print(f"    {profile} — {agent} / {model or '(empty model setting)'}{mode}")
     _, copilot_default, _, _ = worker_launch(home, {"agent": "copilot"})
     print(f"  A blank worker model uses {codex or '(empty)'} for Codex or {copilot_default} for Copilot.")
 
@@ -607,6 +613,13 @@ def model_setup_choice(value):
     if value.lower() not in ("keep", "customize"):
         raise ValueError("Choose keep or customize.")
     return value.lower()
+
+
+def copilot_mode(value):
+    value = value.lower()
+    if value not in ("sandboxed", "host"):
+        raise ValueError("Choose sandboxed or host.")
+    return value
 
 
 def model_settings(home, checkout, non_interactive, worker_choices):
@@ -653,7 +666,12 @@ def model_settings(home, checkout, non_interactive, worker_choices):
                     model = ask(f"Model for the {profile} card worker (blank inherits {default})", "",
                                 lambda value: validate_worker({"model": value}, path)["model"] if value else "",
                                 require_utf8=True)
-                    updates[profile] = (agent, model)
+                    host_mode = None
+                    if agent == "copilot":
+                        print("Host mode runs tools with the gateway user's host permissions. "
+                              "Sandboxed mode uses Copilot's native sandbox.")
+                        host_mode = ask(f"Copilot mode for {profile} (sandboxed/host)", "sandboxed", copilot_mode) == "host"
+                    updates[profile] = (agent, model, host_mode)
             print("Selected model and worker settings")
             show_model_plan(home, models, configured, codex, presets, updates)
     return models, codex or DEFAULT_CODEX_MODEL, [(name, *selection) for name, selection in updates.items()]
@@ -668,14 +686,21 @@ def read_pending_workers(home):
         pending = json.loads(read_file(path)[0])
         choices = {}
         fingerprints = {}
-        for profile, (agent, model, fingerprint) in pending.items():
+        for profile, (agent, model, fingerprint, *mode) in pending.items():
+            # Older pending choices predate the mode prompt and inherit the default mode.
+            host_mode, = mode or (None,)
             profile_name(profile)
-            validate_worker({"agent": agent, **({"model": model} if model != "" else {})}, path)
+            settings = {"agent": agent}
+            if model != "":
+                settings["model"] = model
+            if host_mode is not None:
+                settings["host_mode"] = host_mode
+            validate_worker(settings, path)
             if fingerprint is not None and not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
                 raise ValueError("Invalid worker preset fingerprint")
-            choices[profile] = (agent, model)
+            choices[profile] = (agent, model, host_mode)
             fingerprints[profile] = fingerprint
-        if not any(agent == "copilot" for agent, _ in choices.values()):
+        if not any(agent == "copilot" for agent, _, _ in choices.values()):
             raise ValueError("No Copilot worker in the pending choices")
     except (AttributeError, TypeError, ValueError) as error:
         raise ValueError(f"Could not read the pending worker choices at {path}. {error}") from error
@@ -693,10 +718,21 @@ def configure_workers(home, checkout, updates, *, non_interactive, new_only, exp
     from project_setup import WorkerPreflightError, save_workers
 
     pending = home / COPILOT_SETUP_PENDING
+    if not non_interactive and any(host_mode for _, _, _, host_mode in updates):
+        from copilot_runner import POLICY_BINDING
+
+        print(f"For host mode, ask your administrator for this deployment's protected policy root. "
+              f"Put its canonical absolute path in {home / POLICY_BINDING}. "
+              "Use a protected regular file owned by root or the gateway user.")
+        print('The administrator must provide a root-controlled host/managed-settings.json containing '
+              '{"sandbox":{"enabled":false}}, a protected /etc/github-copilot mount point, '
+              "and noninteractive permission for the managed mount launcher. "
+              "The policy is mounted only inside the managed launch.")
     explain = True
     while True:
         try:
-            save_workers(home, checkout, updates, new_only=new_only, expected=expected, explain=explain)
+            save_workers(home, checkout, updates, new_only=new_only, expected=expected, explain=explain,
+                         require_local_host=True)
         except WorkerPreflightError as error:
             if non_interactive:
                 raise
@@ -707,7 +743,8 @@ def configure_workers(home, checkout, updates, *, non_interactive, new_only, exp
                 expected = error.fingerprints
                 explain = False
                 continue
-            choices = {profile: [agent, model, error.fingerprints[profile]] for profile, agent, model in updates}
+            choices = {profile: [agent, model, error.fingerprints[profile], host_mode]
+                       for profile, agent, model, host_mode in updates}
             write_runtime_text(pending, json.dumps(choices, indent=2) + "\n")
             profiles = ", ".join(choices)
             print(f"Deferred worker preset changes for {profiles}. The current presets stay in use.")
@@ -1058,7 +1095,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
                     raise ValueError("Worker choices are pending. Rerun init without --copilot-worker to resume them.")
                 print(f"Resuming pending worker choices for {', '.join(choices)}.")
             else:
-                choices = dict.fromkeys(copilot_workers, ("copilot", ""))
+                choices = dict.fromkeys(copilot_workers, ("copilot", "", None))
             models, codex_model, worker_updates = model_settings(home, checkout, non_interactive, choices)
             if worker_updates:
                 configure_workers(home, checkout, worker_updates, non_interactive=non_interactive,
