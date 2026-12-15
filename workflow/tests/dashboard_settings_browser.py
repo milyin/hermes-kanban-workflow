@@ -5,6 +5,8 @@ import json
 import os
 import shlex
 from pathlib import Path
+import pty
+import re
 import shutil
 import socket
 import sqlite3
@@ -16,6 +18,7 @@ from urllib.request import urlopen
 
 from project_branches import configure_branch
 from runtime_packages import deploy, prepare
+from test_model_choices import TOOL
 from workprompts import DEFAULT_PROMPTS, initialize, register
 
 
@@ -64,8 +67,13 @@ def main():
         home, project = install(root / "first")
         other, _ = install(root / "second")
         (root / "user").mkdir()
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        catalog_tool = bin_dir / "codex"
+        catalog_tool.write_text(TOOL.format(python=sys.executable))
+        catalog_tool.chmod(0o700)
         hermes = [shutil.which("hermes")]
-        env = {"HOME": str(root / "user"), "PATH": os.environ["PATH"], "HERMES_HOME": str(home),
+        env = {"HOME": str(root / "user"), "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"], "HERMES_HOME": str(home),
                "HERMES_KANBAN_HOME": str(home), "HERMES_ENABLE_PROJECT_PLUGINS": "0",
                "HERMES_KANBAN_DISPATCH_IN_GATEWAY": "0"}
         if interpreter := os.environ.get("WORKFLOW_HERMES_PYTHON"):
@@ -97,14 +105,24 @@ def main():
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         fixture["url"] = f"http://127.0.0.1:{port}"
-        (root / "fixture.json").write_text(json.dumps(fixture))
         with (root / "dashboard.log").open("w+") as log:
-            server = subprocess.Popen([*hermes, "-p", "default", "dashboard", "--isolated", "--host", "127.0.0.1",
-                                       "--port", str(port), "--skip-build", "--no-open"], cwd=root, env=env, stdout=log, stderr=log)
+            master, terminal = pty.openpty()
+            os.set_blocking(master, False)
+            try:
+                server = subprocess.Popen([*hermes, "-p", "default", "dashboard", "--isolated", "--host", "127.0.0.1",
+                                           "--port", str(port), "--skip-build", "--no-open"], cwd=root, env=env,
+                                          stdout=terminal, stderr=log)
+            finally:
+                os.close(terminal)
+            terminal_output = b""
             try:
                 for _ in range(150):
                     if server.poll() is not None:
                         raise RuntimeError(f"Native dashboard exited with {server.returncode}")
+                    try:
+                        terminal_output += os.read(master, 16384)
+                    except BlockingIOError:
+                        pass
                     try:
                         with urlopen(fixture["url"] + "/workflow", timeout=1):
                             break
@@ -112,6 +130,20 @@ def main():
                         time.sleep(.2)
                 else:
                     raise RuntimeError("The native dashboard was not ready after 30 seconds")
+                # Newer native dashboards expose one-use browser sign-in links only on a terminal.
+                for _ in range(25):
+                    try:
+                        terminal_output += os.read(master, 16384)
+                    except BlockingIOError:
+                        pass
+                    link = re.search(rb"(?m)^  (" + re.escape(fixture["url"].encode()) + rb"/[^\s]+)", terminal_output)
+                    if link:
+                        fixture["launch"] = link[1].decode()
+                        break
+                    if b"one-use link" not in terminal_output:
+                        break
+                    time.sleep(.1)
+                (root / "fixture.json").write_text(json.dumps(fixture))
                 subprocess.run(["node", str(Path(__file__).with_suffix(".cjs")), str(root / "fixture.json"),
                                 os.environ["WORKFLOW_CHROMIUM"]], check=True, env=env, timeout=100)
             except Exception:
@@ -119,6 +151,7 @@ def main():
                 print(log.read(), file=sys.stderr)
                 raise
             finally:
+                os.close(master)
                 server.terminate()
                 try:
                     server.wait(timeout=10)

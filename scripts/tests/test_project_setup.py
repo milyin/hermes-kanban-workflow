@@ -65,6 +65,37 @@ class ProjectSetupTest(unittest.TestCase):
         self.assertIn("codex with model fixture-default",
                       self.setup_command("worker", "developer", "--default-model").stdout)
 
+    def test_unattended_effort_update_and_clear_preserve_the_model(self):
+        self.setup_command("worker", "developer", "--model", "manual-model", "--effort", "manual-effort")
+        preset = self.checkout / "developer/worker.yaml"
+        self.assertIn("effort: manual-effort", preset.read_text())
+        before = preset.read_bytes()
+        result = self.setup_command("worker", "developer", "--agent", "copilot", "--model", "auto",
+                                    "--effort", "max", status=1)
+        self.assertIn("Auto requires the default effort", result.stderr)
+        self.assertEqual(before, preset.read_bytes())
+        self.setup_command("worker", "developer", "--default-effort")
+        self.assertEqual("model: manual-model\n", preset.read_text())
+
+    def test_worker_batch_restores_presets_if_a_write_fails(self):
+        developer = self.checkout / "developer/worker.yaml"
+        previous = b"# keep this comment\nmodel: previous\n"
+        developer.write_bytes(previous)
+        write = project_setup.write_atomic
+
+        def fail_second(path, value, mode):
+            if path.parent.name == "reviewer":
+                raise OSError("synthetic write failure")
+            write(path, value, mode)
+
+        with patch.object(project_setup, "write_atomic", side_effect=fail_second):
+            with self.assertRaisesRegex(OSError, "synthetic write failure"):
+                project_setup.save_workers(self.home, self.checkout,
+                                           [("developer", "codex", "new", None),
+                                            ("reviewer", "codex", "new", None)])
+        self.assertEqual(previous, developer.read_bytes())
+        self.assertFalse((self.checkout / "reviewer/worker.yaml").exists())
+
     def test_installed_setup_rejects_interactive_login_only_without_changing_preset(self):
         profile = self.checkout / "developer"
         profile.mkdir(exist_ok=True)

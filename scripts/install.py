@@ -33,6 +33,8 @@ from deployment import (BOARD_SLUG, UNINSTALLED, board_database, configured_boar
 from project import (github_repo, require_dedicated_install_parent, validate_git_checkout,
                      write_runtime_text)
 from project_policy import project_repositories, read_yaml
+from model_choices import effort_summary, worker_catalog
+from project_setup import choose_worker_pair, describe_catalog, model_options, pick_identifier, proposed_worker
 from project_service import disable as disable_project_service
 from worker_sandbox import DEFAULT_POLICY, POLICY_PATH, validate_policy
 from worker_settings import CODEX_MODEL_FILE, read_worker, validate_worker, worker_launch, worker_path
@@ -593,18 +595,13 @@ def show_model_plan(home, models, configured, codex, presets, updates):
         print(f"    {profile} — {provider} / {model}")
     print("  Named card workers (CLI / effective model)")
     for profile, preset in presets.items():
-        overrides = {}
-        if profile in updates:
-            agent, model, host_mode = updates[profile]
-            overrides = {"agent": agent, "model": model or None}
-        else:
-            host_mode = None
-        agent, model, _, saved_host_mode = worker_launch(home, preset, overrides, codex_default=codex)
-        use_host = saved_host_mode if host_mode is None else host_mode
+        selection = proposed_worker(preset, *updates[profile]) if profile in updates else preset
+        agent, model, _, host_mode = worker_launch(home, selection, codex_default=codex)
         mode = ""
         if agent == "copilot":
-            mode = " (host mode)" if use_host else " (sandboxed)"
-        print(f"    {profile} — {agent} / {model or '(empty model setting)'}{mode}")
+            mode = " (host mode)" if host_mode else " (sandboxed)"
+        effort = effort_summary(agent, model, selection.get("effort"))
+        print(f"    {profile} — {agent} / {model or '(empty model setting)'}{mode} / {effort}")
     _, copilot_default, _, _ = worker_launch(home, {"agent": "copilot"})
     print(f"  A blank worker model uses {codex or '(empty)'} for Codex or {copilot_default} for Copilot.")
 
@@ -654,7 +651,10 @@ def model_settings(home, checkout, non_interactive, worker_choices):
                 models[profile] = ask(f"Hermes model for the {profile} profile", models[profile],
                                       codex_model_id, require_utf8=True)
             if not saved_codex:
-                codex = ask("Default Codex model for named workers", codex, codex_model_id, require_utf8=True)
+                catalog = worker_catalog(home, "codex", environment(home.parent, home=home))
+                describe_catalog(catalog)
+                codex = pick_identifier("Default Codex model for named workers", codex,
+                                        model_options(catalog), codex_model_id)
             if not saved_codex and not updates:
                 for profile in CARD_WORKER_PROFILES:
                     path = worker_path(checkout, profile)
@@ -663,15 +663,13 @@ def model_settings(home, checkout, non_interactive, worker_choices):
                     agent = ask(f"Card worker for {profile} (codex/copilot)", "codex",
                                 lambda value: validate_worker({"agent": value}, path)["agent"])
                     _, default, _, _ = worker_launch(home, {"agent": agent}, codex_default=codex)
-                    model = ask(f"Model for the {profile} card worker (blank inherits {default})", "",
-                                lambda value: validate_worker({"model": value}, path)["model"] if value else "",
-                                require_utf8=True)
+                    model, effort = choose_worker_pair(home, profile, agent, default)
                     host_mode = None
                     if agent == "copilot":
                         print("Host mode runs tools with the gateway user's host permissions. "
                               "Sandboxed mode uses Copilot's native sandbox.")
                         host_mode = ask(f"Copilot mode for {profile} (sandboxed/host)", "sandboxed", copilot_mode) == "host"
-                    updates[profile] = (agent, model, host_mode)
+                    updates[profile] = (agent, model, host_mode, effort)
             print("Selected model and worker settings")
             show_model_plan(home, models, configured, codex, presets, updates)
     return models, codex or DEFAULT_CODEX_MODEL, [(name, *selection) for name, selection in updates.items()]
@@ -686,21 +684,18 @@ def read_pending_workers(home):
         pending = json.loads(read_file(path)[0])
         choices = {}
         fingerprints = {}
-        for profile, (agent, model, fingerprint, *mode) in pending.items():
-            # Older pending choices predate the mode prompt and inherit the default mode.
-            host_mode, = mode or (None,)
+        for profile, (agent, model, fingerprint, *options) in pending.items():
+            # Older pending choices can omit the launch mode, the effort, or both.
+            if len(options) > 2:
+                raise ValueError("Invalid pending worker options")
+            host_mode, effort = (*options, None, None)[:2]
             profile_name(profile)
-            settings = {"agent": agent}
-            if model != "":
-                settings["model"] = model
-            if host_mode is not None:
-                settings["host_mode"] = host_mode
-            validate_worker(settings, path)
+            validate_worker(proposed_worker({}, agent, model, host_mode, effort), path)
             if fingerprint is not None and not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
                 raise ValueError("Invalid worker preset fingerprint")
-            choices[profile] = (agent, model, host_mode)
+            choices[profile] = (agent, model, host_mode, effort)
             fingerprints[profile] = fingerprint
-        if not any(agent == "copilot" for agent, _, _ in choices.values()):
+        if not any(agent == "copilot" or agent is None for agent, _, _, _ in choices.values()):
             raise ValueError("No Copilot worker in the pending choices")
     except (AttributeError, TypeError, ValueError) as error:
         raise ValueError(f"Could not read the pending worker choices at {path}. {error}") from error
@@ -714,11 +709,11 @@ def copilot_setup_action(value):
     return value
 
 
-def configure_workers(home, checkout, updates, *, non_interactive, new_only, expected):
+def configure_workers(home, checkout, updates, *, non_interactive, new_only, expected, codex_default=None):
     from project_setup import WorkerPreflightError, save_workers
 
     pending = home / COPILOT_SETUP_PENDING
-    if not non_interactive and any(host_mode for _, _, _, host_mode in updates):
+    if not non_interactive and any(host_mode for _, _, _, host_mode, _ in updates):
         from copilot_runner import POLICY_BINDING
 
         print(f"For host mode, ask your administrator for this deployment's protected policy root. "
@@ -732,7 +727,7 @@ def configure_workers(home, checkout, updates, *, non_interactive, new_only, exp
     while True:
         try:
             save_workers(home, checkout, updates, new_only=new_only, expected=expected, explain=explain,
-                         require_local_host=True)
+                         require_local_host=True, codex_default=codex_default)
         except WorkerPreflightError as error:
             if non_interactive:
                 raise
@@ -743,8 +738,8 @@ def configure_workers(home, checkout, updates, *, non_interactive, new_only, exp
                 expected = error.fingerprints
                 explain = False
                 continue
-            choices = {profile: [agent, model, error.fingerprints[profile], host_mode]
-                       for profile, agent, model, host_mode in updates}
+            choices = {profile: [agent, model, error.fingerprints[profile], host_mode, effort]
+                       for profile, agent, model, host_mode, effort in updates}
             write_runtime_text(pending, json.dumps(choices, indent=2) + "\n")
             profiles = ", ".join(choices)
             print(f"Deferred worker preset changes for {profiles}. The current presets stay in use.")
@@ -1040,9 +1035,12 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
 
             installed = revision(TEMPLATE, INSTALLED_REF)
             copilot_workers = getattr(args, "copilot_worker", ())
+            worker_model_choices = getattr(args, "worker_model", ())
+            worker_effort_choices = getattr(args, "worker_effort", ())
+            explicit_workers = bool(copilot_workers or worker_model_choices or worker_effort_choices)
             supplied_repo = args is not None and (args.workflow_repo is not None or args.workflow_branch is not None)
             if marker is not None and installed and not pending.exists():
-                if supplied_repo or field_service or copilot_workers:
+                if supplied_repo or field_service or explicit_workers:
                     raise ValueError("Reinstall restores the existing workflow. Run init again to change setup options.")
                 restore_launchers(home)
                 if dispatch_state is not None:
@@ -1091,16 +1089,22 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
             approvals = desired_approvals(home)
             choices, fingerprints = read_pending_workers(home)
             if choices:
-                if copilot_workers:
-                    raise ValueError("Worker choices are pending. Rerun init without --copilot-worker to resume them.")
+                if explicit_workers:
+                    raise ValueError("Worker choices are pending. Rerun init without worker options to resume them.")
                 print(f"Resuming pending worker choices for {', '.join(choices)}.")
             else:
-                choices = dict.fromkeys(copilot_workers, ("copilot", "", None))
+                worker_models = {profile_name(name): value for name, value in worker_model_choices}
+                worker_efforts = {profile_name(name): value for name, value in worker_effort_choices}
+                profiles = dict.fromkeys((*copilot_workers, *worker_models, *worker_efforts))
+                choices = {name: ("copilot" if name in copilot_workers else None,
+                                  worker_models.get(name, "" if name in copilot_workers else None),
+                                  None, worker_efforts.get(name)) for name in profiles}
             models, codex_model, worker_updates = model_settings(home, checkout, non_interactive, choices)
             if worker_updates:
                 configure_workers(home, checkout, worker_updates, non_interactive=non_interactive,
-                                  new_only=not (copilot_workers or fingerprints),
-                                  expected=fingerprints if fingerprints or not non_interactive else None)
+                                  new_only=not (explicit_workers or fingerprints),
+                                  expected=fingerprints if fingerprints or not non_interactive else None,
+                                  codex_default=codex_model)
             refresh_workflow(root, env, models, codex_model, verbose=verbose)
             configure_approvals(root, approvals)
             if not settings_file.is_file() or read_dashboard_settings(settings_file) != settings:
@@ -1231,6 +1235,9 @@ def report_init_recovery(root, home, args, interactive):
     if info(home / COPILOT_SETUP_PENDING) is None:
         for profile in args.copilot_worker:
             options.extend(("--copilot-worker", profile))
+        for flag, pairs in (("--worker-model", args.worker_model), ("--worker-effort", args.worker_effort)):
+            for profile, value in pairs:
+                options.extend((flag, profile, value))
     if args.verbose:
         options.append("--verbose")
     progress(f"Fix the reported problem if needed, then run this command to resume setup.\n  {init_command(root, options)}")
@@ -1245,6 +1252,10 @@ def main(argv=None):
     parser.add_argument("--enable-field-service-downstream", action="store_true", default=None)
     parser.add_argument("--copilot-worker", type=profile_name, action="append", default=[],
                         help="enable Copilot with its default model for this named profile during init (repeatable)")
+    parser.add_argument("--worker-model", action="append", nargs=2, metavar=("PROFILE", "MODEL"), default=[],
+                        help="set a named worker model during init (empty inherits)")
+    parser.add_argument("--worker-effort", action="append", nargs=2, metavar=("PROFILE", "EFFORT"), default=[],
+                        help="set a named worker effort or Fusion tier during init (empty clears)")
     parser.add_argument("--non-interactive", action="store_true", help="use defaults for new settings")
     parser.add_argument("--verbose", action="store_true", default=os.environ.get("HERMES_INSTALL_VERBOSE") == "1",
                         help="show sanitized transfer and installation diagnostics")
@@ -1255,8 +1266,8 @@ def main(argv=None):
             and os.environ.get("HERMES_TEMPLATE_UPDATE_COMMIT")):
         argv = argv[:1]
     args = parser.parse_args(argv)
-    if args.copilot_worker and args.mode != "init":
-        parser.error("--copilot-worker requires init")
+    if (args.copilot_worker or args.worker_model or args.worker_effort) and args.mode != "init":
+        parser.error("Worker options require init")
     if args.approve_command is not None and args.mode != "update":
         parser.error("--approve-command requires update")
     interactive = not args.non_interactive and sys.stdin is not None and sys.stdin.isatty()

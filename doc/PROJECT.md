@@ -201,25 +201,76 @@ Run `./session.sh WORKER CARD_ID` from the installation directory to view a name
 
 ### Configure named workers
 
-The Developer and Reviewer call the worker with their assigned profile name. Add `<profile>/worker.yaml` at the root of the project workflow checkout to set its agent, model, or project prompt. Each key is optional. Codex is the default worker and uses the model selected during installation. Copilot defaults to `auto`. The workflow supplies the Developer or Reviewer prompt for the dispatched lane and appends the configured project prompt.
+The Developer and Reviewer call the worker with their assigned profile name. The optional
+`<profile>/worker.yaml` in the project workflow checkout sets its CLI, model, effort and project
+prompt. A blank worker model inherits the installed Codex model or Copilot Auto, depending on
+the selected CLI. A blank effort lets the CLI resolve its default. Explicit card settings take
+precedence over the named preset for the same CLI.
 
 ```yaml
 agent: codex
 model: gpt-6.2-sol
+effort: high
 prompt: |
   Apply the repository’s integration test requirements before handing off changes.
 ```
 
-From the installation directory, show or update a profile’s worker preset. Changing the worker resets the previous model override unless you specify a new one. Use `--default-model` to restore the selected worker’s default model.
+Choose **customize** during guided setup to set the model and effort together. The **keep** path
+uses the proposed defaults. On an existing installation, use `./setup.sh worker PROFILE --choose`.
+Use the displayed `#` choices or enter exact values manually. Press Enter to accept the shown value
+and use `-` to clear an existing override. In the Workflow page, use either Suggestions or the text
+field for each value. Erase a field or select its default suggestion to clear it.
 
 ```sh
 ./setup.sh worker developer
-./setup.sh worker developer --agent copilot
-./setup.sh worker developer --check
-./setup.sh worker reviewer --agent codex --default-model
+./setup.sh worker developer --choose
+./setup.sh worker developer --model gpt-6.2-sol --effort high
+./setup.sh worker reviewer --agent copilot --model fusion --effort max
+./setup.sh worker reviewer --check
+./setup.sh worker reviewer --default-model --default-effort
 ```
 
-These settings control the named worker. Hermes profile models still come from the Hermes profile configuration. Preset changes take effect on the next dispatch and are synchronized like other project workflow edits.
+For unattended initialization, pass `--worker-model PROFILE MODEL` and
+`--worker-effort PROFILE EFFORT` to bootstrap or `./install.sh init`. Both options can be repeated.
+Pass an empty quoted value to clear the respective override and use `--copilot-worker PROFILE` to
+choose Copilot during initialization. Changing CLI in setup resets the previous CLI-specific
+model and effort unless the command supplies replacement values. Managed Copilot preflight tests
+the selected pair before saving. For explicit effort or tier, it also checks the session-start
+receipt to detect a substituted value.
+
+**Model and effort discovery.** The Codex adapter uses the app server's `model/list`. The Copilot
+adapter uses the CLI's SDK `models.list` RPC, including account routing metadata when available.
+The cache follows the executable, version and provider/account scope and refreshes after an hour.
+A failed refresh can show stale suggestions for that same scope. Manual entry remains available
+and current model-specific metadata can reject a known incompatible pair. A catalog default is
+an advertised value. Run settings and the provider can affect the value a request actually uses.
+
+**Copilot routing.** Leave Auto effort blank. Auto chooses its model at runtime, so the routed
+model's reasoning effort is determined by the runtime. Choose `fusion` explicitly to request a
+Fusion routing tier. Fusion uses the same `effort` setting and passes the following values to
+`--model fusion`:
+
+| Stored effort | CLI argument |
+| --- | --- |
+| Unset | Omit `--fusion-tier` and let Copilot resolve the default |
+| `standard` | `--fusion-tier standard` |
+| `high` | `--fusion-tier high` |
+| `max` | `--fusion-tier max` |
+
+`none`, `minimal`, `low`, `medium` and `xhigh` have no Fusion equivalent. A Fusion tier controls
+model selection. Concrete Copilot models continue to use their supported `--reasoning-effort`
+values. Copilot makes tier availability account-specific.
+
+Native Hermes profile model and effort settings are edited together under **Workflow → Profiles**.
+They write `model.default` and `agent.reasoning_effort` in the profile's own `config.yaml`. The
+editor uses Hermes model suggestions where available. Hermes may resolve effort through its
+own provider defaults, per-model overrides and session settings. Named workers read their
+project presets on dispatch.
+
+[Codex model protocol](https://learn.chatgpt.com/docs/app-server)
+· [Copilot CLI model and Fusion options](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/choose-a-model)
+· [Copilot SDK model and routing metadata](https://github.com/microsoft/copilot-sdk/blob/main/docs/features/session-persistence.md)
+· [Hermes reasoning configuration](https://hermesagent.com/docs/user-guide/configuration)
 
 #### Managed worker deadlines
 

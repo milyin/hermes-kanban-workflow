@@ -22,6 +22,9 @@ def run_helper(script, *args, data=None, timeout=15):
     if marker.exists() or marker.is_symlink():
         raise HTTPException(404, "The workflow is uninstalled.")
     env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": os.environ.get("HOME", str(HOME))}
+    if script in {"dashboard_model_catalog.py", "dashboard_settings.py", "dashboard_cards.py"}:
+        env.update({key: value for key, value in os.environ.items()
+                    if key == "COPILOT_GITHUB_TOKEN" or key.startswith(("OPENAI_", "AZURE_"))})
     if script == "dashboard_cron.py" and "HERMES_TIMEZONE" in os.environ:
         env["HERMES_TIMEZONE"] = os.environ["HERMES_TIMEZONE"]
     try:
@@ -80,6 +83,14 @@ async def save_settings(request: Request):
     return await run_in_threadpool(run_helper, "dashboard_settings.py", "save", data=data, timeout=timeout)
 
 
+@router.get("/model-catalog/{agent}")
+async def model_catalog(agent: str, request: Request):
+    require_operator(request)
+    if agent not in ("codex", "copilot"):
+        raise HTTPException(400, "Choose Codex or Copilot.")
+    return await run_in_threadpool(run_helper, "dashboard_model_catalog.py", agent, timeout=30)
+
+
 @router.get("/cards")
 def cards(request: Request):
     require_operator(request)
@@ -87,9 +98,9 @@ def cards(request: Request):
 
 
 @router.put("/cards/{card}")
-def save_card(card: str, data: dict, request: Request):
+async def save_card(card: str, data: dict, request: Request):
     require_operator(request)
-    return run_helper("dashboard_cards.py", "save", card, data=data)
+    return await run_in_threadpool(run_helper, "dashboard_cards.py", "save", card, data=data, timeout=35)
 
 
 @router.post("/cards/{card}/relaunch")

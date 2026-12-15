@@ -721,7 +721,26 @@ if "--version" in sys.argv:
     (config / "initialized").touch()
     print("GitHub Copilot CLI 1.0.124.")
     raise SystemExit(0)
-assert sys.argv[sys.argv.index("--model") + 1] == "auto"
+model = sys.argv[sys.argv.index("--model") + 1]
+if model == "auto":
+    assert "--fusion-tier" not in sys.argv and "--reasoning-effort" not in sys.argv
+elif model == "fusion":
+    assert "--reasoning-effort" not in sys.argv
+    assert sys.argv[sys.argv.index("--fusion-tier") + 1] == "max"
+else:
+    assert model == "fixture-concrete" and "--fusion-tier" not in sys.argv
+    assert sys.argv[sys.argv.index("--reasoning-effort") + 1] == "high"
+session = next((arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--session-id=")), None)
+if session:
+    events = config / "session-state" / session / "events.jsonl"
+    events.parent.mkdir(parents=True)
+    data = {{"sessionId": session, "selectedModel": model}}
+    if model == "fusion":
+        data.update(selectedModel="auto", autoTier="hydrafusion-max")
+    else:
+        data["reasoningEffort"] = "high"
+    events.write_text(json.dumps({{"type": "session.start", "data": data}}) + "\\n"
+                      + json.dumps({{"type": "user.message"}}) + "\\n")
 assert "--sandbox" in sys.argv
 assert "GH_TOKEN" not in os.environ
 assert os.environ["COPILOT_GITHUB_TOKEN"] == "synthetic-token"
@@ -737,8 +756,10 @@ raw = subprocess.check_output(
 )
 print(json.dumps({{"challenge": raw}}))
 """)
-        copilot_runner.preflight_copilot("auto", policy=DEFAULT_POLICY, private_paths=(),
-                                        environment={**self.env, "GH_TOKEN": "synthetic-app-token"}, token="synthetic-token")
+        for model, effort in (("auto", None), ("fixture-concrete", "high"), ("fusion", "max")):
+            with self.subTest(model=model, effort=effort):
+                copilot_runner.preflight_copilot(model, policy=DEFAULT_POLICY, private_paths=(), effort=effort,
+                    environment={**self.env, "GH_TOKEN": "synthetic-app-token"}, token="synthetic-token")
 
     def test_copilot_output_and_diagnostics_are_redacted(self):
         other_token = "github_pat_" + "Z9" * 20
