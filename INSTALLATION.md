@@ -137,7 +137,7 @@ If a project prompt or scheduled job needs a terminal command that Hermes gates,
 
 ## 5. Run a card
 
-After authenticating, start the Hermes gateway with `hermes gateway run` from the project shell if it is stopped. The native **Kanban Schedule Proxy** wakes every five minutes and runs the jobs defined by the layered `cron.yaml` files. Use `hermes -p default cron list` to inspect the native schedule. [Project schedules](doc/PROJECT.md#run-scheduled-workflow-jobs)
+After authenticating, run `./setup.sh service enable` from the installation directory to start this project's gateway as a systemd user service. Check the first successful tick with `./setup.sh service status`. The native **Kanban Schedule Proxy** wakes every five minutes and runs the jobs defined by the layered `cron.yaml` files. Use `hermes -p default cron list` to inspect the native schedule. [Project schedules and service requirements](doc/PROJECT.md#run-scheduled-workflow-jobs)
 
 Record the goal, deliverable, and target branch in the linked issue or PR before filing a card. Put the named URLs in the card’s Worker links section. For longer tasks or operator sessions, set an appropriate card runtime limit. [Card links and worker results](doc/WORKFLOW.md#card-links-and-worker-results)
 
@@ -177,7 +177,7 @@ Set `HERMES_WORKFLOW_PYTHON` if the session launcher should use a Python interpr
 
 Use the installer from this project's retained source checkout. If its `install.sh --help` does not list `uninstall`, update the workflow first. For an older, interrupted setup, finish setup with a release that supports `uninstall` before using this procedure.
 
-Wait for this project's active cards and scheduled jobs to finish. Stop its gateway and dashboard, close its project shells and Codex sessions, and leave the project's processes stopped during uninstall and reinstall. For a foreground gateway or dashboard, stop it in the terminal that launched it. For a background process, verify that it belongs to this project's `.hermes-local/` before stopping it.
+Wait for this project's active cards and scheduled jobs to finish. Close its project shells and Codex sessions. Uninstall stops and removes the registered project gateway service, and the dashboard launched by the project shell stops when it sees the uninstall marker. Stop any gateway or dashboard started directly through native Hermes in the terminal or service that launched it. Verify that manually stopped processes belong to this project's `.hermes-local/`.
 
 From the project directory, run:
 

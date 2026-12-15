@@ -33,6 +33,7 @@ from deployment import (BOARD_SLUG, UNINSTALLED, board_database, configured_boar
 from project import (github_repo, require_dedicated_install_parent, validate_git_checkout,
                      write_runtime_text)
 from project_policy import project_repositories, read_yaml
+from project_service import disable as disable_project_service
 from worker_sandbox import DEFAULT_POLICY, POLICY_PATH, validate_policy
 from worker_settings import CODEX_MODEL_FILE, read_worker, validate_worker, worker_launch, worker_path
 from field_service_settings import SETTINGS as FIELD_SERVICE_SETTINGS, directions
@@ -489,6 +490,7 @@ def uninstall(root):
     home = deployment_home(root)
     with installation_lock(root):
         marker = uninstall_marker(home)
+        disable_project_service(home)
         aliases = list(workflow_aliases(home))
         suspend_gateway_dispatch(root, home, marker)
         for path, target in aliases:
@@ -561,8 +563,9 @@ def show_next_steps(settings_file, launcher=None):
     print("  codex login")
     print("\nIf a card worker uses Copilot, use its separate gateway credential. "
           "See Set up managed Copilot in doc/PROJECT.md.")
-    print("\nAfter signing in, start the Hermes gateway to run the scheduled jobs.")
-    print("  hermes gateway run")
+    print("\nEnable cron after sign-in.")
+    print("  ./setup.sh service enable")
+    print("  ./setup.sh service status")
 
 
 def show_model_plan(home, models, configured, codex, presets, updates):
@@ -1082,8 +1085,8 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
     print(f"Kanban board {board} uses per-card scratch directories.")
     if mode == "update":
         print(f"Updated managed workflow files in {home}")
-        print("\nIf the Hermes gateway is running, restart it after active runs finish.")
-        print("  hermes gateway restart")
+        print("\nIf the project gateway service is running, restart it after active runs finish.")
+        print("  ./setup.sh service restart")
     else:
         show_next_steps(settings_file, launcher)
 

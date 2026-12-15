@@ -66,6 +66,30 @@ in Chromium. It verifies the one-off receipt, untouched scheduler bookkeeping,
 and the next real proxy pass. The fixture uses local prompts and deletes the
 temporary deployments at exit.
 
+## Exercise project service deletion and cron recovery
+
+Use the native Hermes Python environment with the Workflow requirements. The
+fixture creates two disposable installations and schedules a script-only job
+in each. It checks that a sessions-only gateway reports cron off, that a full
+gateway produces successful ticks and job receipts after a forced exit, and
+that removing one live installation stops its gateway and dashboard while the
+other installation keeps scheduling.
+
+```bash
+python3 "$fixture_supervisor" run --owner developer --timeout 620 -- \
+  "$hermes_python" scripts/tests/project_service_fixture.py
+```
+
+In a disposable Linux VM with a working systemd user manager and the main
+Hermes gateway inactive and disabled, add `--systemd` to the fixture command.
+That mode uses the real project service, waits for automatic crash recovery,
+and verifies that the registered units skip fresh activation after deletion
+while running and while stopped. The foreground mode uses the same service
+entry point and starts the replacement explicitly. For a login or reboot
+check, use a disposable deployment with the user manager configured for the
+intended login or boot behavior. Record its unit name before deletion, then
+check that the unit has no main PID, the registration marker stays absent,
+and no jobs run after the user manager starts again.
 
 ## Exercise the installed profile history dashboard
 

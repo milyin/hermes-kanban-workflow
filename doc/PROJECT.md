@@ -423,11 +423,28 @@ jobs:
 
 Run `bash "$HERMES_HOME/scripts/hermes-kanban-proxy.sh" --check` from the project shell to show the effective schedule without starting agents. The proxy uses `HERMES_TIMEZONE`, then the default profile's configured timezone, then the host timezone. It records claimed runs locally to avoid launching the same slot twice. After downtime it can run the latest missed slot of an existing job once.
 
-After authenticating, run `hermes gateway run` in the project shell and leave it running for unattended processing. To see the next run and job ID for each schedule, use:
+After authenticating, enable the full project gateway from the installation directory.
 
 ```sh
-hermes -p default cron list
+./setup.sh service enable
+./setup.sh service status
 ```
+
+This requires Linux with a running systemd user manager and Hermes with `gateway run --external-supervisor` support. The service uses the project's Hermes home and the executable and PATH selected when you enable it. Provide credentials through the project's Hermes configuration or the service environment. On a headless host, have the administrator enable lingering for the deployment user if the user manager needs to start at boot and stay up across logouts. The main Hermes gateway can stay stopped and disabled. A project installed alongside another project has its own gateway and service name.
+
+`status` returns success once the live project gateway owns a recent native heartbeat and successful scheduler tick. It reports separately when the gateway serves sessions only. A successful tick confirms the scheduler ran, and Hermes cron receipts show individual job results. Use `hermes -p default cron list` in the project shell to see the next run and job ID for each schedule.
+
+The service restarts the full gateway after an exit, including if Hermes briefly starts a sessions-only replacement for a chat. It retries after five seconds, with a limit of five starts in two minutes. Use `./setup.sh service status` and `journalctl --user -u UNIT` to investigate a failed service. After active work settles, use `./setup.sh service restart` to reload the gateway. A restart can interrupt project workers because they share the installation's lifetime. Use `./setup.sh service disable` to remove the unattended registration or `./setup.sh service run` for a guarded foreground gateway.
+
+### Directory removal
+
+The project gateway and the dashboard started by the project shell check the installation while running. They tolerate a path that goes away for less than five seconds and returns as the same directory. If the original directories stay missing, the guard force-stops the servers and their local descendants so Hermes shutdown cannot recreate the installation. Allow up to ten seconds on a responsive host. Files a process wrote before the guard detected deletion can remain. For an update that moves the installation for longer, stop the services before moving it and start them after restoring it.
+
+The gateway checks a per-registration file before starting, including on login or boot. A fresh install at the same path gets a new registration when you enable it. After direct deletion, the old systemd unit and enablement link can remain in the user configuration. They are inert because the required file is gone. There are no separate timers or watchers to retire. To remove an inert registration later, use `systemctl --user disable UNIT`, remove its generated unit file from `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`, and run `systemctl --user daemon-reload`. Use the project service name shown by `./setup.sh service status` before deletion.
+
+An interactive foreground run alone cannot restore scheduling after a logout or crash. A separate path unit would need its own lifetime and a way to reconcile a deletion that happened while it was offline. Linking a unit from the installation would leave a running process in place and may leave an enabled link pointing at a removed file. The project service uses a startup condition for offline deletion and a runtime guard for active deletion. [systemd-run](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html) · [Unit conditions and enablement](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html) · [Service restart limits](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html) · [Path activation](https://www.freedesktop.org/software/systemd/man/latest/systemd.path.html)
+
+For deployments upgraded from a release that used a manually launched gateway or dashboard, stop those existing processes and retire any custom service pointing at this project's home before switching to the managed commands.
 
 Project updates register the proxy if it is missing. To suspend all project jobs, pause the native proxy. To change one job's cadence or pause it, edit its entry in the project `cron.yaml`.
 
