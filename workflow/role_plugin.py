@@ -163,9 +163,7 @@ def register(context):
         if result.get("status") == "blocked":
             return {"action": "block", "message": f"Could not load the {profile} project context. {result['reason']}"}
         context_text = (
-            "Kanban is an administrative routing record. Use typed Worker links and supported routing tools. "
-            "Publish scope, implementation instructions, technical evidence, findings, and decisions in the "
-            "linked source before routing. This rule also applies to the project guidance below.\n\n"
+            "Use Kanban only for routing. Read and record task information in the linked sources.\n\n"
             + (result.get("context") or "")
         )
         if entry and re.fullmatch(r"[0-9a-f]{32}", entry):

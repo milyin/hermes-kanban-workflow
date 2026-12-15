@@ -1,6 +1,6 @@
 # Hermes Kanban workflow specification
 
-Hermes dispatches work, tracks assignments and dependencies, and moves one card through development and review. Kanban is the administrative routing record. Linked issues, PRs, Wiki pages, and explicitly designated artifacts hold the requirements, implementation instructions, technical evidence, findings, rationale, and decisions.
+Hermes dispatches work, tracks assignments and dependencies, and moves one card through development and review. Linked issues, PRs, Wiki pages, and explicitly designated artifacts guide what workers implement and review. Workers pass task information through those records. Kanban tracks routing and delivery receipts.
 
 ## Roles
 

@@ -1,6 +1,6 @@
 <!-- Copyright (c) 2026 -->
 
-Compare `board-checkpoint-<board>` with live evidence across the board. Check `roles.py attention` and acknowledge alerts after recording their disposition. Verify each transition, track unresolved work with an owner and follow-up, and drop settled rows from the checkpoint. Publish and verify recovery decisions and technical evidence in linked sources before routing. Use only administrative receipts on the board. Preserve live holds and use `NEEDS YOU:` only for a verified operator prerequisite. Summarize changes and operator requests.
+Check the board and `roles.py attention`. Read and record recovery decisions in the linked sources. Verify routing, acknowledge handled alerts, and update the checkpoint.
 
 - Keep live claims after caller timeouts. For a settled run with a verified publication, queue `hermes_recover_worker_handoff` and resume through `unblock` or `specify`. Preserve newer claims and operator holds. If the candidate is unusable, verify why and use `hermes_supersede_worker_handoff`. Use `hermes_restart_codex_session` if implementation needs a fresh session.
 - Unblock failed review dispatches back to Review under the recorded reviewer. For an accepted stack whose predecessor landed, run `role_evidence.py resume-stack` so the implementer retargets the same draft, retests, and requests fresh review.

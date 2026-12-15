@@ -443,8 +443,9 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                for url, pin in (expected_review or {}).items() for field, value in pin.items() if value is not None):
             raise EvidencePending("A PR head or base changed after the Developer handoff. Request a fresh review.")
         issue_delivery = delivery_evidence if role == "reviewer" and not reviewed else None
+        issue_reports = []
         if issue_delivery:
-            verify_issue_delivery(issue_delivery, links, env)
+            issue_reports = verify_issue_delivery(issue_delivery, links, env)
         correction_path = directory / f"{role}-correction.json"
         report_path = directory / f"{role}-report.json"
         deadline_path = directory / f"{role}-deadline.json"
@@ -477,9 +478,9 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                 raise WorkflowError("Task links changed while a corrected result was awaiting handoff")
         report = report_context(report_path, original_links, reviewed, implementation_run_id)
         instruction = (f"{prompt}\n\nCurrent named links:\n{json.dumps(original_links, indent=2)}"
-                       f"\n\n{report_instructions(report, role, reviewed)}")
-        if issue_delivery:
-            instruction += f"\n\nVerified implementation evidence: {json.dumps(issue_delivery['references'])}"
+                       f"\n\n{report_instructions(report, role, reviewed, stacked=stacked)}")
+        if issue_reports:
+            instruction += "\n\nImplementation reports:\n" + "\n".join(ref["url"] for ref in issue_reports)
         context = sha256(json.dumps([agent, model, effort, host_mode, sandbox, str(workspace), instruction, reviewed],
                                     sort_keys=True).encode()).hexdigest()
         if continuation is not None and (continuation["context"] != context or restarting):
@@ -645,6 +646,7 @@ def verify_issue_delivery(evidence, links, env):
         tuple(ref[key] for key in fields) for ref in evidence["references"]
     ]:
         raise EvidencePending("The published implementation evidence changed. Request a fresh handoff.")
+    return current
 
 
 def update_links(args, original, links, *, work=None, verified_pr_urls=()):

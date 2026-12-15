@@ -2,7 +2,7 @@
 
 For a dispatched card, call `hermes_run_named_worker`. On `pending` or caller timeout, call it again for the same dispatch and keep the claim. On `host_resource_pressure`, end the turn for automatic retry.
 
-Read back and report the resulting lane and run event. If routing failed, report the exact error. Use `roles.py alert CARD routing` under your profile when the assigned coordinator needs to route recovery. Keep the error in the saved run or linked source. Keep evidence and scope changes in the linked issue or PR. If an operator joins, the operator owns requeueing.
+Verify the lane and run event. If routing fails, keep the error in the saved run and alert the Coordinator with `roles.py alert CARD routing`. The operator owns requeueing after joining a session.
 
 ## Learn from review
 

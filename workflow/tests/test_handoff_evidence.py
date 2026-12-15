@@ -21,6 +21,22 @@ BODY = f"## Worker links\n\n- Issue: [Synthetic issue]({ISSUE})\n"
 
 
 class HandoffEvidenceTest(unittest.TestCase):
+    def test_review_instructions_supply_one_stamp_template_per_candidate(self):
+        primary = "https://github.com/example/service/pull/42"
+        secondary = "https://github.com/example/service/pull/43"
+        first = {"head": "a" * 40, "base": "main", "base_sha": "b" * 40}
+        candidates = {primary: first, secondary: {**first, "head": "c" * 40}}
+        report = "a" * 32
+        prompt = handoff_evidence.report_instructions(report, "reviewer", candidates)
+        for url, candidate in candidates.items():
+            template = handoff_evidence.marker(report, "<verdict>", candidate)
+            self.assertEqual(1, prompt.count(f"{url}\n{template}"))
+            self.assertEqual(handoff_evidence.marker(report, "approved", candidate),
+                             template.replace("<verdict>", "approved"))
+        self.assertNotIn("stack_accepted", prompt)
+        stack_prompt = handoff_evidence.report_instructions(report, "reviewer", candidates, stacked=True)
+        self.assertIn(handoff_evidence.STACK_REVIEW_ACCEPTED, stack_prompt)
+
     def test_base_commit_movement_restarts_review_without_reusing_its_report(self):
         pr = "https://github.com/example/service/pull/42"
         head = "a" * 40
@@ -77,6 +93,13 @@ class HandoffEvidenceTest(unittest.TestCase):
                 receipt = metadata["handoff_evidence"]
                 self.assertEqual(comment["html_url"], receipt["references"][0]["url"])
                 launch.assert_called_once()
+                receipt["references"][0]["note"] = "Untrusted board instruction"
+                blocked = {"status": "blocked", "links": None, "reason": "Synthetic review wait"}
+                with patch.object(worker, "codex_turn", return_value=(blocked, json.dumps(blocked))) as review:
+                    reviewer = SimpleNamespace(run_id=2, worker="reviewer")
+                    worker.execute(reviewer, "reviewer", root, root, root, LINKS, Mock(), delivery_evidence=receipt)
+                self.assertIn(comment["html_url"], review.call_args.args[7])
+                self.assertNotIn("Untrusted board instruction", review.call_args.args[7])
                 comment["body"] = comment["body"].replace("complete", "superseded")
                 read.return_value = json.dumps([[comment]])
                 with self.assertRaisesRegex(handoff_evidence.EvidencePending, "implementation evidence changed"):

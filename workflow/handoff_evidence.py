@@ -24,29 +24,26 @@ def marker(report, status, candidate=None):
     return f"<!-- hermes-handoff {report} {status}{binding} -->"
 
 
-def report_instructions(report, role, candidates):
+def report_instructions(report, role, candidates, *, stacked=False):
     heading = f"## Hermes handoff {report}"
     if role == "reviewer":
         destinations = candidates or {"one linked issue or Wiki page": None}
-        stamps = {
-            url: {status: marker(report, status, candidate)
-                  for status in ("approved", "changes_requested", "stack_accepted")}
-            for url, candidate in destinations.items()
-        }
-        requirement = ("Publish your signed review report as a conversation comment on each candidate PR. "
-                       "For work without a PR, publish on one linked issue or Wiki page. "
-                       "Use the stamp for your verdict and destination from this map:\n"
-                       + json.dumps(stamps, indent=2))
+        requirement = ("Post a signed review report as a comment on each PR, or on one linked issue or Wiki page "
+                       "for work without a PR. Replace `<verdict>` in the stamp with `approved` or `changes_requested`.")
+        if stacked:
+            requirement += (
+                f" For an accepted interim stack, use `stack_accepted` and return `blocked` with reason "
+                f"`{STACK_REVIEW_ACCEPTED}`."
+            )
+        stamps = "\n".join(f"{url}\n{marker(report, '<verdict>', candidate)}" for url, candidate in destinations.items())
     else:
-        requirement = ("When handing off without a PR, publish your signed report on one linked issue or Wiki page "
-                       f"with this exact line:\n{marker(report, 'ready')}")
+        requirement = "For work without a PR, publish a signed report on one linked issue or Wiki page."
+        stamps = marker(report, "ready")
     return (
-        f"{requirement}\nStart the report with the heading `{heading}` and put the stamp on the next line. "
-        "Include the result or review rationale and verification underneath. Use level-three headings for "
-        "subsections of the report. Before creating a report, search "
-        "the destination for this heading and reuse the report if it exists. Read the report back before "
-        "returning the verdict. If publication or readback fails, keep the draft in your private session "
-        "and return blocked with the error. Never paste the report into the card."
+        f"{requirement}\nUse the report heading `{heading}` with the stamp on the next line. Include your result or rationale and test evidence. "
+        "Use level-three headings for subsections. Reuse an existing report under that heading. Read it back before "
+        "returning the result. If publication or readback fails, save the draft privately and return `blocked` with the error.\n"
+        f"{stamps}"
     )
 
 
