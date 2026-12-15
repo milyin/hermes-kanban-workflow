@@ -23,7 +23,7 @@ BINDING = Path("kanban-workflow/workprompts-root")
 def identity(path, kind):
     try:
         details = path.lstat()
-    except (FileNotFoundError, NotADirectoryError):
+    except (FileNotFoundError, NotADirectoryError, PermissionError):
         return None
     return (details.st_dev, details.st_ino) if kind(details.st_mode) else None
 
@@ -35,11 +35,11 @@ def namespace_pids(path):
     raise RuntimeError(f"No PID namespace information in {path}")
 
 
-def stop_children(child, namespace_depth):
+def stop_children(child, namespace_depth, *, immediate=False):
     # This process is the subreaper. Even a daemon that double-forks and calls
     # setsid() must eventually be reparented here. Kill the direct children
     # repeatedly as their descendants are adopted.
-    deadline = time.monotonic() + STOP_SECONDS
+    deadline = time.monotonic() + (0 if immediate else STOP_SECONDS)
     notified = set()
     while True:
         child.poll()
@@ -79,16 +79,18 @@ def supervise(root, home, command, env, *, registration=None):
             details = os.fstat(fd)
             roots.append((details.st_dev, details.st_ino))
 
+        def directories_match():
+            return roots == [identity(root, stat.S_ISDIR), identity(home, stat.S_ISDIR)]
+
         def installed():
-            return (roots == [identity(root, stat.S_ISDIR), identity(home, stat.S_ISDIR)]
-                    and identity(home / BINDING, stat.S_ISREG) is not None
+            return (directories_match() and identity(home / BINDING, stat.S_ISREG) is not None
                     and not os.path.lexists(home / UNINSTALLED)
                     and (registration is None or identity(registration, stat.S_ISREG) is not None))
 
-        return supervise_child(root, command, env, installed)
+        return supervise_child(root, command, env, installed, directories_match)
 
 
-def supervise_child(root, command, env, installed):
+def supervise_child(root, command, env, installed, directories_match):
     if not installed():
         return DELETED
     if sys.platform != "linux":
@@ -135,4 +137,6 @@ def supervise_child(root, command, env, installed):
             time.sleep(POLL_SECONDS)
         return 0
     finally:
-        stop_children(child, len(pids) - 1)
+        # A normal Hermes shutdown writes lifecycle state and can recreate its
+        # home after deletion. Save state only while the original home exists.
+        stop_children(child, len(pids) - 1, immediate=not directories_match())

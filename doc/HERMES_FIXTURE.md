@@ -88,8 +88,8 @@ while running and while stopped. The foreground mode uses the same service
 entry point and starts the replacement explicitly. For a login or reboot
 check, use a disposable deployment with the user manager configured for the
 intended login or boot behavior. Record its unit name before deletion, then
-check that the unit has no main PID and that the installation directory stays
-absent after the user manager starts again.
+check that the unit has no main PID, the registration marker stays absent,
+and no jobs run after the user manager starts again.
 
 ## Exercise the installed profile history dashboard
 

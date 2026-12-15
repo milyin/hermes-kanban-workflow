@@ -86,6 +86,7 @@ class ProjectServiceTest(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "Linux process subreaper")
     def test_guard_tolerates_brief_rename_then_reaps_a_detached_worker_on_deletion(self):
         worker_pid = self.state / "worker.pid"
+        shutdown_write = self.state / "shutdown-write"
         synthetic = self.state / "worker.py"
         synthetic.write_text(
             "import os, signal, sys, time\n"
@@ -97,13 +98,14 @@ class ProjectServiceTest(unittest.TestCase):
             "        Path(sys.argv[1]).write_text(str(os.getpid()))\n"
             "        time.sleep(20)\n"
             "    os._exit(0)\n"
+            "signal.signal(signal.SIGTERM, lambda sig, frame: Path(sys.argv[2]).touch())\n"
             "time.sleep(20)\n"
         )
         command = [sys.executable, "-c",
                    "import os, sys; from pathlib import Path; import service_guard as guard; "
                    "guard.MISSING_SECONDS = 1; guard.STOP_SECONDS = .3; guard.POLL_SECONDS = .05; "
                    "sys.exit(guard.supervise(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3:], os.environ))",
-                   str(self.root), str(self.home), sys.executable, str(synthetic), str(worker_pid)]
+                   str(self.root), str(self.home), sys.executable, str(synthetic), str(worker_pid), str(shutdown_write)]
         guard = subprocess.Popen(command, cwd=Path(service.__file__).parent, stderr=subprocess.PIPE, text=True)
         try:
             deadline = time.monotonic() + 4
@@ -130,6 +132,7 @@ class ProjectServiceTest(unittest.TestCase):
             _, stderr = guard.communicate(timeout=4)
             self.assertEqual(DELETED, guard.returncode, stderr)
             self.assertFalse(worker.exists())
+            self.assertFalse(shutdown_write.exists())
         finally:
             if guard.poll() is None:
                 guard.terminate()

@@ -165,6 +165,8 @@ class FixtureProject:
         wait_for(lambda: not Path(f"/proc/{pid}").exists() and port_closed(self.port),
                  10, "deleted gateway and dashboard to stop")
         print(f"Deleted {self.root.name}: gateway and dashboard stopped in {time.monotonic() - started:.2f}s")
+        assert not self.marker.exists()
+        assert not (self.home / ".clean_shutdown").exists(), "The gateway wrote shutdown state after deletion"
         if self.use_systemd:
             systemctl("daemon-reload")
             systemctl("start", self.unit.name)
