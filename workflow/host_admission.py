@@ -1,15 +1,18 @@
 """Coordinate provider startup and sample Linux host memory at admission."""
 
+import argparse
 from contextlib import ExitStack, contextmanager
 import math
 import os
 from pathlib import Path
 import re
 import stat
+import sys
 import time
 
+from admission_policy import AdmissionPolicy
 from codex_session import WorkflowError
-from kanban import load, lock, save
+from kanban import emit, hermes_home, load, lock, save
 
 
 PRESSURE_STATUS = "host_resource_pressure"
@@ -48,6 +51,52 @@ def threshold(name, default, *, maximum=math.inf):
     except ValueError:
         pass
     raise WorkflowError(f"Invalid managed worker threshold: {name}")
+
+
+def memory_thresholds():
+    return (threshold("HERMES_KANBAN_MIN_AVAILABLE_MIB", 1024),
+            threshold("HERMES_KANBAN_MAX_MEMORY_PSI_AVG10", 20, maximum=100))
+
+
+def recovery_tick(home):
+    policy = AdmissionPolicy.configured(home)
+    if policy is None:
+        return {"phase": "disabled", "temporary_limit": None}
+
+    def headroom():
+        minimum, maximum = memory_thresholds()
+        available, psi = memory_metrics()
+        return (available is not None and available >= minimum + 256
+                and psi is not None and psi <= maximum / 2)
+
+    return policy.tick(headroom)
+
+
+@contextmanager
+def managed_run(home):
+    """Track named turns through completion so a recovery run is demonstrably solo."""
+    policy = AdmissionPolicy.configured(home)
+    with ExitStack() as lease:
+        succeeded = None
+        if policy is not None:
+            try:
+                succeeded = lease.enter_context(policy.named_run())
+            except (OSError, ValueError) as error:
+                print(f"Workflow admission could not acquire the run lease: {error}", file=sys.stderr)
+                raise HostResourcePressure({"metric": "adaptive_concurrency_lease", "required": True},
+                                           {"lease_available": False}) from error
+            if succeeded is None:
+                raise HostResourcePressure({"metric": "adaptive_concurrency", "maximum": 1},
+                                           {"managed_worker_in_progress": True})
+
+        def finish():
+            if succeeded is not None:
+                try:
+                    succeeded()
+                except (OSError, ValueError) as error:
+                    print(f"Workflow admission could not record solo completion: {error}", file=sys.stderr)
+
+        yield finish
 
 
 def startup_lock_path():
@@ -93,14 +142,23 @@ def _startup_attempt():
         if 0 <= elapsed < SETTLE_SECONDS:
             raise HostResourcePressure({"metric": "seconds_since_startup", "minimum": SETTLE_SECONDS},
                                        {"seconds_since_startup": round(elapsed, 2)})
-        minimum = threshold("HERMES_KANBAN_MIN_AVAILABLE_MIB", 1024)
-        maximum = threshold("HERMES_KANBAN_MAX_MEMORY_PSI_AVG10", 20, maximum=100)
+        minimum, maximum = memory_thresholds()
+        policy = AdmissionPolicy.configured(hermes_home())
+        observed_at = policy.clock() if policy else None
         available, psi = memory_metrics()
         measurements = {"available_mib": None if available is None else round(available, 2), "memory_psi_some_avg10": psi}
+        failed = None
         if available is not None and available < minimum:
-            raise HostResourcePressure({"metric": "available_mib", "minimum": minimum}, measurements)
-        if psi is not None and psi > maximum:
-            raise HostResourcePressure({"metric": "memory_psi_some_avg10", "maximum": maximum}, measurements)
+            failed = {"metric": "available_mib", "minimum": minimum}
+        elif psi is not None and psi > maximum:
+            failed = {"metric": "memory_psi_some_avg10", "maximum": maximum}
+        if failed:
+            if policy:
+                try:
+                    policy.pressure(failed["metric"], observed_at=observed_at)
+                except (OSError, ValueError) as error:
+                    print(f"Workflow admission could not record memory pressure: {error}", file=sys.stderr)
+            raise HostResourcePressure(failed, measurements)
 
         def record_startup():
             save(stamp, time.monotonic())
@@ -108,3 +166,19 @@ def _startup_attempt():
         record_startup()
         stack.callback(record_startup)
         yield stack.close
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("status", "tick"))
+    args = parser.parse_args()
+    home = hermes_home()
+    try:
+        policy = AdmissionPolicy.configured(home)
+        emit(policy.status() if args.action == "status" and policy is not None else recovery_tick(home))
+    except (OSError, ValueError, WorkflowError) as error:
+        parser.exit(1, f"Workflow admission: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

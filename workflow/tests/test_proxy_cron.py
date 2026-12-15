@@ -29,6 +29,19 @@ class ProxyCronTest(unittest.TestCase):
         self.system = WORKFLOW / "code"
         self.state = root / "state.json"
 
+    def test_recovery_tick_runs_while_a_previous_proxy_invocation_is_busy(self):
+        home = self.project.parent / "home"
+        with patch.object(sys, "argv", ["proxy_cron.py"]), \
+                patch.object(proxy_cron, "hermes_home", return_value=home), \
+                patch.object(proxy_cron, "installation_root", return_value=home.parent), \
+                patch.object(proxy_cron, "workprompt_repository", return_value=self.project), \
+                patch.object(proxy_cron, "lock", return_value=nullcontext(None)), \
+                patch.object(proxy_cron, "recovery_tick") as tick, \
+                patch.object(proxy_cron, "run_due") as run:
+            self.assertEqual(0, proxy_cron.main())
+        tick.assert_called_once_with(home)
+        run.assert_not_called()
+
     def test_shipped_jobs_grant_board_tools_only_to_the_intended_memory_passes(self):
         jobs = proxy_cron.effective_jobs(self.system, None)
         board_memory = f"kanban,terminal,skills,{roles.MEMORY_TOOLSET}"

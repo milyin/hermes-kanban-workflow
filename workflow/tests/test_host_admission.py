@@ -40,7 +40,83 @@ class HostAdmissionTest(unittest.TestCase):
     def advance_clock(self, seconds):
         self.clock.monotonic.return_value += seconds
 
+    def enable_adaptive_policy(self):
+        runtime = self.root / "kanban-workflow"
+        runtime.mkdir()
+        self.enterContext(patch.dict(os.environ, {"HERMES_MANAGED_DIR": str(runtime / "admission")}))
+        self.enterContext(patch.object(host_admission, "hermes_home", return_value=self.root))
+        return host_admission.AdmissionPolicy.configured(self.root)
+
+    def test_run_lease_failure_defers_provider_with_healthy_memory_during_reduction(self):
+        policy = self.enable_adaptive_policy()
+        reduced = policy.pressure("available_mib")
+        open_path = Path.open
+        start_provider = Mock()
+
+        def fail_lease(path, *args, **kwargs):
+            if path == policy.directory / "workers.lock":
+                raise PermissionError("synthetic lease failure")
+            return open_path(path, *args, **kwargs)
+
+        def launch():
+            with host_admission.managed_run(self.root) as completed, host_admission.admit_startup():
+                start_provider()
+                completed()
+
+        with patch.object(Path, "open", fail_lease), self.assertRaises(host_admission.HostResourcePressure) as refused:
+            launch()
+        self.assertEqual({
+            "status": "host_resource_pressure", "links": None, "retryable": True,
+            "failed_threshold": {"metric": "adaptive_concurrency_lease", "required": True},
+            "measurements": {"lease_available": False},
+        }, refused.exception.result)
+        start_provider.assert_not_called()
+        self.metrics.assert_not_called()
+        self.assertEqual(reduced, policy.status())
+
+        launch()
+        start_provider.assert_called_once()
+        self.assertTrue(policy.status()["solo_succeeded"])
+
+    def test_only_a_successful_solo_result_allows_recovery(self):
+        policy = self.enable_adaptive_policy()
+        policy.clock = self.clock.time
+        policy.pressure("available_mib")
+        args = SimpleNamespace(run_id=1, worker="reviewer")
+        links = {"repositories": [], "issues": [], "pull_requests": [], "wiki_pages": []}
+        blocked = {"status": "blocked", "links": None, "reason": "synthetic blocker"}
+        approved = {"status": "approved", "links": None, "reason": None}
+        changes_requested = {"status": "changes_requested", "links": None, "reason": None}
+        turn = Mock()
+        heads = Mock(return_value={})
+
+        def execute(result):
+            turn.return_value = (result, b"synthetic response")
+            return worker.execute(args, "reviewer", self.root, self.root, self.root, links, Mock())[0]
+
+        with patch.multiple(worker, hermes_home=Mock(return_value=self.root),
+                            read_card_settings=Mock(return_value={}), configured=Mock(return_value=False),
+                            worker_preset=Mock(return_value=("codex", "model", "Review", False)),
+                            codex_env=Mock(return_value={}), codex_environment=Mock(return_value=nullcontext({})),
+                            candidate_heads=heads, codex_turn=turn):
+            self.assertEqual(blocked, execute(blocked))
+            self.advance_clock(300)
+            policy.tick(lambda: True)
+            self.advance_clock(300)
+            self.assertEqual("reduced", policy.tick(lambda: True)["phase"])
+            self.assertFalse(policy.status().get("solo_succeeded"))
+
+            heads.side_effect = [{}, {"https://github.com/example/project/pull/1": "b" * 40}]
+            with self.assertRaisesRegex(WorkflowError, "review candidates changed"):
+                execute(approved)
+            self.assertEqual("reduced", policy.tick(lambda: True)["phase"])
+
+            heads.side_effect = None
+            self.assertEqual(changes_requested, execute(changes_requested))
+            self.assertEqual("trial", policy.tick(lambda: True)["phase"])
+
     def test_startup_is_serialized_and_followed_by_a_settling_window(self):
+        policy = self.enable_adaptive_policy()
         with host_admission.admit_startup() as launched:
             with self.assertRaises(host_admission.HostResourcePressure) as refused:
                 with host_admission.admit_startup():
@@ -57,6 +133,7 @@ class HostAdmissionTest(unittest.TestCase):
             with host_admission.admit_startup():
                 pass
             self.assertEqual(2, self.metrics.call_count)
+        self.assertEqual("normal", policy.status()["phase"])
 
     def test_missing_metrics_use_whichever_measurement_is_available(self):
         for metrics, bad in (((None, 31), "memory_psi_some_avg10"), ((32, None), "available_mib"),
@@ -93,6 +170,7 @@ class HostAdmissionTest(unittest.TestCase):
                          refused.exception.result["measurements"])
 
     def test_codex_defers_before_spawning_or_resuming_and_then_reuses_the_thread(self):
+        policy = self.enable_adaptive_policy()
         args = SimpleNamespace(run_id=2, worker="reviewer")
         client = Mock(permission_profile="managed", approval_policy="never", completed={"turn": {"status": "completed"}})
         client.start_turn.return_value = "turn"
@@ -112,6 +190,8 @@ class HostAdmissionTest(unittest.TestCase):
 
                 with self.assertRaises(host_admission.HostResourcePressure):
                     turn()
+                decision = policy.status()
+                self.assertEqual(("reduced", "available_mib"), (decision["phase"], decision["reason"]))
                 server.assert_not_called()
                 self.metrics.return_value = (4096, 0)
                 self.assertEqual("approved", turn()[0]["status"])
@@ -120,6 +200,7 @@ class HostAdmissionTest(unittest.TestCase):
         client.open_thread.assert_called_once()
 
     def test_copilot_defers_before_the_probe_and_launches_when_healthy(self):
+        policy = self.enable_adaptive_policy()
         workspace = self.root / "checkout"
         workspace.mkdir()
         saved_work = workspace / "existing-work"
@@ -138,6 +219,8 @@ class HostAdmissionTest(unittest.TestCase):
             self.metrics.return_value = (4096, 89)
             with self.assertRaises(host_admission.HostResourcePressure):
                 turn()
+            decision = policy.status()
+            self.assertEqual(("reduced", "memory_psi_some_avg10"), (decision["phase"], decision["reason"]))
             probe.assert_not_called()
             spawn.assert_not_called()
             self.metrics.return_value = (4096, 0)
