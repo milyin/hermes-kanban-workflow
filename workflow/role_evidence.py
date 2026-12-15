@@ -31,7 +31,7 @@ AUTOMATION_SIGNATURE = re.compile(
     r"(?:Codex|Hermes(?: Agent)?|Automation|Automated Reviewer)(?:\s*\([^\r\n]+\))?",
     re.IGNORECASE,
 )
-PR_FIELDS = ("author,baseRefName,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,"
+PR_FIELDS = ("author,baseRefName,baseRefOid,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,"
              "mergeCommit,mergedAt,reviewDecision,state,statusCheckRollup,url")
 REWORK_PENDING = "pr_rework_pending"
 
@@ -296,7 +296,7 @@ def recovered_prs(metadata):
     return candidates
 
 
-def verify_live_handoff_prs(candidates, inputs, description):
+def verify_live_handoff_prs(candidates, inputs, description, *, open_base_commits):
     if {key: head for key, (head, _) in candidates.items()} != {key: head for key, (_, head) in inputs.items()}:
         raise WorkflowError(f"The {description} differs from the exact reviewer-approved PR set or head")
     for key, (url, head) in inputs.items():
@@ -304,9 +304,15 @@ def verify_live_handoff_prs(candidates, inputs, description):
         if (pr["state"] not in {"OPEN", "MERGED"} or pr["headRefOid"] != head
                 or pr["baseRefName"] != candidates[key][1]):
             raise WorkflowError(f"{url} differs from the {description}'s head or base")
+        if pr["state"] == "OPEN" and key in open_base_commits:
+            reviewed_base = open_base_commits[key]
+            live_base = pr.get("baseRefOid")
+            if live_base != reviewed_base:
+                raise WorkflowError(f"{url} has base commit {live_base or 'unavailable'}, "
+                                    f"but the review verified {reviewed_base}. Request fresh independent review.")
 
 
-def all_reviewed_prs(card, *, allow_stacked=False, require_done=True):
+def all_reviewed_prs(card, *, allow_stacked=False, require_done=True, check_open_base=True):
     inputs = latest_review(card, require_done=require_done)
     routing = implementation_handoff(card)
     handoff = delivery_handoff(card, routing)
@@ -317,6 +323,7 @@ def all_reviewed_prs(card, *, allow_stacked=False, require_done=True):
         raise WorkflowError("The developer handoff has invalid metadata")
     managed = "handoff_evidence" in metadata
     delivery_pins = recovered_prs(metadata) if managed or handoff is not routing else None
+    reviewed_bases = {}
     if managed:
         review_run = completion_event(card)["run_id"]
         run = next(run for run in card["runs"] if run["id"] == review_run)
@@ -326,6 +333,9 @@ def all_reviewed_prs(card, *, allow_stacked=False, require_done=True):
         if (evidence.get("verdict") != "approved" or set(pins) != set(inputs)
                 or {url: (pin.get("head"), pin.get("base")) for url, pin in pins.items()} != delivery_pins):
             raise WorkflowError("The managed approval lacks a verified review report for the delivered head and base")
+        reviewed_bases = {url: pin.get("base_sha") for url, pin in pins.items()}
+        if any(not isinstance(sha, str) or not SHA.fullmatch(sha) for sha in reviewed_bases.values()):
+            raise WorkflowError("The managed approval lacks a verified base commit")
     stack_evidence = [metadata, *metadata.get("components", []), *metadata.get("pull_requests", [])]
     if not allow_stacked and any(
         item.get("stack_parent") and not item.get("stack_retargeted") for item in stack_evidence
@@ -342,7 +352,10 @@ def all_reviewed_prs(card, *, allow_stacked=False, require_done=True):
         if reviewed and item.get("head_sha") and reviewed[1] != item["head_sha"]:
             raise WorkflowError("The developer handoff and independent reviewer recorded different PR heads")
     if delivery_pins is not None:
-        verify_live_handoff_prs(delivery_pins, inputs, "verified review report" if managed else "recovered delivery handoff")
+        verify_live_handoff_prs(
+            delivery_pins, inputs, "verified review report" if managed else "recovered delivery handoff",
+            open_base_commits=reviewed_bases if check_open_base else {},
+        )
     return inputs
 
 
@@ -471,7 +484,7 @@ def notify_merges(args):
     notified, failures = [], []
     with lock(hermes_home() / "kanban-workflow" / "release.lock"):
         card = show(args.card)
-        targets = all_reviewed_prs(card, require_done=card["task"]["status"] != "archived")
+        targets = all_reviewed_prs(card, require_done=card["task"]["status"] != "archived", check_open_base=False)
         for url, head in targets.values():
             try:
                 repository, number, pr = pull_request(url)
@@ -619,7 +632,7 @@ def prepare_rework(args, *, require_conflict=False):
     if (task["title"].startswith(MARKER) or task.get("claim_lock") or task.get("current_run_id")
             or task.get("worker_pid")):
         raise WorkflowError("Resolve the card hold or wait for its current claim before returning it to rework")
-    targets = all_reviewed_prs(card)
+    targets = all_reviewed_prs(card, check_open_base=False)
     key = args.url.rstrip("/").lower()
     target = targets.get(key)
     if target is None:

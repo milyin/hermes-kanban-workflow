@@ -54,6 +54,19 @@ def reviewed_card(implementer="developer", reviewer="reviewer"):
     }
 
 
+def managed_reviewed_card():
+    card = reviewed_card()
+    reviewed, delivered = card["runs"]
+    delivered["metadata"]["handoff_evidence"] = {"references": [{"source": URL, "url": URL + "#verification"}]}
+    delivered["metadata"]["pull_requests"][0].update(head_sha=HEAD, base_branch="develop")
+    reviewed["metadata"]["review_evidence"] = {
+        "verdict": "approved",
+        "references": [{"source": URL, "url": URL + "#issuecomment-1", "sha256": "e" * 64,
+                        "candidate": {"head": HEAD, "base": "develop", "base_sha": OLD_HEAD}}],
+    }
+    return card
+
+
 def retried_review_card():
     card = reviewed_card()
     completed, delivery = card["runs"]
@@ -91,28 +104,53 @@ def bound_app_settings(home):
 
 class RolesTest(unittest.TestCase):
     def test_managed_release_requires_linked_review_evidence_for_the_delivered_base(self):
-        card = reviewed_card()
-        reviewed, delivered = card["runs"]
-        delivered["metadata"]["handoff_evidence"] = {"references": [{"source": URL, "url": URL + "#verification"}]}
-        delivered["metadata"]["pull_requests"][0].update(head_sha=HEAD, base_branch="develop")
+        card = managed_reviewed_card()
+        reviewed = card["runs"][0]["metadata"]
+        report = reviewed.pop("review_evidence")
         with self.assertRaisesRegex(WorkflowError, "lacks a verified review report"):
             role_evidence.all_reviewed_prs(card)
-        candidate = {"head": HEAD, "base": "main", "base_sha": OLD_HEAD}
-        reviewed["metadata"]["review_evidence"] = {
-            "verdict": "approved",
-            "references": [{"source": URL, "url": URL + "#issuecomment-1",
-                            "sha256": "e" * 64, "candidate": candidate}],
-        }
+        reviewed["review_evidence"] = report
+        candidate = report["references"][0]["candidate"]
+        candidate["base"] = "main"
         with self.assertRaisesRegex(WorkflowError, "lacks a verified review report"):
             role_evidence.all_reviewed_prs(card)
         candidate["base"] = "develop"
-        live = {"state": "OPEN", "headRefOid": HEAD, "baseRefName": "main"}
+        live = {"state": "OPEN", "headRefOid": HEAD, "baseRefName": "main", "baseRefOid": OLD_HEAD}
         with patch.object(role_evidence, "pull_request", return_value=("example/project", "42", live)):
             with self.assertRaisesRegex(WorkflowError, "verified review report's head or base"):
                 role_evidence.all_reviewed_prs(card)
             live["baseRefName"] = "develop"
             self.assertEqual({URL: (URL, HEAD)}, role_evidence.all_reviewed_prs(card))
         self.assertFalse(role_evidence.exact_approval([], "operator", HEAD))
+
+    def test_managed_release_requires_the_reviewed_base_commit_for_open_prs(self):
+        card = managed_reviewed_card()
+        live = {"state": "OPEN", "headRefOid": HEAD, "baseRefName": "develop", "baseRefOid": "f" * 40}
+        with patch.object(role_evidence, "pull_request", return_value=("example/project", "42", live)):
+            with self.assertRaisesRegex(WorkflowError, "Request fresh independent review"):
+                role_evidence.all_reviewed_prs(card)
+            self.assertEqual({URL: (URL, HEAD)}, role_evidence.all_reviewed_prs(card, check_open_base=False))
+            live["state"] = "MERGED"
+            self.assertEqual({URL: (URL, HEAD)}, role_evidence.all_reviewed_prs(card))
+            live["baseRefName"] = "main"
+            with self.assertRaisesRegex(WorkflowError, "verified review report's head or base"):
+                role_evidence.all_reviewed_prs(card)
+
+    def test_managed_merge_stops_if_the_base_moves_after_the_release_checks(self):
+        args = role_evidence.parser().parse_args(["merge", "t_a", URL, "--method", "squash"])
+        card = managed_reviewed_card()
+        before = {"state": "OPEN", "headRefOid": HEAD, "baseRefName": "develop", "baseRefOid": OLD_HEAD}
+        after = {**before, "baseRefOid": "f" * 40}
+        with patch.object(role_evidence, "policy", return_value=MANIFEST), patch.object(role_evidence, "show", return_value=card), \
+                patch.object(role_evidence, "lock", return_value=nullcontext()), \
+                patch.object(role_evidence, "pull_request", side_effect=[
+                    ("example/project", "42", before), ("example/project", "42", after),
+                ]), patch.object(role_evidence, "inspect_release", return_value=("example/project", "42", before)) as inspect, \
+                patch.object(role_evidence, "merge_pr") as merge:
+            with self.assertRaisesRegex(WorkflowError, "Request fresh independent review"):
+                args.handler(args)
+        inspect.assert_called_once_with(MANIFEST, URL, HEAD, merged=False)
+        merge.assert_not_called()
 
     def setUp(self):
         temporary = TemporaryDirectory()
@@ -528,13 +566,17 @@ class RolesTest(unittest.TestCase):
 
     def test_merge_handoff_ignores_approval_and_records_confirmed_revision_once(self):
         args = role_evidence.parser().parse_args(["notify-merges", "t_a"])
-        card = reviewed_card()
+        card = managed_reviewed_card()
         secondary = URL.replace("/42", "/43")
         card["task"]["body"] += f"- <{secondary}>\n"
-        card["runs"][0]["metadata"]["approved_prs"][secondary] = HEAD
-        card["runs"][1]["metadata"]["pull_requests"].append({"pr_url": secondary})
+        reviewed, delivered = (run["metadata"] for run in card["runs"])
+        reviewed["approved_prs"][secondary] = HEAD
+        references = reviewed["review_evidence"]["references"]
+        references.append({**references[0], "source": secondary, "url": secondary + "#issuecomment-2"})
+        delivered["pull_requests"].append({**delivered["pull_requests"][0], "pr_url": secondary})
         merged = {"url": URL, "state": "MERGED", "mergedAt": "2026-01-03T10:00:00Z",
-                  "baseRefName": "develop", "headRefOid": HEAD, "mergeCommit": {"oid": OLD_HEAD}}
+                  "baseRefName": "develop", "baseRefOid": "f" * 40, "headRefOid": HEAD,
+                  "mergeCommit": {"oid": OLD_HEAD}}
         approved = {**merged, "url": secondary, "state": "OPEN", "mergedAt": None, "reviewDecision": "APPROVED"}
         with TemporaryDirectory() as temporary:
             project = workprompts.initialize(Path(temporary) / "project")
