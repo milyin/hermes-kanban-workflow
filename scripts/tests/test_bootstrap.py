@@ -201,6 +201,20 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(self.receipt.read_text().splitlines()[:2], [str(chosen), str(chosen)])
         self.assertFalse((fake_home / TEMPLATE).exists())
 
+    def test_interactive_directory_reprompts_after_invalid_input_and_occupied_path(self):
+        occupied = self.area / "occupied"
+        occupied.write_text("Keep this file.\n")
+        code, output = self.run_bootstrap(parent_input=[
+            b"invalid-\xd1-directory\n", "~another-user", occupied.name, "valid-install",
+        ])
+        self.assertEqual(0, code, output)
+        self.assertIn("Could not read the installation directory.", output)
+        self.assertIn("Use ~/ for your home directory", output)
+        self.assertIn("Could not create the installation directory.", output)
+        self.assertEqual(4, output.count("Installation directory > "))
+        self.assertEqual("Keep this file.\n", occupied.read_text())
+        self.assertEqual(str(self.area / "valid-install"), self.receipt.read_text().splitlines()[0])
+
     def test_reuses_original_checkout_and_refuses_uncommitted_source_edits(self):
         parent = self.area / "existing"
         code, output = self.run_bootstrap("--parent", parent)
