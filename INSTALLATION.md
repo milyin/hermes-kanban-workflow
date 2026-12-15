@@ -10,6 +10,8 @@ curl -fsSL https://raw.githubusercontent.com/milyin/hermes-kanban-workflow/main/
 
 Enter an absolute path or a path relative to the directory where you started the installer. For example, from `~/HERMES_DEV`, entering `HERMES_KANBAN_PREBINDGEN` installs the local Hermes instance in `~/HERMES_DEV/HERMES_KANBAN_PREBINDGEN/.hermes-local/`. Choose a dedicated directory for each installation. The installer refuses the home directory itself. The project workflow repository sits beside `.hermes-local/`. To reopen the wizard from the installation directory, run `.hermes-local/kanban-workflow/source/install.sh init`.
 
+Type a listed choice, or press Enter to use the default shown in brackets. If an answer is invalid or cannot be decoded, setup explains the problem and asks again at the same prompt. Set `NO_COLOR=1` for plain output.
+
 ## 1. Prerequisites
 
 Install Bash, Git, `flock`, Python 3.9 or later with `venv` and `ensurepip`, and [Codex CLI](https://learn.chatgpt.com/docs/quickstart) 0.172.0 or later. Hermes must support `hermes pm install`, `hermes dashboard --isolated`, and `hermes kanban create --workspace scratch`. You can reuse an existing Hermes installation.

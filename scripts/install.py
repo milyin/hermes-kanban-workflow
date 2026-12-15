@@ -15,6 +15,8 @@ import tempfile
 import sqlite3
 import stat
 
+import install_ui as ui
+
 TEMPLATE = Path(__file__).resolve().parents[1]
 sys.path.insert(1, str(TEMPLATE / "workflow"))
 
@@ -24,7 +26,7 @@ from github_app_setup import (PROJECT_KEY, configure_github_app, read_project_co
                               validate_private_key, validate_project_config)
 from hermes_dashboard import (PORT_ENV, DashboardPortInUse, dashboard_running, parse_port,
                               read_dashboard_settings, ssh_defaults)
-from install_progress import InstallStageError, failure_cause, matching_failures, progress, run_stage
+from install_progress import InstallStageError, failure_cause, matching_failures, run_stage
 
 
 from deployment import (BOARD_SLUG, UNINSTALLED, board_database, configured_board, deployment_home, environment,
@@ -146,31 +148,6 @@ def configure_native_dispatch(env, home, *, gateway_dispatch=True):
             raise RuntimeError(f"Hermes did not apply {key}={value}. Check deployment configuration overrides.")
 
 
-def ask(label, default, validate=str, *, require_utf8=False):
-    prompt = f"{label} [{default}]" if default else label
-    while True:
-        try:
-            answer = input(f"{prompt}: ")
-            if require_utf8:
-                # Reject undecodable bytes that Python may preserve via surrogateescape.
-                answer.encode("utf-8")
-        except UnicodeError as error:
-            raise ValueError(f"Could not read the answer for {label}. "
-                             "Set your terminal to UTF-8, then resume setup and retype the answer.") from error
-        value = answer.strip() or str(default)
-        try:
-            return validate(value)
-        except ValueError as error:
-            print(error, file=sys.stderr)
-
-
-def access_mode(value):
-    value = value.lower()
-    if value not in ("local", "ssh"):
-        raise ValueError("Enter local or ssh.")
-    return value
-
-
 def ssh_host(value):
     if not re.fullmatch(r"[\w:.%\-]+", value, re.ASCII):
         raise ValueError("Enter a hostname, SSH alias, or IP address.")
@@ -184,29 +161,29 @@ def ssh_user(value):
 
 
 def codex_model_id(value):
-    if len(value.split()) != 1 or value.startswith("-"):
+    if len(value.split()) != 1 or value.startswith("-") or not value.isprintable():
         raise ValueError("Enter a single Codex model ID.")
     return value
 
 
 def select_dashboard(settings):
     inferred_mode = "ssh" if settings.get("HERMES_DASHBOARD_SSH_HOST") or os.environ.get("SSH_CONNECTION") else "local"
-    mode = ask("Dashboard access (local/ssh)", settings.get("HERMES_DASHBOARD_ACCESS") or inferred_mode,
-               access_mode)
+    mode = ui.choose("Dashboard access", ("local", "ssh"),
+                     default=settings.get("HERMES_DASHBOARD_ACCESS") or inferred_mode)
     settings["HERMES_DASHBOARD_ACCESS"] = mode
     if mode == "ssh":
         host, ssh_port, user = ssh_defaults()
-        settings["HERMES_DASHBOARD_SSH_HOST"] = ask(
+        settings["HERMES_DASHBOARD_SSH_HOST"] = ui.ask(
             "SSH hostname or IP (as seen by your client)", settings.get("HERMES_DASHBOARD_SSH_HOST") or host,
             ssh_host,
         )
-        settings["HERMES_DASHBOARD_SSH_USER"] = ask(
+        settings["HERMES_DASHBOARD_SSH_USER"] = ui.ask(
             "SSH username", settings.get("HERMES_DASHBOARD_SSH_USER") or user, ssh_user,
         )
-        settings["HERMES_DASHBOARD_SSH_PORT"] = str(ask(
+        settings["HERMES_DASHBOARD_SSH_PORT"] = str(ui.ask(
             "SSH server port", settings.get("HERMES_DASHBOARD_SSH_PORT") or ssh_port, parse_port,
         ))
-        forward_port = ask(
+        forward_port = ui.ask(
             "Forwarded port on your client (optional)", settings.get("HERMES_DASHBOARD_FORWARD_PORT") or "",
             lambda value: str(parse_port(value)) if value else "",
         )
@@ -229,7 +206,7 @@ def select_dashboard_port(settings, home):
             raise ValueError(f"{error} Choose another dashboard port.") from error
         return str(port)
 
-    port = ask(f"Dashboard port on this host ({choice})", current, validate)
+    port = ui.ask(f"Dashboard port on this host ({choice})", current, validate)
     if port:
         settings[PORT_ENV] = port
     else:
@@ -282,7 +259,7 @@ def initialize_workflow(root, env, *, verbose=False):
             fallback="Check Python venv support and write permissions.",
         )
     else:
-        progress(f"Using the existing workflow Python environment at {venv}.")
+        ui.progress(f"Using the existing workflow Python environment at {venv}.")
     install_workflow_requirements(venv_python, env, verbose=verbose)
     load_workflow_site(home)
 
@@ -350,9 +327,9 @@ def install_root_launcher(home, *, script="env.sh"):
                 and launcher.read_bytes() == legacy_contents):
             write_atomic(launcher, contents, 0o755)
             return launcher
-        print(f"Using the template {action} command because {launcher} is already occupied.", file=sys.stderr)
+        ui.progress(f"Using the template {action} command because {launcher} is already occupied.")
     except OSError as error:
-        print(f"Using the template {action} command because the root launcher is unavailable ({error}).", file=sys.stderr)
+        ui.progress(f"Using the template {action} command because the root launcher is unavailable ({error}).")
     return None
 
 
@@ -504,9 +481,9 @@ def uninstall(root):
         for path, target in aliases:
             if path.is_symlink() and path.readlink() == target:
                 path.unlink()
-                print(f"Removed {path.relative_to(root)}")
+                ui.write(f"Removed {path.relative_to(root)}")
             elif info(path) is not None:
-                print(f"Kept occupied {path.relative_to(root)}")
+                ui.write(f"Kept occupied {path.relative_to(root)}")
         for script in ROOT_LAUNCHERS:
             path = root / script
             details = info(path)
@@ -516,11 +493,11 @@ def uninstall(root):
             if (stat.S_IMODE(details.st_mode) == 0o755 and stat.S_ISREG(details.st_mode)
                     and details.st_nlink == 1 and read_file(path)[0] in (current, legacy)):
                 path.unlink()
-                print(f"Removed {script}")
+                ui.write(f"Removed {script}")
             else:
-                print(f"Kept occupied {script}")
-        print("Workflow uninstalled. Kept the source checkout, project workflow and Hermes state.")
-        print("Kept runtime code, profiles, dependencies, schedules and user data for reinstall.")
+                ui.write(f"Kept occupied {script}")
+        ui.write("Workflow uninstalled. Kept the source checkout, project workflow and Hermes state.")
+        ui.write("Kept runtime code, profiles, dependencies, schedules and user data for reinstall.")
 
 
 def restore_launchers(home):
@@ -544,7 +521,7 @@ def restore_launchers(home):
         if info(home.parent / script) is None:
             install_root_launcher(home, script=script)
         else:
-            print(f"Kept occupied {home.parent / script}")
+            ui.write(f"Kept occupied {home.parent / script}")
 
 
 def shell_entry_command(launcher):
@@ -554,30 +531,30 @@ def shell_entry_command(launcher):
 
 
 def show_next_steps(settings_file, launcher=None):
-    print(f"\nProject initialized. Dashboard settings saved to {settings_file}")
-    print("Hermes model readiness: unverified.")
-    print("Codex model readiness: unverified.")
-    print("\nOpen the project shell.")
-    print(f"  {shell_entry_command(launcher)}")
-    print("Your prompt will show (hermes). Type exit to return to your previous shell.")
-    print("\nCheck Hermes credentials for each profile's provider.")
-    print(f"For {HERMES_PROVIDER}, check the shared Hermes login.")
-    print(f"  hermes -p default auth status {HERMES_PROVIDER}")
-    print(f"If signed out of {HERMES_PROVIDER}, complete the shared device-code sign-in.")
-    print(f"  hermes -p default auth add {HERMES_PROVIDER} --type oauth")
-    print("\nIf a card worker uses Codex, check its CLI login.")
-    print("  codex login status")
-    print("\nIf Codex is logged out, complete its own sign-in.")
-    print("  codex login")
-    print("\nIf a card worker uses Copilot, use its separate gateway credential. "
-          "See Set up managed Copilot in doc/PROJECT.md.")
-    print("\nEnable cron after sign-in.")
-    print("  ./setup.sh service enable")
-    print("  ./setup.sh service status")
+    ui.write(f"\nProject initialized. Dashboard settings saved to {settings_file}", style="bold green")
+    ui.write("Hermes model readiness: unverified.")
+    ui.write("Codex model readiness: unverified.")
+    ui.section("Open the project shell.")
+    ui.write(f"  {shell_entry_command(launcher)}")
+    ui.write("Your prompt will show (hermes). Type exit to return to your previous shell.")
+    ui.section("Check Hermes credentials for each profile's provider.")
+    ui.write(f"For {HERMES_PROVIDER}, check the shared Hermes login.")
+    ui.write(f"  hermes -p default auth status {HERMES_PROVIDER}")
+    ui.write(f"If signed out of {HERMES_PROVIDER}, complete the shared device-code sign-in.")
+    ui.write(f"  hermes -p default auth add {HERMES_PROVIDER} --type oauth")
+    ui.write("\nIf a card worker uses Codex, check its CLI login.")
+    ui.write("  codex login status")
+    ui.write("\nIf Codex is logged out, complete its own sign-in.")
+    ui.write("  codex login")
+    ui.write("\nIf a card worker uses Copilot, use its separate gateway credential. "
+             "See Set up managed Copilot in doc/PROJECT.md.")
+    ui.section("Enable cron after sign-in.")
+    ui.write("  ./setup.sh service enable")
+    ui.write("  ./setup.sh service status")
 
 
 def show_model_plan(home, models, configured, codex, presets, updates):
-    print("  Hermes profile models (provider / model)")
+    ui.write("  Hermes profile models (provider / model)")
     for profile in dict.fromkeys((*models, *configured)):
         current = configured.get(profile)
         if isinstance(current, str):
@@ -590,8 +567,8 @@ def show_model_plan(home, models, configured, codex, presets, updates):
             ) or "model resolved by Hermes"
         else:
             provider, model = "Hermes configured provider", "configured in Hermes"
-        print(f"    {profile} — {provider} / {model}")
-    print("  Named card workers (CLI / effective model)")
+        ui.write(f"    {profile} — {provider} / {model}")
+    ui.write("  Named card workers (CLI / effective model)")
     for profile, preset in presets.items():
         overrides = {}
         if profile in updates:
@@ -604,22 +581,9 @@ def show_model_plan(home, models, configured, codex, presets, updates):
         mode = ""
         if agent == "copilot":
             mode = " (host mode)" if use_host else " (sandboxed)"
-        print(f"    {profile} — {agent} / {model or '(empty model setting)'}{mode}")
+        ui.write(f"    {profile} — {agent} / {model or '(empty model setting)'}{mode}")
     _, copilot_default, _, _ = worker_launch(home, {"agent": "copilot"})
-    print(f"  A blank worker model uses {codex or '(empty)'} for Codex or {copilot_default} for Copilot.")
-
-
-def model_setup_choice(value):
-    if value.lower() not in ("keep", "customize"):
-        raise ValueError("Choose keep or customize.")
-    return value.lower()
-
-
-def copilot_mode(value):
-    value = value.lower()
-    if value not in ("sandboxed", "host"):
-        raise ValueError("Choose sandboxed or host.")
-    return value
+    ui.write(f"  A blank worker model uses {codex or '(empty)'} for Codex or {copilot_default} for Copilot.")
 
 
 def model_settings(home, checkout, non_interactive, worker_choices):
@@ -638,41 +602,42 @@ def model_settings(home, checkout, non_interactive, worker_choices):
         assignments = dict.fromkeys((*CARD_WORKER_PROFILES, *additional_workers, *updates))
         presets = {profile: read_worker(checkout, profile) for profile in assignments}
         new_profiles = [profile for profile in models if profile not in configured]
-        print("Proposed model and worker settings")
-        print("  A Hermes profile's provider determines which models Hermes can use.")
-        print(f"  New workflow profiles use {HERMES_PROVIDER}. Setup keeps saved provider and model choices.")
-        print("  Card work uses the profile's same-named worker preset (<profile>/worker.yaml).")
-        print("  Codex CLI (codex) and GitHub Copilot CLI (copilot) use their own models and sign-ins.")
-        print("  On the Hermes host, ./session.sh WORKER CARD_ID shows Codex transcripts or completed Copilot responses.")
-        print("  --take joins or resumes eligible Codex sessions. "
-              "Copilot resumes eligible saved sessions on active cards after dispatch.")
+        ui.section("Proposed model and worker settings")
+        ui.write("  A Hermes profile's provider determines which models Hermes can use.")
+        ui.write(f"  New workflow profiles use {HERMES_PROVIDER}. Setup keeps saved provider and model choices.")
+        ui.write("  Card work uses the profile's same-named worker preset (<profile>/worker.yaml).")
+        ui.write("  Codex CLI (codex) and GitHub Copilot CLI (copilot) use their own models and sign-ins.")
+        ui.write("  On the Hermes host, ./session.sh WORKER CARD_ID shows Codex transcripts or completed Copilot responses.")
+        ui.write("  --take joins or resumes eligible Codex sessions. "
+                 "Copilot resumes eligible saved sessions on active cards after dispatch.")
         show_model_plan(home, models, configured, codex, presets, updates)
-        if (new_profiles or not saved_codex) and ask(
-            "Model and card worker settings (keep/customize)", "keep", model_setup_choice
+        if (new_profiles or not saved_codex) and ui.choose(
+            "Model and card worker settings", ("keep", "customize"), default="keep"
         ) == "customize":
             for profile in new_profiles:
-                models[profile] = ask(f"Hermes model for the {profile} profile", models[profile],
-                                      codex_model_id, require_utf8=True)
+                models[profile] = ui.ask(f"Hermes model for the {profile} profile", models[profile],
+                                         codex_model_id)
             if not saved_codex:
-                codex = ask("Default Codex model for named workers", codex, codex_model_id, require_utf8=True)
+                codex = ui.ask("Default Codex model for named workers", codex, codex_model_id)
             if not saved_codex and not updates:
                 for profile in CARD_WORKER_PROFILES:
                     path = worker_path(checkout, profile)
                     if info(path) is not None:
                         continue
-                    agent = ask(f"Card worker for {profile} (codex/copilot)", "codex",
-                                lambda value: validate_worker({"agent": value}, path)["agent"])
+                    agent = ui.choose(f"Card worker for {profile}", ("codex", "copilot"), default="codex")
                     _, default, _, _ = worker_launch(home, {"agent": agent}, codex_default=codex)
-                    model = ask(f"Model for the {profile} card worker (blank inherits {default})", "",
-                                lambda value: validate_worker({"model": value}, path)["model"] if value else "",
-                                require_utf8=True)
+                    model = ui.ask(
+                        f"Model for the {profile} card worker (blank inherits {default})", "",
+                        lambda value: validate_worker({"model": value}, path)["model"] if value else "",
+                    )
                     host_mode = None
                     if agent == "copilot":
-                        print("Host mode runs tools with the gateway user's host permissions. "
-                              "Sandboxed mode uses Copilot's native sandbox.")
-                        host_mode = ask(f"Copilot mode for {profile} (sandboxed/host)", "sandboxed", copilot_mode) == "host"
+                        ui.write("Host mode runs tools with the gateway user's host permissions. "
+                                 "Sandboxed mode uses Copilot's native sandbox.")
+                        host_mode = ui.choose(f"Copilot mode for {profile}", ("sandboxed", "host"),
+                                              default="sandboxed") == "host"
                     updates[profile] = (agent, model, host_mode)
-            print("Selected model and worker settings")
+            ui.section("Selected model and worker settings")
             show_model_plan(home, models, configured, codex, presets, updates)
     return models, codex or DEFAULT_CODEX_MODEL, [(name, *selection) for name, selection in updates.items()]
 
@@ -707,13 +672,6 @@ def read_pending_workers(home):
     return choices, fingerprints
 
 
-def copilot_setup_action(value):
-    value = value.lower()
-    if value not in ("recheck", "defer"):
-        raise ValueError("Choose recheck or defer.")
-    return value
-
-
 def configure_workers(home, checkout, updates, *, non_interactive, new_only, expected):
     from project_setup import WorkerPreflightError, save_workers
 
@@ -721,13 +679,13 @@ def configure_workers(home, checkout, updates, *, non_interactive, new_only, exp
     if not non_interactive and any(host_mode for _, _, _, host_mode in updates):
         from copilot_runner import POLICY_BINDING
 
-        print(f"For host mode, ask your administrator for this deployment's protected policy root. "
-              f"Put its canonical absolute path in {home / POLICY_BINDING}. "
-              "Use a protected regular file owned by root or the gateway user.")
-        print('The administrator must provide a root-controlled host/managed-settings.json containing '
-              '{"sandbox":{"enabled":false}}, a protected /etc/github-copilot mount point, '
-              "and noninteractive permission for the managed mount launcher. "
-              "The policy is mounted only inside the managed launch.")
+        ui.write(f"For host mode, ask your administrator for this deployment's protected policy root. "
+                 f"Put its canonical absolute path in {home / POLICY_BINDING}. "
+                 "Use a protected regular file owned by root or the gateway user.")
+        ui.write('The administrator must provide a root-controlled host/managed-settings.json containing '
+                 '{"sandbox":{"enabled":false}}, a protected /etc/github-copilot mount point, '
+                 "and noninteractive permission for the managed mount launcher. "
+                 "The policy is mounted only inside the managed launch.")
     explain = True
     while True:
         try:
@@ -736,10 +694,10 @@ def configure_workers(home, checkout, updates, *, non_interactive, new_only, exp
         except WorkerPreflightError as error:
             if non_interactive:
                 raise
-            print(error)
-            print("Fix the reported prerequisite, then recheck. "
-                  "To change setup's PATH or environment, defer and resume from a new shell.")
-            if ask("Managed Copilot setup (recheck/defer)", "", copilot_setup_action) == "recheck":
+            ui.error(error)
+            ui.write("Fix the reported prerequisite, then recheck. "
+                     "To change setup's PATH or environment, defer and resume from a new shell.")
+            if ui.choose("Managed Copilot setup", ("recheck", "defer")) == "recheck":
                 expected = error.fingerprints
                 explain = False
                 continue
@@ -747,9 +705,9 @@ def configure_workers(home, checkout, updates, *, non_interactive, new_only, exp
                        for profile, agent, model, host_mode in updates}
             write_runtime_text(pending, json.dumps(choices, indent=2) + "\n")
             profiles = ", ".join(choices)
-            print(f"Deferred worker preset changes for {profiles}. The current presets stay in use.")
-            print("After fixing the Copilot prerequisite, run this command to resume the pending worker choices.")
-            print(f"  {init_command(home.parent)}")
+            ui.write(f"Deferred worker preset changes for {profiles}. The current presets stay in use.")
+            ui.write("After fixing the Copilot prerequisite, run this command to resume the pending worker choices.")
+            ui.write(f"  {init_command(home.parent)}")
             return
         pending.unlink(missing_ok=True)
         return
@@ -799,46 +757,39 @@ def configure_workprompts(root, home, new_checkout=None, *, validate_sandbox=Fal
 
 
 def select_github_app(home):
-    print("Bootstrap uses existing Git access. The deployment GitHub App supplies the bot identity for later commands.")
+    ui.section("GitHub App")
+    ui.write("Bootstrap uses existing Git access. The deployment GitHub App supplies the bot identity for later commands.")
     try:
         current = read_project_config(home)
     except (OSError, ValueError) as error:
-        print(f"Could not read the existing GitHub App settings. {error}", file=sys.stderr)
+        ui.error(f"Could not read the existing GitHub App settings. {error}")
         current = None
     host_key = home / PROJECT_KEY
     key_exists = host_key.exists() or host_key.is_symlink()
     choices = ("create", "configure", "import", "skip") if current else ("create", "configure", "skip")
     default = "import" if current and not key_exists else "skip"
 
-    def choice(value):
-        value = value.casefold()
-        if value == "keep":
-            value = "skip"
-        if value not in choices:
-            raise ValueError(f"Choose {'/'.join(choices)}.")
-        return value
-
-    action = ask(f"GitHub App for this deployment ({'/'.join(choices)})", default, choice)
+    action = ui.choose("GitHub App for this deployment", choices, default=default, aliases={"keep": "skip"})
     if action == "skip":
         if not current or not key_exists:
-            print(APP_PUBLICATION_UNAVAILABLE)
+            ui.write(APP_PUBLICATION_UNAVAILABLE)
         else:
-            print("Keeping the saved GitHub App settings and host key. Repository grants are checked when used.")
+            ui.write("Keeping the saved GitHub App settings and host key. Repository grants are checked when used.")
         return True
 
     if action == "import":
         config = current
     else:
-        print("For a personal App, open https://github.com/settings/apps.")
-        print("For an organization App, open its Settings → Developer settings → GitHub Apps.")
+        ui.write("For a personal App, open https://github.com/settings/apps.")
+        ui.write("For an organization App, open its Settings → Developer settings → GitHub Apps.")
         if action == "create":
-            print("Register the App in your browser: https://github.com/settings/apps/new")
-            print("Use the project policy repository's GitHub URL as the Homepage URL if it has one.")
-            print("Registration guide: https://docs.github.com/en/apps/creating-github-apps/"
-                  "registering-a-github-app/registering-a-github-app")
-        print("Turn off the webhook. Grant Contents and Pull requests read/write under Repository permissions.")
-        print("Grant Workflows write only where the App publishes changes under .github/workflows/.")
-        print("Select Edit next to the App and copy the numeric App ID from its settings page.")
+            ui.write("Register the App in your browser: https://github.com/settings/apps/new")
+            ui.write("Use the project policy repository's GitHub URL as the Homepage URL if it has one.")
+            ui.write("Registration guide: https://docs.github.com/en/apps/creating-github-apps/"
+                     "registering-a-github-app/registering-a-github-app")
+        ui.write("Turn off the webhook. Grant Contents and Pull requests read/write under Repository permissions.")
+        ui.write("Grant Workflows write only where the App publishes changes under .github/workflows/.")
+        ui.write("Select Edit next to the App and copy the numeric App ID from its settings page.")
         identity = (current or {}) if action == "configure" else {}
 
         def app_id(value):
@@ -851,86 +802,90 @@ def select_github_app(home):
                 raise ValueError("Enter the App slug from its GitHub URL, without the [bot] suffix.")
             return value
 
-        config = {"app_id": ask("GitHub App ID (numeric)", identity.get("app_id", ""), app_id),
-                  "slug": ask("GitHub App slug (without [bot])", identity.get("slug", ""), app_slug)}
+        config = {
+            "app_id": ui.ask("GitHub App ID (numeric)", identity.get("app_id", ""), app_id),
+            "slug": ui.ask("GitHub App slug (without [bot])", identity.get("slug", ""), app_slug),
+        }
         if config["app_id"] == identity.get("app_id") and "installation_id" in identity:
             config["installation_id"] = identity["installation_id"]
 
         config = validate_project_config(config)
-        print(f"Install the App: https://github.com/apps/{config['slug']}/installations/new")
-        print("Choose the repositories the workflow needs in the App's GitHub installation settings.")
+        ui.write(f"Install the App: https://github.com/apps/{config['slug']}/installations/new")
+        ui.write("Choose the repositories the workflow needs in the App's GitHub installation settings.")
 
     replacing = key_exists and (current is None or config["app_id"] != current["app_id"])
     if not key_exists or replacing or action == "import":
-        print("The Hermes host uses the PEM to request short-lived GitHub App installation tokens.")
-        print("In the App settings, open Credentials → Key pairs → New key. Enter the downloaded PEM's local path.")
-        print("Key guide: https://docs.github.com/en/apps/creating-github-apps/"
-              "authenticating-with-a-github-app/managing-private-keys-for-github-apps")
+        ui.write("The Hermes host uses the PEM to request short-lived GitHub App installation tokens.")
+        ui.write("In the App settings, open Credentials → Key pairs → New key. Enter the downloaded PEM's local path.")
+        ui.write("Key guide: https://docs.github.com/en/apps/creating-github-apps/"
+                 "authenticating-with-a-github-app/managing-private-keys-for-github-apps")
+    def pem_path(value):
+        if not value:
+            return None
+        try:
+            path = Path(value).expanduser()
+        except RuntimeError as error:
+            raise ValueError("Could not resolve the home directory in that path. Enter the full PEM path.") from error
+        return validate_private_key(path)
+
     blank_action = "skip this change" if replacing else "keep current key" if key_exists else "defer"
-    key_path = ask(f"Local GitHub App PEM path (Enter to {blank_action})", "",
-                   lambda value: validate_private_key(Path(value).expanduser()) if value else None)
+    key_path = ui.ask(f"Local GitHub App PEM path (Enter to {blank_action})", "", pem_path)
     if key_path is None and (replacing or action == "import"):
         if replacing:
-            print("A different App ID requires its own PEM. Kept the existing App settings and key.")
+            ui.write("A different App ID requires its own PEM. Kept the existing App settings and key.")
         elif not key_exists:
-            print(APP_PUBLICATION_UNAVAILABLE)
+            ui.write(APP_PUBLICATION_UNAVAILABLE)
         return True
     try:
         revision = configure_github_app(home, config, key_path=key_path, key_only=action == "import")
     except (OSError, ValueError) as error:
-        print(f"GitHub App setup could not finish. {error}", file=sys.stderr)
+        ui.error(f"GitHub App setup could not finish. {error}")
         return False
     if action != "import":
-        print(f"GitHub App settings committed at {revision}.")
+        ui.write(f"GitHub App settings committed at {revision}.")
     if key_path is not None:
-        print("Installed the GitHub App PEM in the host credentials directory.")
+        ui.write("Installed the GitHub App PEM in the host credentials directory.")
     elif not key_exists:
-        print(APP_PUBLICATION_UNAVAILABLE)
+        ui.write(APP_PUBLICATION_UNAVAILABLE)
     return True
 
 
 def configure_approvals(root, desired):
     reconcile_approvals(root, desired)
-    print("Project command approvals:")
+    ui.write("Project command approvals:")
     if not desired:
-        print("  No project command exceptions are configured.")
+        ui.write("  No project command exceptions are configured.")
     for profile, rules in desired.items():
         for rule in rules:
-            print(f"  {profile}: {rule}")
+            ui.write(f"  {profile}: {rule}")
     report_approval_prerequisites(deployment_home(root), desired)
 
 
 def configure_cron_jobs(root):
     for job, status in ensure_default_jobs(root).items():
-        print(f"{status.capitalize()} the {job.replace('-', ' ').capitalize()} cron job.")
-    print("View the schedules and next run times in the project shell with `hermes -p default cron list`.")
+        ui.write(f"{status.capitalize()} the {job.replace('-', ' ').capitalize()} cron job.")
+    ui.write("View the schedules and next run times in the project shell with `hermes -p default cron list`.")
 
 
 def configure_field_service(home, non_interactive, requested):
     settings = directions(home)
     if not non_interactive:
-        print("Field Service publication and installation are independent. Both start off.")
-        print(f"Shareable changes go to draft PRs in {PUBLICATION_REPOSITORY} for independent review. "
-              "The App needs Contents and Pull requests write grants, plus Contents write for pending policy commits.")
-        print("Installation stages on current shared upstream and replays local edits. "
-              "If required behavior checks are missing or fail, Field Service saves a snapshot and keeps the installed version.")
+        ui.section("Field Service")
+        ui.write("Field Service publication and installation are independent. Both start off.")
+        ui.write(f"Shareable changes go to draft PRs in {PUBLICATION_REPOSITORY} for independent review. "
+                 "The App needs Contents and Pull requests write grants, plus Contents write for pending policy commits.")
+        ui.write("Installation stages on current shared upstream and replays local edits. "
+                 "If required behavior checks are missing or fail, Field Service saves a snapshot and keeps the installed version.")
         for direction, label in (("upstream", "Publish Field Service drafts to shared upstream"),
                                  ("downstream", "Install Field Service updates here")):
             if direction in requested:
                 continue
-            settings[direction] = ask(label + " (yes/no)", "yes" if settings[direction] else "no",
-                                      yes_no)
+            settings[direction] = ui.confirm(label, default=settings[direction])
     settings.update(requested)
     text = "".join(f"{key}: {str(value).lower()}\n" for key, value in settings.items())
     path = home / FIELD_SERVICE_SETTINGS
     if not path.is_file() or path.read_text(encoding="utf-8") != text:
         write_runtime_text(path, text)
-
-
-def yes_no(value):
-    if value.lower() not in ("yes", "no"):
-        raise ValueError("Answer yes or no.")
-    return value.lower() == "yes"
 
 
 class ProjectPublicationCancelled(Exception):
@@ -963,18 +918,18 @@ def review_project_workflow(home, checkout, *, interactive):
     else:
         starting = branch_name(current_branch(checkout))
     policy = f"GitHub {repository}" if repository else f"local Git at {checkout}"
-    print(f"Project workflow policy repository — {policy}")
-    print(f"Starting branch — {starting}")
-    print(f"Installation branch — {branch}")
-    print(f"Shared workflow source — {PUBLICATION_REPOSITORY}")
-    print("Card code repositories and branches come from the policy checkout's repositories.yaml.")
-    print("Setup commits missing policy defaults and any public App settings you save on the installation branch.")
+    ui.write(f"Project workflow policy repository — {policy}")
+    ui.write(f"Starting branch — {starting}")
+    ui.write(f"Installation branch — {branch}")
+    ui.write(f"Shared workflow source — {PUBLICATION_REPOSITORY}")
+    ui.write("Card code repositories and branches come from the policy checkout's repositories.yaml.")
+    ui.write("Setup commits missing policy defaults and any public App settings you save on the installation branch.")
     if repository:
-        print(f"Setup can push pending commits to {branch} in {repository} using existing Git access.", flush=True)
-        if interactive and not ask("Allow setup to sync and publish this policy branch (yes/no)", "no", yes_no):
+        ui.write(f"Setup can push pending commits to {branch} in {repository} using existing Git access.", flush=True)
+        if interactive and not ui.confirm("Allow setup to sync and publish this policy branch"):
             raise ProjectPublicationCancelled
     else:
-        print("The policy commits stay local. Setup makes no project push.", flush=True)
+        ui.write("The policy commits stay local. Setup makes no project push.", flush=True)
 
 
 def prepare_workflow_branch(home, checkout):
@@ -986,7 +941,7 @@ def prepare_workflow_branch(home, checkout):
     initialize(checkout, sandbox_policy=default_sandbox_policy())
     with edit_lock(checkout):
         sync_project_branch(checkout)
-    progress(f"Project workflow branch: {branch}")
+    ui.progress(f"Project workflow branch: {branch}")
 
 
 def setup_settings(home, non_interactive, *, pending, resuming):
@@ -1000,6 +955,7 @@ def setup_settings(home, non_interactive, *, pending, resuming):
     if non_interactive or settings_file.is_file():
         settings.setdefault("HERMES_DASHBOARD_ACCESS", "local")
     else:
+        ui.section("Dashboard")
         select_dashboard(settings)
     if not non_interactive and not (resuming and settings_file.is_file()):
         select_dashboard_port(settings, home)
@@ -1023,7 +979,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
             raise ValueError(f"Run ./update.sh to prepare Kanban board {board} for scratch cards")
         if info is None and board != "default":
             raise ValueError(f"Kanban board {board} is missing")
-        print(f"Kanban board {board} is ready for scratch cards in {root}")
+        ui.write(f"Kanban board {board} is ready for scratch cards in {root}")
         return
 
     setup = mode == "init"
@@ -1048,7 +1004,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
                 if dispatch_state is not None:
                     restore_gateway_dispatch(root, home, dispatch_state)
                 marker.unlink()
-                print("Workflow reinstalled using the retained runtime and settings. Run ./install.sh check.")
+                ui.write("Workflow reinstalled using the retained runtime and settings. Run ./install.sh check.")
                 return
             if installed and installed != revision(TEMPLATE):
                 raise ValueError("Field Service has pending workflow changes. Apply them downstream before rerunning setup.")
@@ -1060,7 +1016,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
             elif supplied_repo:
                 raise ValueError("Repository and branch flags are for fresh init. Existing deployments keep their workflow.")
             elif registered is not None:
-                progress(f"Using the existing project workflow repository at {registered}.")
+                ui.progress(f"Using the existing project workflow repository at {registered}.")
             elif workprompts is not None and not resuming:
                 write_runtime_text(pending, "pending\n")
             project = registered or workprompts
@@ -1093,7 +1049,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
             if choices:
                 if copilot_workers:
                     raise ValueError("Worker choices are pending. Rerun init without --copilot-worker to resume them.")
-                print(f"Resuming pending worker choices for {', '.join(choices)}.")
+                ui.write(f"Resuming pending worker choices for {', '.join(choices)}.")
             else:
                 choices = dict.fromkeys(copilot_workers, ("copilot", "", None))
             models, codex_model, worker_updates = model_settings(home, checkout, non_interactive, choices)
@@ -1129,18 +1085,18 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
         if marker is not None:
             marker.unlink()
         pending.unlink(missing_ok=True)
-    print(f"Kanban board {board} uses per-card scratch directories.")
+    ui.write(f"Kanban board {board} uses per-card scratch directories.")
     if mode == "update":
-        print(f"Updated managed workflow files in {home}")
-        print("\nIf the project gateway service is running, restart it after active runs finish.")
-        print("  ./setup.sh service restart")
+        ui.write(f"Updated managed workflow files in {home}")
+        ui.write("\nIf the project gateway service is running, restart it after active runs finish.")
+        ui.write("  ./setup.sh service restart")
     else:
         show_next_steps(settings_file, launcher)
 
 
 def select_project_workflow(args, root, *, interactive):
     if interactive and not os.environ.get("HERMES_INSTALL_PARENT"):
-        print(
+        ui.write(
             "Hermes Kanban Workflow setup\n"
             f"{root} will contain the Hermes runtime and the project workflow repository.\n"
             f"  {WORKPROMPTS_NAME}/ holds repository settings, prompts, and project memory.\n"
@@ -1149,21 +1105,22 @@ def select_project_workflow(args, root, *, interactive):
         )
     source = args.workflow_repo
     if source is None and interactive:
-        print("Choose the repository for project policy, prompts, and memory. "
-              "Its repositories.yaml lists the code targets.")
-        source = ask("Project workflow policy repository (GitHub owner/repo or URL, Enter for local Git)", "",
-                     lambda value: github_clone_url(value) if value else "")
+        ui.section("Project workflow policy")
+        ui.write("Choose the repository for project policy, prompts, and memory. "
+                 "Its repositories.yaml lists the code targets.")
+        source = ui.ask("Project workflow policy repository (GitHub owner/repo or URL, Enter for local Git)", "",
+                        lambda value: github_clone_url(value) if value else "")
     if source is None:
         raise ValueError("Unattended setup requires --workflow-repo (give an empty value for local Git)")
     args.workflow_repo = source = github_clone_url(source) if source else ""
     branch = args.workflow_branch
     if branch is None and interactive:
-        branch = ask("Policy starting branch", "main", branch_name)
+        branch = ui.ask("Policy starting branch", "main", branch_name)
     args.workflow_branch = branch = branch_name(branch or "main")
     destination = workprompts_destination(root, TEMPLATE)
     if destination.is_dir() and project_branch(destination):
         destination_state(destination, source or None)
-        progress(f"Using the existing project workflow repository at {destination}.")
+        ui.progress(f"Using the existing project workflow repository at {destination}.")
     else:
         acquire_workprompts(destination, source or None, branch, verbose=getattr(args, "verbose", False))
     return destination, branch
@@ -1182,12 +1139,12 @@ def report_init_recovery(root, home, args, interactive):
     try:
         checkout = recorded_repository(home)
     except (OSError, RuntimeError, ValueError):
-        progress("Repair the recorded project workflow binding before resuming.")
+        ui.progress("Repair the recorded project workflow binding before resuming.")
         can_run_unattended = True
     else:
         can_run_unattended = checkout is not None
         if checkout is None:
-            progress("The project workflow checkout has not been bound.")
+            ui.progress("The project workflow checkout has not been bound.")
             if args.workflow_repo is not None:
                 try:
                     repo = github_clone_url(args.workflow_repo) if args.workflow_repo else ""
@@ -1204,27 +1161,27 @@ def report_init_recovery(root, home, args, interactive):
                 else:
                     options.extend(("--workflow-branch", branch))
         else:
-            progress(f"Project workflow binding saved at {checkout}.")
+            ui.progress(f"Project workflow binding saved at {checkout}.")
             try:
                 branch = project_branch(checkout)
             except (OSError, ValueError, subprocess.SubprocessError):
                 branch = None
             if branch:
-                progress(f"Installation branch recorded as {branch}.")
+                ui.progress(f"Installation branch recorded as {branch}.")
     if (home / FIELD_SERVICE_SETTINGS).is_file():
-        progress("Field Service settings are saved.")
+        ui.progress("Field Service settings are saved.")
     if (home / PROJECT_KEY).is_file():
-        progress("A GitHub App key is installed locally.")
+        ui.progress("A GitHub App key is installed locally.")
     if not (home / "dashboard.env").is_file():
-        progress("Dashboard settings are still unsaved.")
+        ui.progress("Dashboard settings are still unsaved.")
     if not (home / "kanban-workflow" / CODEX_MODEL_FILE).is_file():
-        progress("The default Codex model is still unsaved.")
-    progress("Hermes and Codex model access is unverified. GitHub App publication access is unverified.")
+        ui.progress("The default Codex model is still unsaved.")
+    ui.progress("Hermes and Codex model access is unverified. GitHub App publication access is unverified.")
     if not interactive:
         if can_run_unattended:
             options.append("--non-interactive")
         else:
-            progress("Run the command in a terminal to choose the workflow repository.")
+            ui.progress("Run the command in a terminal to choose the workflow repository.")
     for direction in ("upstream", "downstream"):
         if getattr(args, f"enable_field_service_{direction}"):
             options.append(f"--enable-field-service-{direction}")
@@ -1233,7 +1190,7 @@ def report_init_recovery(root, home, args, interactive):
             options.extend(("--copilot-worker", profile))
     if args.verbose:
         options.append("--verbose")
-    progress(f"Fix the reported problem if needed, then run this command to resume setup.\n  {init_command(root, options)}")
+    ui.progress(f"Fix the reported problem if needed, then run this command to resume setup.\n  {init_command(root, options)}")
 
 
 def main(argv=None):
@@ -1300,16 +1257,16 @@ def main(argv=None):
         install(root, args.mode, not interactive, field_service=requested,
                 approve_command=args.approve_command, args=args)
     except ProjectPublicationCancelled:
-        print("Installation cancelled before publishing the project workflow.", file=sys.stderr)
+        ui.error("Installation cancelled before publishing the project workflow.")
         status = 1
     except (EOFError, KeyboardInterrupt):
-        print("\nInstallation cancelled.", file=sys.stderr)
+        ui.error("\nInstallation cancelled.")
         status = 1
     except InstallStageError as error:
-        print(f"Installation failed: {error}", file=sys.stderr)
+        ui.error(f"Installation failed: {error}")
         status = error.status
     except (OSError, RuntimeError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
-        print(f"Installation failed: {error}", file=sys.stderr)
+        ui.error(f"Installation failed: {error}")
         status = 1
     else:
         return 0
