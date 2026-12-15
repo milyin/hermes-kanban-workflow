@@ -40,7 +40,15 @@ class HostAdmissionTest(unittest.TestCase):
     def advance_clock(self, seconds):
         self.clock.monotonic.return_value += seconds
 
+    def enable_adaptive_policy(self):
+        runtime = self.root / "kanban-workflow"
+        runtime.mkdir()
+        self.enterContext(patch.dict(os.environ, {"HERMES_MANAGED_DIR": str(runtime / "admission")}))
+        self.enterContext(patch.object(host_admission, "hermes_home", return_value=self.root))
+        return host_admission.AdmissionPolicy.configured(self.root)
+
     def test_startup_is_serialized_and_followed_by_a_settling_window(self):
+        policy = self.enable_adaptive_policy()
         with host_admission.admit_startup() as launched:
             with self.assertRaises(host_admission.HostResourcePressure) as refused:
                 with host_admission.admit_startup():
@@ -57,6 +65,7 @@ class HostAdmissionTest(unittest.TestCase):
             with host_admission.admit_startup():
                 pass
             self.assertEqual(2, self.metrics.call_count)
+        self.assertEqual("normal", policy.status()["phase"])
 
     def test_missing_metrics_use_whichever_measurement_is_available(self):
         for metrics, bad in (((None, 31), "memory_psi_some_avg10"), ((32, None), "available_mib"),
@@ -93,6 +102,7 @@ class HostAdmissionTest(unittest.TestCase):
                          refused.exception.result["measurements"])
 
     def test_codex_defers_before_spawning_or_resuming_and_then_reuses_the_thread(self):
+        policy = self.enable_adaptive_policy()
         args = SimpleNamespace(run_id=2, worker="reviewer")
         client = Mock(permission_profile="managed", approval_policy="never", completed={"turn": {"status": "completed"}})
         client.start_turn.return_value = "turn"
@@ -112,6 +122,8 @@ class HostAdmissionTest(unittest.TestCase):
 
                 with self.assertRaises(host_admission.HostResourcePressure):
                     turn()
+                decision = policy.status()
+                self.assertEqual(("reduced", "available_mib"), (decision["phase"], decision["reason"]))
                 server.assert_not_called()
                 self.metrics.return_value = (4096, 0)
                 self.assertEqual("approved", turn()[0]["status"])
@@ -120,6 +132,7 @@ class HostAdmissionTest(unittest.TestCase):
         client.open_thread.assert_called_once()
 
     def test_copilot_defers_before_the_probe_and_launches_when_healthy(self):
+        policy = self.enable_adaptive_policy()
         workspace = self.root / "checkout"
         workspace.mkdir()
         saved_work = workspace / "existing-work"
@@ -138,6 +151,8 @@ class HostAdmissionTest(unittest.TestCase):
             self.metrics.return_value = (4096, 89)
             with self.assertRaises(host_admission.HostResourcePressure):
                 turn()
+            decision = policy.status()
+            self.assertEqual(("reduced", "memory_psi_some_avg10"), (decision["phase"], decision["reason"]))
             probe.assert_not_called()
             spawn.assert_not_called()
             self.metrics.return_value = (4096, 0)

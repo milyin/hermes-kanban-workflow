@@ -30,7 +30,7 @@ from copilot_runner import (LOGIN_TOKEN, copilot_token, discard_copilot_session,
                             read_history, resume_copilot, run_copilot)
 from github_app import configured
 from github_signature import signing_instructions
-from host_admission import HostResourcePressure, PRESSURE_STATUS, admit_startup
+from host_admission import HostResourcePressure, PRESSURE_STATUS, admit_startup, managed_run
 from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, card_dir, emit,
                     defer_worker_start, hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
                     read_card_data, references_db, reported_pr_links, save, saved_thread)
@@ -496,21 +496,24 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             if checkpoint:
                 save_deadline("running", session)
             try:
-                if agent == "copilot":
-                    instruction += "\n\n" + signing_instructions(args.worker, model, effort)
-                    result, raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
-                                             private_paths=copilot_private_paths(args, home, sandbox),
-                                             environment=env, token=copilot_token(home, os.environ),
-                                             role=role, host_mode=host_mode, effort=effort,
-                                             on_launch=record_copilot_run, continuation=continuation,
-                                             save_correction=save_correction, save_corrected_response=save_corrected_response,
-                                             session_root=directory, session_id=session_id, history=history,
-                                             budget=budget, resume_saved=recovering and bool(session))
-                else:
-                    result, raw = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env,
-                                             sandbox, thread, use_app, restarting, budget=budget, effort=effort,
-                                             continuation=continuation, save_correction=save_correction,
-                                             save_corrected_response=save_corrected_response)
+                with managed_run(home) as finish_admission:
+                    if agent == "copilot":
+                        instruction += "\n\n" + signing_instructions(args.worker, model, effort)
+                        result, raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
+                                                 private_paths=copilot_private_paths(args, home, sandbox),
+                                                 environment=env, token=copilot_token(home, os.environ),
+                                                 role=role, host_mode=host_mode, effort=effort,
+                                                 on_launch=record_copilot_run, continuation=continuation,
+                                                 save_correction=save_correction, save_corrected_response=save_corrected_response,
+                                                 session_root=directory, session_id=session_id, history=history,
+                                                 budget=budget, resume_saved=recovering and bool(session))
+                    else:
+                        result, raw = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env,
+                                                 sandbox, thread, use_app, restarting, budget=budget, effort=effort,
+                                                 continuation=continuation, save_correction=save_correction,
+                                                 save_corrected_response=save_corrected_response)
+                    if result["status"] != "operator_intervened":
+                        finish_admission()
             except HostResourcePressure:
                 if recovering and load(correction_path) == continuation:
                     save(deadline_path, checkpoint)

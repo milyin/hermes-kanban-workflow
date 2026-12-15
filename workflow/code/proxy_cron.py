@@ -19,6 +19,7 @@ from websockets.exceptions import WebSocketException
 
 from codex_runner import codex_env
 from codex_session import WorkflowError, app_server
+from host_admission import recovery_tick
 from profile_names import profile_name
 from deployment import UNINSTALLED, environment
 from project_policy import read_yaml
@@ -398,14 +399,20 @@ def main():
             return 0
         env = cron_environment(home)
         runtime = home / "kanban-workflow"
+        # A long project job can hold the proxy lock across later cron wakes.
+        failure = False
+        try:
+            recovery_tick(home)
+        except (OSError, ValueError, WorkflowError) as error:
+            print(f"Workflow admission tick failed: {error}", flush=True)
+            failure = True
         with lock(runtime / "proxy-cron.lock", blocking=False) as lease:
             if lease is None:
-                return 0
-            failure = False
+                return int(failure)
             try:
                 result = subprocess.run([sys.executable, "-B", str(code / "field_service.py")],
                                         cwd=root, env=env)
-                failure = result.returncode != 0
+                failure |= result.returncode != 0
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                 print(f"Workflow maintenance failed: {error}", flush=True)
                 failure = True
