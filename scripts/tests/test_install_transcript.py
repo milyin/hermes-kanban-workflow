@@ -370,18 +370,22 @@ class InstallationTranscriptTest(unittest.TestCase):
         self.assertEqual(branch, self.git(self.remote, "for-each-ref", "--format=%(refname:short)"))
 
     def test_guided_app_setup_saves_public_identity_without_repository_list(self):
+        pem_prompt = "Local GitHub App PEM path (Enter to defer): "
         status, transcript = self.guided_local([
             *GUIDED_SETUP[:2],
             ("GitHub App for this deployment", "configure"),
             ("GitHub App ID (numeric)", "123"),
             ("GitHub App slug (without [bot])", "fixture-app"),
-            ("Local GitHub App PEM path", ""),
+            (pem_prompt, "~nonexistent-hermes-user-201/key.pem"),
+            (pem_prompt, ""),
             *GUIDED_SETUP[3:], (MODEL_REVIEW, ""),
         ])
         self.assertEqual(0, status, transcript)
         self.assert_in_order(transcript, "copy the numeric App ID", "GitHub App ID (numeric)",
                              "GitHub App slug", "https://github.com/apps/fixture-app/installations/new",
-                             "Local GitHub App PEM path", "GitHub App settings committed")
+                             pem_prompt, "Could not resolve the home directory in that path.", pem_prompt,
+                             "GitHub App settings committed", "Project initialized.")
+        self.assertFalse((self.root / APP_KEY).exists())
         self.assertNotIn("GitHub repositories for App publication", transcript)
         self.assertEqual("app_id: '123'\nslug: fixture-app",
                          self.git(self.root / PROJECT, "show", "HEAD:github-app.yaml"))

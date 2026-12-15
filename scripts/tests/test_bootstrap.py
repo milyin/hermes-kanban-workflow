@@ -204,15 +204,50 @@ class BootstrapTest(unittest.TestCase):
     def test_interactive_directory_reprompts_after_invalid_input_and_occupied_path(self):
         occupied = self.area / "occupied"
         occupied.write_text("Keep this file.\n")
+        outside = self.area / "outside-runtime"
+        outside.mkdir()
+        linked = self.area / "linked-runtime"
+        linked.mkdir()
+        (linked / ".hermes-local").symlink_to(outside, target_is_directory=True)
         code, output = self.run_bootstrap(parent_input=[
-            b"invalid-\xd1-directory\n", "~another-user", occupied.name, "valid-install",
+            "", b"invalid-\xd1-directory\n", "~another-user", occupied.name, linked.name, "valid-install",
         ])
         self.assertEqual(0, code, output)
+        self.assertIn("Enter an installation directory.", output)
         self.assertIn("Could not read the installation directory.", output)
         self.assertIn("Use ~/ for your home directory", output)
-        self.assertIn("Could not create the installation directory.", output)
-        self.assertEqual(4, output.count("Installation directory > "))
+        self.assertIn("Could not prepare the installation directory.", output)
+        self.assertIn("The Hermes runtime must use regular directories.", output)
+        self.assertEqual(6, output.count("Installation directory > "))
         self.assertEqual("Keep this file.\n", occupied.read_text())
+        self.assertEqual([], list(outside.iterdir()))
+        self.assertEqual(str(self.area / "valid-install"), self.receipt.read_text().splitlines()[0])
+
+    def test_interactive_directory_reprompts_when_parent_or_runtime_is_unwritable(self):
+        parent = self.area / "unwritable-parent"
+        parent.mkdir(mode=0o555)
+        self.addCleanup(parent.chmod, 0o755)
+        if os.access(parent, os.W_OK):
+            self.skipTest("requires an account that respects directory write permissions")
+        another_parent = self.area / "unwritable-runtime"
+        another_parent.mkdir()
+        runtime = another_parent / ".hermes-local"
+        runtime.mkdir(mode=0o555)
+        self.addCleanup(runtime.chmod, 0o755)
+
+        code, output = self.run_bootstrap("--non-interactive", "--parent", parent)
+        self.assertEqual(1, code, output)
+        self.assertIn("Choose a writable directory.", output)
+        self.assertNotIn("Installation directory > ", output)
+        self.assertFalse(self.receipt.exists())
+
+        code, output = self.run_bootstrap(parent_input=[parent.name, another_parent.name, "valid-install"])
+        self.assertEqual(0, code, output)
+        self.assertIn("Could not prepare the installation directory.", output)
+        self.assertIn("Could not prepare the Hermes runtime.", output)
+        self.assertEqual(3, output.count("Installation directory > "))
+        self.assertNotIn(f"Using {parent} as", output)
+        self.assertNotIn(f"Using {another_parent} as", output)
         self.assertEqual(str(self.area / "valid-install"), self.receipt.read_text().splitlines()[0])
 
     def test_reuses_original_checkout_and_refuses_uncommitted_source_edits(self):

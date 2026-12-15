@@ -819,9 +819,17 @@ def select_github_app(home):
         ui.write("In the App settings, open Credentials → Key pairs → New key. Enter the downloaded PEM's local path.")
         ui.write("Key guide: https://docs.github.com/en/apps/creating-github-apps/"
                  "authenticating-with-a-github-app/managing-private-keys-for-github-apps")
+    def pem_path(value):
+        if not value:
+            return None
+        try:
+            path = Path(value).expanduser()
+        except RuntimeError as error:
+            raise ValueError("Could not resolve the home directory in that path. Enter the full PEM path.") from error
+        return validate_private_key(path)
+
     blank_action = "skip this change" if replacing else "keep current key" if key_exists else "defer"
-    key_path = ui.ask(f"Local GitHub App PEM path (Enter to {blank_action})", "",
-                      lambda value: validate_private_key(Path(value).expanduser()) if value else None)
+    key_path = ui.ask(f"Local GitHub App PEM path (Enter to {blank_action})", "", pem_path)
     if key_path is None and (replacing or action == "import"):
         if replacing:
             ui.write("A different App ID requires its own PEM. Kept the existing App settings and key.")
