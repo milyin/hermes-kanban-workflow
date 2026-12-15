@@ -47,6 +47,37 @@ class HostAdmissionTest(unittest.TestCase):
         self.enterContext(patch.object(host_admission, "hermes_home", return_value=self.root))
         return host_admission.AdmissionPolicy.configured(self.root)
 
+    def test_run_lease_failure_defers_provider_with_healthy_memory_during_reduction(self):
+        policy = self.enable_adaptive_policy()
+        reduced = policy.pressure("available_mib")
+        open_path = Path.open
+        start_provider = Mock()
+
+        def fail_lease(path, *args, **kwargs):
+            if path == policy.directory / "workers.lock":
+                raise PermissionError("synthetic lease failure")
+            return open_path(path, *args, **kwargs)
+
+        def launch():
+            with host_admission.managed_run(self.root) as completed, host_admission.admit_startup():
+                start_provider()
+                completed()
+
+        with patch.object(Path, "open", fail_lease), self.assertRaises(host_admission.HostResourcePressure) as refused:
+            launch()
+        self.assertEqual({
+            "status": "host_resource_pressure", "links": None, "retryable": True,
+            "failed_threshold": {"metric": "adaptive_concurrency_lease", "required": True},
+            "measurements": {"lease_available": False},
+        }, refused.exception.result)
+        start_provider.assert_not_called()
+        self.metrics.assert_not_called()
+        self.assertEqual(reduced, policy.status())
+
+        launch()
+        start_provider.assert_called_once()
+        self.assertTrue(policy.status()["solo_succeeded"])
+
     def test_startup_is_serialized_and_followed_by_a_settling_window(self):
         policy = self.enable_adaptive_policy()
         with host_admission.admit_startup() as launched:

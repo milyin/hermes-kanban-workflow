@@ -82,11 +82,12 @@ def managed_run(home):
             try:
                 succeeded = lease.enter_context(policy.named_run())
             except (OSError, ValueError) as error:
-                print(f"Workflow admission could not track this run: {error}", file=sys.stderr)
-            else:
-                if succeeded is None:
-                    raise HostResourcePressure({"metric": "adaptive_concurrency", "maximum": 1},
-                                               {"managed_worker_in_progress": True})
+                print(f"Workflow admission could not acquire the run lease: {error}", file=sys.stderr)
+                raise HostResourcePressure({"metric": "adaptive_concurrency_lease", "required": True},
+                                           {"lease_available": False}) from error
+            if succeeded is None:
+                raise HostResourcePressure({"metric": "adaptive_concurrency", "maximum": 1},
+                                           {"managed_worker_in_progress": True})
 
         def finish():
             if succeeded is not None:
