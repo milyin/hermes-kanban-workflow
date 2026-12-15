@@ -90,6 +90,30 @@ def bound_app_settings(home):
 
 
 class RolesTest(unittest.TestCase):
+    def test_managed_release_requires_linked_review_evidence_for_the_delivered_base(self):
+        card = reviewed_card()
+        reviewed, delivered = card["runs"]
+        delivered["metadata"]["handoff_evidence"] = {"references": [{"source": URL, "url": URL + "#verification"}]}
+        delivered["metadata"]["pull_requests"][0].update(head_sha=HEAD, base_branch="develop")
+        with self.assertRaisesRegex(WorkflowError, "lacks a verified review report"):
+            role_evidence.all_reviewed_prs(card)
+        candidate = {"head": HEAD, "base": "main", "base_sha": OLD_HEAD}
+        reviewed["metadata"]["review_evidence"] = {
+            "verdict": "approved",
+            "references": [{"source": URL, "url": URL + "#issuecomment-1",
+                            "sha256": "e" * 64, "candidate": candidate}],
+        }
+        with self.assertRaisesRegex(WorkflowError, "lacks a verified review report"):
+            role_evidence.all_reviewed_prs(card)
+        candidate["base"] = "develop"
+        live = {"state": "OPEN", "headRefOid": HEAD, "baseRefName": "main"}
+        with patch.object(role_evidence, "pull_request", return_value=("example/project", "42", live)):
+            with self.assertRaisesRegex(WorkflowError, "verified review report's head or base"):
+                role_evidence.all_reviewed_prs(card)
+            live["baseRefName"] = "develop"
+            self.assertEqual({URL: (URL, HEAD)}, role_evidence.all_reviewed_prs(card))
+        self.assertFalse(role_evidence.exact_approval([], "operator", HEAD))
+
     def setUp(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from urllib.parse import quote
 
 from codex_session import WorkflowError
-from comment_text import plain_comment
+from handoff_evidence import STACK_REVIEW_ACCEPTED
 from kanban import (board_comment, board_event, board_write, card_dir, emit, hermes_home, load, lock,
                     read_intake, references_db, save, workprompt_repository)
 from references import add_references
@@ -25,7 +25,6 @@ from roles import MARKER, card_id, implementation_handoff, kanban, last_event, p
 from worker_contract import card_links
 
 
-STACK_REVIEW_ACCEPTED = "Stack accepted for final-base retargeting"
 SHA = re.compile(r"[0-9a-f]{40}")
 AUTOMATION_SIGNATURE = re.compile(
     r"(?:[—–-]\s*|(?:signed(?: off)?|reviewed) by:\s*)"
@@ -297,14 +296,14 @@ def recovered_prs(metadata):
     return candidates
 
 
-def verify_recovered_prs(candidates, inputs):
+def verify_live_handoff_prs(candidates, inputs, description):
     if {key: head for key, (head, _) in candidates.items()} != {key: head for key, (_, head) in inputs.items()}:
-        raise WorkflowError("The recovered delivery handoff differs from the exact reviewer-approved PR set or head")
+        raise WorkflowError(f"The {description} differs from the exact reviewer-approved PR set or head")
     for key, (url, head) in inputs.items():
         _, _, pr = pull_request(url)
         if (pr["state"] not in {"OPEN", "MERGED"} or pr["headRefOid"] != head
                 or pr["baseRefName"] != candidates[key][1]):
-            raise WorkflowError(f"{url} differs from the recovered delivery handoff's head or base")
+            raise WorkflowError(f"{url} differs from the {description}'s head or base")
 
 
 def all_reviewed_prs(card, *, allow_stacked=False, require_done=True):
@@ -316,7 +315,17 @@ def all_reviewed_prs(card, *, allow_stacked=False, require_done=True):
     metadata = handoff.get("metadata") or {}
     if not isinstance(metadata, dict):
         raise WorkflowError("The developer handoff has invalid metadata")
-    recovered = recovered_prs(metadata) if handoff is not routing else None
+    managed = "handoff_evidence" in metadata
+    delivery_pins = recovered_prs(metadata) if managed or handoff is not routing else None
+    if managed:
+        review_run = completion_event(card)["run_id"]
+        run = next(run for run in card["runs"] if run["id"] == review_run)
+        evidence = (run.get("metadata") or {}).get("review_evidence") or {}
+        pins = {item["source"]: item["candidate"] for item in evidence.get("references", [])
+                if item.get("candidate") and item.get("sha256") and item.get("url")}
+        if (evidence.get("verdict") != "approved" or set(pins) != set(inputs)
+                or {url: (pin.get("head"), pin.get("base")) for url, pin in pins.items()} != delivery_pins):
+            raise WorkflowError("The managed approval lacks a verified review report for the delivered head and base")
     stack_evidence = [metadata, *metadata.get("components", []), *metadata.get("pull_requests", [])]
     if not allow_stacked and any(
         item.get("stack_parent") and not item.get("stack_retargeted") for item in stack_evidence
@@ -332,8 +341,8 @@ def all_reviewed_prs(card, *, allow_stacked=False, require_done=True):
         reviewed = inputs.get(url.rstrip("/").lower()) if url else None
         if reviewed and item.get("head_sha") and reviewed[1] != item["head_sha"]:
             raise WorkflowError("The developer handoff and independent reviewer recorded different PR heads")
-    if recovered is not None:
-        verify_recovered_prs(recovered, inputs)
+    if delivery_pins is not None:
+        verify_live_handoff_prs(delivery_pins, inputs, "verified review report" if managed else "recovered delivery handoff")
     return inputs
 
 
@@ -683,10 +692,10 @@ def prepare_rework(args, *, require_conflict=False):
         if pr["reviewDecision"] == "APPROVED" and not any(review["state"] == "APPROVED" for review in reviews):
             raise WorkflowError("GitHub still reports an Approved review decision without a remaining approval")
     except (WorkflowError, ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
-        diagnostic = plain_comment(f"Rework for {label} is waiting. Could not {step}. {error}. Retry the managed rework action.")
+        diagnostic = f"Rework for {label} is waiting. Could not {step}. {error}. Retry the managed rework action."
         record_rework(database, args.card, card, "pr_rework_blocked",
-                      {"pr": label, "review_run_id": review_run, "reason": diagnostic},
-                      actor=args.actor, message=diagnostic)
+                      {"pr": label, "review_run_id": review_run, "status": "retry_needed"},
+                      actor=args.actor, message="PR rework is pending. Inspect the managed rework result before retrying.")
         raise WorkflowError(diagnostic) from error
 
     return {
@@ -721,10 +730,18 @@ def resume_stack(args):
               if item.get("stack_parent") and not item.get("stack_retargeted")]
     if not stacks:
         raise WorkflowError("The implementation handoff has no stacked drafts to resume")
+    if "handoff_evidence" in metadata:
+        receipt = next((event.get("payload") or {} for event in reversed(card["events"])
+                        if event["kind"] == "review_evidence_verified" and event.get("run_id") == reviewer["id"]), {})
+        pins = {item["source"]: item.get("candidate") or {} for item in receipt.get("references", [])}
+        if (receipt.get("verdict") != "stack_accepted"
+                or any((pins.get(item["pr_url"], {}).get("head"), pins.get(item["pr_url"], {}).get("base"))
+                       != (item["head_sha"], item["base_branch"]) for item in stacks)):
+            raise WorkflowError("The interim stack needs a verified linked review report")
     for item in stacks:
         verified_stack_base(scope, item["stack_parent"], item["target"], merged=True)
     database = references_db(scope)
-    reason = "The predecessor merged. Integrate and test the final base, then publish the same draft for fresh review."
+    reason = "Predecessor landed. Returned to implementation."
     implementer = handoff["profile"]
     # Release the workflow lock before committing the newly claimable card.
     with board_write(database) as db, lock(card_dir(scope) / "run.lock", blocking=False) as lease:

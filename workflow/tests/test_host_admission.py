@@ -1,4 +1,5 @@
 from contextlib import ExitStack, nullcontext
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -91,14 +92,15 @@ class HostAdmissionTest(unittest.TestCase):
         heads = Mock(return_value={})
 
         def execute(result):
-            turn.return_value = (result, b"synthetic response")
+            turn.return_value = (result, json.dumps(result))
             return worker.execute(args, "reviewer", self.root, self.root, self.root, links, Mock())[0]
 
         with patch.multiple(worker, hermes_home=Mock(return_value=self.root),
                             read_card_settings=Mock(return_value={}), configured=Mock(return_value=False),
                             worker_preset=Mock(return_value=("codex", "model", "Review", False)),
                             codex_env=Mock(return_value={}), codex_environment=Mock(return_value=nullcontext({})),
-                            candidate_heads=heads, codex_turn=turn):
+                            review_candidates=heads, codex_turn=turn,
+                            verify_reports=Mock(return_value=[{"url": "synthetic"}])):
             self.assertEqual(blocked, execute(blocked))
             self.advance_clock(300)
             policy.tick(lambda: True)
@@ -112,6 +114,7 @@ class HostAdmissionTest(unittest.TestCase):
             self.assertEqual("reduced", policy.tick(lambda: True)["phase"])
 
             heads.side_effect = None
+            (self.root / "reviewer-correction.json").unlink()
             self.assertEqual(changes_requested, execute(changes_requested))
             self.assertEqual("trial", policy.tick(lambda: True)["phase"])
 
@@ -403,7 +406,7 @@ class HostAdmissionTest(unittest.TestCase):
         response = '{"status":"approved","links":null,"reason":null}'
         pr = "https://github.com/example/project/pull/1"
         links = {"repositories": [], "issues": [], "pull_requests": [pr], "wiki_pages": []}
-        heads = {pr: "a" * 40}
+        heads = {pr: {"head": "a" * 40, "base": "main", "base_sha": "f" * 40}}
         args = SimpleNamespace(run_id=1, worker="reviewer", board="test", card="t_abc")
         card = self.root / "card"
         workspace = self.root / "workspace"
@@ -431,7 +434,8 @@ class HostAdmissionTest(unittest.TestCase):
                 active_card=Mock(return_value=({"task": {}, "runs": []}, "reviewer")),
                 card_links=Mock(return_value=links), card_scratch_workspace=Mock(return_value=workspace),
                 implementation_handoff=Mock(return_value={"id": 50, "profile": "developer"}),
-                review_receipt=Mock(return_value=heads), candidate_heads=lookup, board_command=board_command,
+                review_receipt=Mock(return_value=heads), review_candidates=lookup, board_command=board_command,
+                verify_reports=Mock(return_value=[{"source": pr, "candidate": heads[pr]}]),
                 restore_implementer=Mock(), update_links=Mock(), defer_worker_start=Mock(),
                 begin=Mock(), finish=Mock(), emit=Mock(),
                 read_card_settings=Mock(return_value={}),
@@ -480,7 +484,8 @@ class HostAdmissionTest(unittest.TestCase):
         changes = '{"status":"changes_requested","links":null,"reason":null}'
         pr = "https://github.com/example/project/pull/1"
         links = {"repositories": [], "issues": [], "pull_requests": [pr], "wiki_pages": []}
-        old_heads, new_heads = {pr: "a" * 40}, {pr: "b" * 40}
+        old_heads = {pr: {"head": "a" * 40, "base": "main", "base_sha": "f" * 40}}
+        new_heads = {pr: {**old_heads[pr], "head": "b" * 40}}
         directory = self.root / "reviewer"
         directory.mkdir()
         checkpoint = directory / "reviewer-correction.json"
@@ -495,7 +500,8 @@ class HostAdmissionTest(unittest.TestCase):
                 return worker_contract.parse_result(approval, "reviewer"), approval
             return worker_contract.parse_result(changes, "reviewer"), changes
 
-        with patch.multiple(worker, candidate_heads=lookup, run_copilot=Mock(side_effect=finish_review),
+        with patch.multiple(worker, review_candidates=lookup, run_copilot=Mock(side_effect=finish_review),
+                            verify_reports=Mock(return_value=[{"source": pr}]),
                             read_card_settings=Mock(return_value={}),
                             worker_preset=Mock(return_value=("copilot", "model", "Review the delivery", False)),
                             worker_sandbox_policy=Mock(return_value=DEFAULT_POLICY), private_paths=Mock(return_value=()),
@@ -511,16 +517,16 @@ class HostAdmissionTest(unittest.TestCase):
             self.assertEqual(approval, kanban.load(checkpoint)["response"])
 
             args.run_id = 4
-            with self.assertRaisesRegex(WorkflowError, "PR head changed after the Developer handoff"):
+            with self.assertRaisesRegex(WorkflowError, "PR head or base changed after the Developer handoff"):
                 execute(old_heads, 3)
             self.assertEqual(1, kanban.load(checkpoint)["implementation_run_id"])
             worker.run_copilot.assert_called_once()
 
             result, metadata = execute(new_heads, 3)
             self.assertEqual("changes_requested", result["status"])
-            self.assertEqual({}, metadata)
+            self.assertEqual("changes_requested", metadata["review_evidence"]["verdict"])
             self.assertEqual(2, worker.run_copilot.call_count)
-            self.assertFalse(checkpoint.exists())
+            self.assertEqual(changes, kanban.load(checkpoint)["response"])
 
     def test_new_delivery_retires_pending_copilot_session(self):
         for legacy in (False, True):
@@ -544,7 +550,7 @@ class HostAdmissionTest(unittest.TestCase):
         response = '{"status":"approved","links":null,"reason":null}'
         pr = "https://github.com/example/project/pull/1"
         links = {"repositories": [], "issues": [], "pull_requests": [pr], "wiki_pages": []}
-        heads = {pr: "b" * 40}
+        heads = {pr: {"head": "b" * 40, "base": "main", "base_sha": "f" * 40}}
         directory = self.root / "reviewer"
         directory.mkdir()
         checkpoint = directory / "reviewer-correction.json"
@@ -556,7 +562,8 @@ class HostAdmissionTest(unittest.TestCase):
         client.start_turn.return_value = "turn"
         client.messages = {"turn": response}
 
-        with patch.multiple(worker, candidate_heads=Mock(return_value=heads), read_card_settings=Mock(return_value={}),
+        with patch.multiple(worker, review_candidates=Mock(return_value=heads), read_card_settings=Mock(return_value={}),
+                            verify_reports=Mock(return_value=[{"source": pr}]),
                             worker_preset=Mock(return_value=("codex", "model", "Review the delivery", False)),
                             worker_sandbox_policy=Mock(return_value=DEFAULT_POLICY), configured=Mock(return_value=False),
                             codex_env=Mock(return_value={}), codex_environment=Mock(return_value=nullcontext({})),
@@ -578,7 +585,7 @@ class HostAdmissionTest(unittest.TestCase):
             self.metrics.return_value = (4096, 0)
             result, metadata = execute(5)
             self.assertEqual("approved", result["status"])
-            self.assertEqual(heads, metadata["approved_prs"])
+            self.assertEqual({pr: heads[pr]["head"]}, metadata["approved_prs"])
             client.open_thread.assert_called_once()
             client.resume_thread.assert_not_called()
             self.assertIn("Review the delivery", client.start_turn.call_args.args[2])

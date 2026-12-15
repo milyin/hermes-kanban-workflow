@@ -155,11 +155,11 @@ def card_links(body):
     return card_link_section(body or "")[2]
 
 
-def replace_card_links(body, expected, links):
+def replace_card_links(body, expected, links, *, canonical=False):
     start, end, current = card_link_section(body)
     if current != expected:
         raise WorkflowError("Worker links changed while this run was active")
-    if current == links:
+    if current == links and not canonical:
         return body
     rows = []
     for key, urls in normalize_links(links).items():

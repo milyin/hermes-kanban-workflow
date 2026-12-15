@@ -18,6 +18,7 @@ WORKFLOW_FILES = (
     "board_settings.py", "profile_github.py", "command_approvals.py", "worker.py", "worker_contract.py",
     "review_contracts.py", "copilot_runner.py", "card_settings.py", "upgrade_configuration.py", "github_signature.py",
     "profile_history.py", "profile_report.py", "host_admission.py", "admission_policy.py", "comment_text.py",
+    "handoff_evidence.py",
 )
 PROJECT_FILES = (
     "deployment.py", "field_service.py", "field_service_conflicts.py", "field_service_settings.py",

@@ -46,9 +46,9 @@ class KanbanConflictReopenTest(unittest.TestCase):
                 card = board.create_task(connection, title="Synthetic review retry", assignee="release-audit")
                 self.assertTrue(board.block_task(connection, card, reason="Synthetic recovery needed"))
                 for _ in range(2):
-                    action("--profile", "release-audit", "alert", card, "Route the review retry")
+                    action("--profile", "release-audit", "alert", card, "review")
                 alert, = action("attention")["alerts"]
-                self.assertEqual((card, "blocked", "release-audit", "COORDINATOR ATTENTION: Route the review retry"),
+                self.assertEqual((card, "blocked", "release-audit", "COORDINATOR ATTENTION: Check the linked review evidence and verdict."),
                                  (alert["card"], alert["lane"], alert["actor"], alert["message"]))
                 note, = board.list_comments(connection, card)
                 self.assertEqual(alert["message"], note.body)
@@ -66,7 +66,8 @@ class KanbanConflictReopenTest(unittest.TestCase):
                        "The project has no access to the fixture", "Resume the independent review")
                 task = board.get_task(connection, card)
                 self.assertEqual((roles.MARKER + "Synthetic review retry", "blocked"), (task.title, task.status))
-                self.assertIn("Resume the independent review", board.list_comments(connection, card)[-1].body)
+                self.assertEqual(roles.MARKER + roles.OPERATOR_REQUIRED,
+                                 board.list_comments(connection, card)[-1].body)
 
     def test_repeated_card_creation_keeps_one_card_and_preserves_its_hold(self):
         import argparse
@@ -418,7 +419,8 @@ class KanbanConflictReopenTest(unittest.TestCase):
                 task = board.get_task(connection, parent)
                 self.assertEqual(("ready", "build-local", None), (task.status, task.assignee, task.completed_at))
                 self.assertEqual("todo", board.get_task(connection, child).status)
-                self.assertEqual(receipt["reason"], board.list_comments(connection, parent)[-1].body)
+                self.assertEqual("Returned to the recorded implementer for fresh review.",
+                                 board.list_comments(connection, parent)[-1].body)
                 self.assertIn("review_reopened", [event.kind for event in board.list_events(connection, parent)])
             with self.assertRaisesRegex(ValueError, "changed"):
                 role_plugin.reopen_reviewed_card(receipt)
@@ -616,74 +618,22 @@ class WorkpromptRuntimeTest(unittest.TestCase):
             role_plugin.register(fixture)
         return fixture
 
-    def test_developer_records_pending_references_before_reviewing_its_card(self):
-        before_review = self.plugin("developer").hooks["pre_tool_call"]
-        result_path = self.runtime / "kanban-workflow/cards/default/t_a/runs/2/result.json"
-        kanban.save(result_path, {"status": "ready", "references_writeback": {"status": "pending"}})
-        worker = {"HERMES_KANBAN_TASK": "t_a", "HERMES_KANBAN_RUN_ID": "2", "HERMES_KANBAN_BOARD": "default"}
-        with patch.dict(os.environ, worker), patch.object(role_plugin.subprocess, "run") as run:
-            before_review(tool_name="terminal")
-            before_review(tool_name="kanban_request_review", args={"task_id": "t_b"})
-            run.assert_not_called()
-            run.return_value.stdout = '{"references_writeback":{"status":"failed","reason":"Card moved"}}'
-            blocked = before_review(tool_name="kanban_request_review", args={})
-            self.assertEqual("block", blocked["action"])
-            self.assertIn("Card moved", blocked["message"])
-            run.return_value.stdout = '{"references_writeback":{"status":"verified"}}'
-            self.assertIsNone(before_review(tool_name="kanban_request_review", args={}))
-            self.assertEqual(["references", "t_a", "2", "--board", "default"], run.call_args.args[0][-5:])
-            run.reset_mock()
-            kanban.save(result_path, {"status": "ready", "references_writeback": {
-                "status": "failed", "reason": "Card moved",
-            }})
-            self.assertIn("Card moved", before_review(tool_name="kanban_request_review", args={})["message"])
-            kanban.save(result_path, {"status": "blocked", "reason": "git push: permission denied"})
-            self.assertEqual({"action": "block", "message": "git push: permission denied"},
-                             before_review(tool_name="kanban_request_review", args={}))
-            run.assert_not_called()
-
-    def test_evidence_handoff_requires_pinned_receipts_and_no_publication_metadata(self):
-        before_review = self.plugin("developer").hooks["pre_tool_call"]
-        path = self.runtime / "kanban-workflow/cards/default/t_a/runs/2/result.json"
-        draft = {"url": "https://github.com/example/project/pull/42", "head": "a" * 40, "base": "main"}
-        kanban.save(path, {"status": "ready", "metadata": {"evidence_draft": draft}})
-        worker = {"HERMES_KANBAN_TASK": "t_a", "HERMES_KANBAN_RUN_ID": "2", "HERMES_KANBAN_BOARD": "default"}
-        with patch.dict(os.environ, worker), patch.object(role_plugin.subprocess, "run") as run:
-            data = {"evidence_draft": draft, "artifact_attachment_ids": ["attachment-1"]}
-            rejected = before_review(tool_name="kanban_request_review", args={"metadata": {**data, "pr_url": draft["url"]}})
-            self.assertEqual("block", rejected["action"])
-            self.assertIsNone(before_review(tool_name="kanban_request_review", args={"metadata": data}))
-            run.assert_not_called()
-
-    @unittest.skipUnless(os.environ.get("TEST_HERMES_PROJECT_CLI") == "1", "requires native Hermes")
-    def test_implementation_hook_writes_references_on_a_native_board(self):
-        from hermes_cli import kanban_db as board, kanban_db_connect
-
-        home = self.runtime
-        database = home / "kanban.db"
-        workspace = home / "fixture-workspace"
-        workspace.mkdir()
-        env = {"HERMES_HOME": str(home), "HERMES_KANBAN_HOME": str(home), "HERMES_ENABLE_PROJECT_PLUGINS": "0",
-               "HERMES_KANBAN_BOARD": "default", "HERMES_KANBAN_DB": str(database)}
-        with patch.dict(os.environ, env), kanban_db_connect.connect_closing(db_path=database) as connection:
-            card = board.create_task(connection, title="Fixture development card", body="Keep this specification.",
-                                     assignee="build-local", workspace_kind="scratch", workspace_path=str(workspace))
-            run = board.claim_task(connection, card).current_run_id
-            result_path = home / f"kanban-workflow/cards/default/{card}/runs/{run}/result.json"
-            url = "https://github.com/example/project/pull/42"
-            sha = "a" * 40
-            kanban.save(result_path, {"status": "ready", "metadata": {
-                "pull_requests": [{"pr_url": url, "head_sha": sha, "published_head_sha": sha}],
-            }, "references_writeback": {"status": "pending", "urls": [url]}})
-            before_review = self.plugin("build-local").hooks["pre_tool_call"]
-            with patch.dict(os.environ, {"HERMES_KANBAN_TASK": card, "HERMES_KANBAN_RUN_ID": str(run)}):
-                self.assertIsNone(before_review(tool_name="kanban_request_review", args={"reviewer": "review-local"}))
-                self.assertEqual("verified", kanban.load(result_path)["references_writeback"]["status"])
-                self.assertIn(f"Keep this specification.\n\n## References\n\n- <{url}>",
-                              board.get_task(connection, card).body)
-                self.assertTrue(board.request_review(connection, card, reviewer="review-local", summary="Fixture verified",
-                                                     expected_run_id=run))
-                self.assertEqual("review", board.get_task(connection, card).status)
+    def test_native_tool_hook_rejects_direct_review_and_free_text_writes(self):
+        for profile in ("developer", "reviewer", "coordinator"):
+            hook = self.plugin(profile).hooks["pre_tool_call"]
+            with self.subTest(profile=profile), patch.object(role_plugin.subprocess, "run") as run:
+                for tool_name in ("kanban_complete", "kanban_request_review", "kanban_request_changes",
+                                  "kanban_block", "kanban_comment", "kanban_attach", "kanban_attach_url",
+                                  "kanban_create", "kanban_schedule", "kanban_heartbeat"):
+                    supplied = {"task_id": "t_a", "summary": "Substantive test findings",
+                                "metadata": {"approved_prs": {"synthetic": "a" * 40}},
+                                "note": "Details"}
+                    blocked = hook(tool_name=tool_name, args=supplied)
+                    self.assertEqual("block", blocked["action"])
+                    self.assertNotIn(supplied["summary"], blocked["message"])
+                for tool_name in ("kanban_show", "kanban_link", "kanban_unblock", "kanban_heartbeat"):
+                    self.assertIsNone(hook(tool_name=tool_name, args={"task_id": "t_a"}))
+                run.assert_not_called()
 
     def test_all_profiles_get_current_committed_context_under_the_managed_rules(self):
         for role in self.initial:

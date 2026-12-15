@@ -25,15 +25,16 @@ from card_settings import read_card_settings
 from codex_runner import (attach_live, card_scratch_workspace, codex_env, files_for_run,
                           prepare_reported_workspace, saved_app_work, wait_for_handoff, worker_sandbox_policy)
 from codex_session import Cancelled, PUBLICATION_INSTRUCTIONS, RpcTimeout, WorkflowError, app_server
-from comment_text import plain_comment
 from copilot_runner import (LOGIN_TOKEN, copilot_token, discard_copilot_session, isolated_environment,
                             read_history, resume_copilot, run_copilot)
 from github_app import configured
 from github_signature import signing_instructions
+from handoff_evidence import (EvidencePending, FIXTURE_BUSY, REPORT_PENDING, STACK_REVIEW_ACCEPTED,
+                              report_instructions, verify_reports)
 from host_admission import HostResourcePressure, PRESSURE_STATUS, admit_startup, managed_run
 from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, card_dir, emit,
                     defer_worker_start, hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
-                    read_card_data, references_db, reported_pr_links, save, saved_thread)
+                    read_card_data, references_db, reported_pr_links, save, saved_thread, write_file)
 from profile_github import codex_environment, repository_for_url, scratch_repository
 from profile_history import begin, finish
 from profile_names import profile_name
@@ -127,21 +128,37 @@ def private_paths(args):
             codex / "sessions", codex / "archived_sessions")
 
 
-def candidate_heads(links, env):
-    heads = {}
+def review_candidates(links, env):
+    candidates = {}
     for url in links["pull_requests"]:
         repository = PR_PATTERN.fullmatch(url)[1]
         pr = read_pr(url, repository, env=env)
         if (reference_url(pr["url"]) != url or pr["state"] not in ("OPEN", "MERGED")
-                or not COMMIT.fullmatch(pr["headRefOid"] or "")):
+                or not COMMIT.fullmatch(pr.get("headRefOid") or "")
+                or not COMMIT.fullmatch(pr.get("baseRefOid") or "") or not pr.get("baseRefName")):
             raise WorkflowError(f"Cannot verify a review candidate for {url}")
-        heads[url] = pr["headRefOid"]
-    return heads
+        candidates[url] = {"head": pr["headRefOid"], "base": pr["baseRefName"], "base_sha": pr["baseRefOid"]}
+    return candidates
 
 
 def review_receipt(show):
     pulls = (implementation_handoff(show).get("metadata") or {}).get("pull_requests", [])
-    return {reference_url(pr["pr_url"]): pr["head_sha"] for pr in pulls if pr.get("head_sha")}
+    return {reference_url(pr["pr_url"]): {"head": pr["head_sha"], "base": pr.get("base_branch")}
+            for pr in pulls if pr.get("head_sha")}
+
+
+def report_context(path, links, candidates, implementation_run_id):
+    scope = {"links": links, "candidates": candidates, "implementation_run_id": implementation_run_id}
+    saved = load(path, {})
+    if saved.get("scope") != scope:
+        saved = {"scope": scope, "report": uuid4().hex}
+        save(path, saved)
+    return saved["report"]
+
+
+def pr_evidence(pulls):
+    return {"references": [{"source": pull["pr_url"], "url": pull["pr_url"] + "#verification"}
+                           for pull in pulls]}
 
 
 def codex_permissions(args, workspace, sandbox):
@@ -323,14 +340,20 @@ def retire_obsolete_review(directory, path, checkpoint, implementation_run_id):
         previous = (copilot or saved_thread(directory) or {}).get("run_id")
     if type(previous) is not int or previous >= implementation_run_id:
         return False
+    retire_review_checkpoint(directory, path, checkpoint, copilot=copilot)
+    return True
+
+
+def retire_review_checkpoint(directory, path, checkpoint, *, copilot=None):
+    if copilot is None:
+        copilot = load(directory / COPILOT_RUN, {})
     if "pending" in checkpoint and checkpoint.get("agent", "copilot" if copilot else "codex") == "copilot":
         discard_copilot_session(checkpoint["session_id"], checkpoint.get("host_mode", copilot.get("host_mode", False)),
                                 directory)
     if thread := saved_thread(directory):
         # Leave the old transcript viewable while admission may defer its replacement.
         save(directory / "thread.json", {**thread, "superseded_for_review": True})
-    path.unlink()
-    return True
+    path.unlink(missing_ok=True)
 
 
 def reconcile_publication(workspace, links, env, budget):
@@ -393,7 +416,7 @@ def deadline_budget(checkpoint, context, workspace, restarting):
 
 
 def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False, expected_review=None,
-            implementation_run_id=None):
+            implementation_run_id=None, delivery_evidence=None, stacked=False):
     overrides = read_card_settings(args).get(role, {})
     home = hermes_home()
     checkout = recorded_repository(home)
@@ -415,15 +438,33 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         environment = isolated_environment(environment, github=False)
     with (codex_environment(environment, home, require_app=use_app, repository=repository) as env,
           ExitStack() as run_context):
-        reviewed = candidate_heads(links, env) if role == "reviewer" else {}
-        if any(reviewed.get(url) != head for url, head in (expected_review or {}).items()):
-            raise WorkflowError("A PR head changed after the Developer handoff. Request a fresh review.")
+        reviewed = review_candidates(links, env) if role == "reviewer" else {}
+        if any(reviewed.get(url, {}).get(field) != value
+               for url, pin in (expected_review or {}).items() for field, value in pin.items() if value is not None):
+            raise EvidencePending("A PR head or base changed after the Developer handoff. Request a fresh review.")
+        issue_delivery = delivery_evidence if role == "reviewer" and not reviewed else None
+        if issue_delivery:
+            verify_issue_delivery(issue_delivery, links, env)
         correction_path = directory / f"{role}-correction.json"
+        report_path = directory / f"{role}-report.json"
+        deadline_path = directory / f"{role}-deadline.json"
         continuation = load(correction_path)
-        if (role == "reviewer" and continuation is not None and type(implementation_run_id) is int
-                and retire_obsolete_review(directory, correction_path, continuation, implementation_run_id)):
-            continuation = None
-            thread = None
+        if role == "reviewer":
+            prior_scope = load(report_path, {}).get("scope", {})
+            candidate_changed = (prior_scope.get("links") == links
+                                 and prior_scope.get("implementation_run_id") == implementation_run_id
+                                 and prior_scope.get("candidates") != reviewed)
+            if candidate_changed:
+                # The delivered head and target still match, but the live base commit
+                # moved. Keep old evidence and start an independent review of the new diff.
+                retire_review_checkpoint(directory, correction_path, continuation or {})
+                deadline_path.unlink(missing_ok=True)
+                continuation = None
+                thread = None
+            elif (continuation is not None and type(implementation_run_id) is int
+                  and retire_obsolete_review(directory, correction_path, continuation, implementation_run_id)):
+                continuation = None
+                thread = None
         if role == "reviewer" and thread and thread.get("superseded_for_review"):
             thread = None
         completed = continuation is not None and "response" in continuation
@@ -434,7 +475,11 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             original_links = continuation["links"]
             if links != original_links and links != result["links"]:
                 raise WorkflowError("Task links changed while a corrected result was awaiting handoff")
-        instruction = f"{prompt}\n\nCurrent named links:\n{json.dumps(original_links, indent=2)}"
+        report = report_context(report_path, original_links, reviewed, implementation_run_id)
+        instruction = (f"{prompt}\n\nCurrent named links:\n{json.dumps(original_links, indent=2)}"
+                       f"\n\n{report_instructions(report, role, reviewed)}")
+        if issue_delivery:
+            instruction += f"\n\nVerified implementation evidence: {json.dumps(issue_delivery['references'])}"
         context = sha256(json.dumps([agent, model, effort, host_mode, sandbox, str(workspace), instruction, reviewed],
                                     sort_keys=True).encode()).hexdigest()
         if continuation is not None and (continuation["context"] != context or restarting):
@@ -448,7 +493,6 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             save_correction({"response": response.decode("utf-8") if isinstance(response, bytes) else response,
                              "links": original_links})
 
-        deadline_path = directory / f"{role}-deadline.json"
         recovery_context = [context, use_app, repository]
         checkpoint = load(deadline_path)
         if (checkpoint and role == "reviewer" and type(implementation_run_id) is int
@@ -550,6 +594,13 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
 
         current = result["links"] or links
         metadata = {}
+        status = result["status"]
+        interim_stack = (role == "reviewer" and stacked and status == "blocked" and reviewed
+                         and result["reason"].startswith(STACK_REVIEW_ACCEPTED))
+        if not completed and (status in {"approved", "changes_requested"} or interim_stack
+                              or status == "ready" and not current["pull_requests"]):
+            # Retry a readback or a missed transition without repeating publication or making a new verdict.
+            save_corrected_response(raw)
         if result["status"] == "ready":
             card = card_dir(args)
             work = prepare_reported_workspace(args, workspace, project_manifest(args), load(card / "work.json"))
@@ -557,18 +608,43 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                                       verify_checkout=partial(verify_worker_checkout, workspace))
             metadata["pull_requests"] = pulls
             if pulls:
+                metadata["handoff_evidence"] = pr_evidence(pulls)
                 save(run_dir / "worker-candidate.json", {
                     "source_run": args.run_id, "worker": args.worker, "original_links": links,
                     "result": result, "pull_requests": pulls,
                 })
+            else:
+                metadata["handoff_evidence"] = {"report": report, "references": verify_reports(
+                    report, "ready", current, {}, env)}
             save(run_dir / "worker-work.json", {**work, "reported_prs": pulls})
-        elif result["status"] == "approved":
-            if (set(current["pull_requests"]) != set(reviewed) or candidate_heads(current, env) != reviewed):
-                raise WorkflowError("The review candidates changed during review. Request a fresh review.")
-            metadata["approved_prs"] = reviewed
+        elif status in {"approved", "changes_requested"} or interim_stack:
+            if current != links:
+                raise EvidencePending("Worker links changed during review. Request a fresh review.")
+            verdict = "stack_accepted" if interim_stack else status
+            references = verify_reports(report, verdict, links, reviewed, env)
+            if review_candidates(links, env) != reviewed:
+                raise EvidencePending("The review candidates changed during review. Request a fresh review.")
+            if issue_delivery:
+                verify_issue_delivery(issue_delivery, links, env)
+            metadata["review_evidence"] = {"verdict": verdict, "references": references}
+            if issue_delivery:
+                metadata["review_evidence"]["delivery"] = issue_delivery
+            if status == "approved":
+                metadata["approved_prs"] = {url: candidate["head"] for url, candidate in reviewed.items()}
         if not completed and result["status"] in SUCCESSFUL_HANDOFFS:
             finish_admission()
         return result, metadata
+
+
+def verify_issue_delivery(evidence, links, env):
+    if "report" not in evidence:
+        raise EvidencePending("The issue-only delivery has no verified report")
+    current = verify_reports(evidence["report"], "ready", links, {}, env)
+    fields = ("source", "url", "sha256")
+    if [tuple(ref[key] for key in fields) for ref in current] != [
+        tuple(ref[key] for key in fields) for ref in evidence["references"]
+    ]:
+        raise EvidencePending("The published implementation evidence changed. Request a fresh handoff.")
 
 
 def update_links(args, original, links, *, work=None, verified_pr_urls=()):
@@ -640,10 +716,14 @@ def decide_recovery(args, *, supersede=False):
                         "pull_requests": candidate["pull_requests"]}
             if supersede:
                 actor = os.environ.get("HERMES_PROFILE") or "project_host"
+                save(card / "runs" / str(args.run_id) / "worker-supersession.json", {"reason": reason, "actor": actor})
                 board_event(db, args.card, "worker_handoff_superseded",
-                            {**decision, "reason": reason, "actor": actor})
+                            {**decision, "actor": actor})
             else:
-                board_event(db, args.card, "worker_handoff_recovery", decision)
+                previous = next((event.get("payload") for event in reversed(show["events"])
+                                 if event["kind"] == "worker_handoff_recovery"), None)
+                if previous != decision:
+                    board_event(db, args.card, "worker_handoff_recovery", decision)
         status = "recovery_superseded" if supersede else "recovery_queued"
         emit({"status": status, "source_run": args.run_id, "lane": task["status"],
               "pull_requests": candidate["pull_requests"]})
@@ -700,7 +780,7 @@ def recover_candidate(args, show, workspace, links, candidate, run_dir):
                 raise WorkflowError(f"The live PR or branch changed during verification for {url}")
             pull["checkout_source"] = verify_worker_checkout(workspace, pr, prior)
     save(run_dir / "worker-work.json", {**work, "reported_prs": pulls})
-    return result, {"pull_requests": pulls, "recovered_from_run": source}
+    return result, {"pull_requests": pulls, "handoff_evidence": pr_evidence(pulls), "recovered_from_run": source}
 
 
 def board_command(args, *argv):
@@ -730,31 +810,66 @@ def restore_implementer(args, implementer, *, completed):
                        (args.card, args.run_id, json.dumps({"status": status, "resume_status": "ready"}), now))
 
 
+def record_verified_review(args, evidence):
+    # Native request-changes and block have no metadata parameter. Record the verified
+    # publication on the active run. The separate native event establishes the transition.
+    with board_write(references_db(args)) as db:
+        task = db.execute("SELECT status, current_run_id, assignee FROM tasks WHERE id = ?", (args.card,)).fetchone()
+        if not task or tuple(task) != ("running", args.run_id, args.worker):
+            raise WorkflowError("The reviewer claim changed before recording the evidence")
+        previous = db.execute(
+            "SELECT payload FROM task_events WHERE task_id = ? AND run_id = ? AND kind = 'review_evidence_verified'",
+            (args.card, args.run_id),
+        ).fetchone()
+        payload = json.dumps(evidence)
+        if previous:
+            if previous["payload"] != payload:
+                raise WorkflowError("This review run already has a different evidence receipt")
+        else:
+            db.execute("INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, ?, ?, ?, ?)",
+                       (args.card, args.run_id, "review_evidence_verified", payload, int(time.time())))
+
+
 def route(args, show, role, result, metadata):
     status = result["status"]
     if status == PRESSURE_STATUS:
         defer_worker_start(args, args.worker, "review" if role == "reviewer" else "ready", result)
     elif status == "ready":
+        if not (metadata.get("handoff_evidence") or {}).get("references"):
+            raise EvidencePending("Implementation handoff requires verified external evidence")
         reviewer = review_target(show, args.worker)
         board_command(args, "request-review", args.card, "--reviewer", reviewer,
                       "--summary", "Developer worker requested review.", "--metadata", json.dumps(metadata))
-    elif status == "approved":
+    elif status in {"approved", "changes_requested"}:
         if role != "reviewer":
-            raise WorkflowError("Only the independent Reviewer can approve the card")
+            raise WorkflowError("Only the independent Reviewer can record a verdict")
         implementer = implementation_handoff(show).get("profile")
         if not implementer or implementer == args.worker:
             raise WorkflowError("The review has no separate recorded Developer")
-        board_command(args, "complete", args.card, "--summary", "Reviewer worker approved the handoff.",
-                      "--metadata", json.dumps(metadata))
-        restore_implementer(args, implementer, completed=True)
-    elif status == "changes_requested":
-        board_command(args, "request-changes", args.card, "Reviewer requested changes on the linked issue or PR.")
+        evidence = metadata.get("review_evidence") or {}
+        if evidence.get("verdict") != status or not evidence.get("references"):
+            raise EvidencePending("A review verdict requires verified external evidence")
+        if status == "approved":
+            board_command(args, "complete", args.card, "--summary", "Reviewer worker approved the handoff.",
+                          "--metadata", json.dumps(metadata))
+            restore_implementer(args, implementer, completed=True)
+        else:
+            record_verified_review(args, evidence)
+            board_command(args, "request-changes", args.card, "Reviewer requested changes in the linked source.")
     else:
-        # Hermes also writes the CLI reason as a card comment. Keep the
-        # original diagnostic in the saved worker result.
-        prefix = "BLOCKED: "
-        comment = plain_comment(prefix + result["reason"].strip())
-        board_command(args, "block", "--", args.card, comment.removeprefix(prefix))
+        evidence = metadata.get("review_evidence") or {}
+        if role == "reviewer" and evidence.get("verdict") == "stack_accepted" and evidence.get("references"):
+            record_verified_review(args, evidence)
+            reason = STACK_REVIEW_ACCEPTED
+        elif status == "operator_intervened":
+            reason = OPERATOR_HOLD
+        elif result.get("reason") == FIXTURE_BUSY:
+            reason = FIXTURE_BUSY
+        elif result.get("evidence_pending"):
+            reason = REPORT_PENDING
+        else:
+            reason = "Worker needs attention. Inspect the saved worker result before requeueing."
+        board_command(args, "block", "--", args.card, reason)
         if status == "operator_intervened" and role == "reviewer":
             restore_implementer(args, implementation_handoff(show)["profile"], completed=False)
 
@@ -815,6 +930,8 @@ def run(args):
             if handoff and any(run["id"] == handoff["run_id"] and run.get("outcome") == handoff["outcome"]
                                for run in show["runs"]):
                 correction_path.unlink()
+                if handoff["outcome"] != "blocked":
+                    (directory / f"{role}-report.json").unlink(missing_ok=True)
             links = card_links(show["task"].get("body"))
             implementation = implementation_handoff(show) if role == "reviewer" else {}
             if role == "reviewer" and implementation.get("profile") in (None, args.worker):
@@ -830,9 +947,13 @@ def run(args):
             else:
                 restarting = bool(pending_session_restart(card, saved_thread(directory)))
                 expected_review = review_receipt(show) if role == "reviewer" else None
+                delivery = implementation.get("metadata") or {}
                 result, metadata = execute(args, role, directory, run_dir, workspace, links, lease,
                                            restarting=restarting, expected_review=expected_review,
-                                           implementation_run_id=implementation.get("id"))
+                                           implementation_run_id=implementation.get("id"),
+                                           delivery_evidence=delivery.get("handoff_evidence"),
+                                           stacked=any(pr.get("stack_parent") and not pr.get("stack_retargeted")
+                                                       for pr in delivery.get("pull_requests", [])))
                 executed = True
         except HostResourcePressure as error:
             result, metadata = error.result, {}
@@ -842,12 +963,15 @@ def run(args):
             result, metadata = {"status": "blocked", "reason": str(error), "cancelled": True}, {}
         except ResultFormatFailure as error:
             result, metadata = {"status": "result_format_failure", "reason": str(error)}, {}
+        except EvidencePending as error:
+            result, metadata = {"status": "blocked", "reason": str(error), "evidence_pending": True}, {}
         except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error, WebSocketException) as error:
             result, metadata = {"status": "blocked", "reason": str(error)}, {}
         finally:
             with lock(directory / "join.lock"):
                 (directory / "live.json").unlink(missing_ok=True)
         clear_correction = False
+        routed = False
         try:
             if result["status"] in SUCCESSFUL_HANDOFFS:
                 update_links(args, links, result["links"] or links,
@@ -862,6 +986,7 @@ def run(args):
                     "run_id": args.run_id, "outcome": HANDOFF_OUTCOMES[result["status"]],
                 }})
             route(args, show, role, result, metadata)
+            routed = True
             clear_correction = "response" in checkpoint
         except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error) as error:
             reason = str(error)
@@ -878,6 +1003,19 @@ def run(args):
                 correction_path.unlink(missing_ok=True)
             except OSError:
                 print("Workflow could not retire the routed correction checkpoint.", file=sys.stderr)
+        if routed and (result["status"] in (*SUCCESSFUL_HANDOFFS, "operator_intervened")
+                       or metadata.get("review_evidence", {}).get("verdict") == "stack_accepted"):
+            (directory / f"{role}-report.json").unlink(missing_ok=True)
+        if result["status"] not in SUCCESSFUL_HANDOFFS:
+            try:
+                # The profile's Copilot history is replaced by a later attempt. Keep the
+                # redacted draft and diagnostics with the run that could not hand off.
+                copilot = load(directory / COPILOT_RUN, {})
+                history = directory / COPILOT_HISTORY
+                if copilot.get("run_id") == args.run_id and history.is_file():
+                    write_file(run_dir / COPILOT_HISTORY, history.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                print("Workflow could not preserve the Copilot conversation for this run.", file=sys.stderr)
         record_outcome(started, result)
         emit(result)
 

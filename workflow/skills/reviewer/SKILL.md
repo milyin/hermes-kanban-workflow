@@ -5,6 +5,6 @@ description: Handle stacked PR review and rework on existing drafts.
 
 # Stacked PR review
 
-Post findings and link the PR before `kanban_request_changes`. In later card comments cite the existing References entry, `owner/repo#NUMBER`, and exact head. Keep PR URLs out of comments.
+Publish and verify the signed review report in the linked PR using the heading and stamp supplied by the named worker. Use the managed result for the verdict and routing.
 
-For `stack_parent` without `stack_retargeted`, record findings and block an acceptable interim head with a reason starting with `Stack accepted for final-base retargeting`. Review again after the implementer retargets to the final base and retests.
+For `stack_parent` without `stack_retargeted`, use the `stack_accepted` stamp for an acceptable interim head and return `blocked` with reason `Stack accepted for final-base retargeting`. Review again after the implementer retargets the draft to the final base and retests.
