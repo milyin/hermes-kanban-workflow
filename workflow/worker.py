@@ -2,7 +2,7 @@
 """Run the named worker for a dispatched Hermes card or open its saved session."""
 
 import argparse
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import datetime, timezone
 from functools import partial
 from hashlib import sha256
@@ -51,6 +51,7 @@ from workprompts import recorded_repository
 COPILOT_HISTORY = "copilot-events.jsonl"
 COPILOT_RUN = "copilot-run.json"
 OPERATOR_HOLD = "Operator joined the worker session. Return the card to Ready after updating the linked scope."
+SUCCESSFUL_HANDOFFS = ("ready", "approved", "changes_requested")
 HANDOFF_OUTCOMES = {"ready": "review_requested", "approved": "completed",
                     "changes_requested": "changes_requested", "blocked": "blocked"}
 
@@ -412,7 +413,8 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         environment.setdefault("CODEX_HOME", str(home / "codex"))
     if agent == "copilot" and not unsafe:
         environment = isolated_environment(environment, github=False)
-    with codex_environment(environment, home, require_app=use_app, repository=repository) as env:
+    with (codex_environment(environment, home, require_app=use_app, repository=repository) as env,
+          ExitStack() as run_context):
         reviewed = candidate_heads(links, env) if role == "reviewer" else {}
         if any(reviewed.get(url) != head for url, head in (expected_review or {}).items()):
             raise WorkflowError("A PR head changed after the Developer handoff. Request a fresh review.")
@@ -496,24 +498,22 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             if checkpoint:
                 save_deadline("running", session)
             try:
-                with managed_run(home) as finish_admission:
-                    if agent == "copilot":
-                        instruction += "\n\n" + signing_instructions(args.worker, model, effort)
-                        result, raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
-                                                 private_paths=copilot_private_paths(args, home, sandbox),
-                                                 environment=env, token=copilot_token(home, os.environ),
-                                                 role=role, host_mode=host_mode, effort=effort,
-                                                 on_launch=record_copilot_run, continuation=continuation,
-                                                 save_correction=save_correction, save_corrected_response=save_corrected_response,
-                                                 session_root=directory, session_id=session_id, history=history,
-                                                 budget=budget, resume_saved=recovering and bool(session))
-                    else:
-                        result, raw = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env,
-                                                 sandbox, thread, use_app, restarting, budget=budget, effort=effort,
-                                                 continuation=continuation, save_correction=save_correction,
-                                                 save_corrected_response=save_corrected_response)
-                    if result["status"] != "operator_intervened":
-                        finish_admission()
+                finish_admission = run_context.enter_context(managed_run(home))
+                if agent == "copilot":
+                    instruction += "\n\n" + signing_instructions(args.worker, model, effort)
+                    result, raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
+                                             private_paths=copilot_private_paths(args, home, sandbox),
+                                             environment=env, token=copilot_token(home, os.environ),
+                                             role=role, host_mode=host_mode, effort=effort,
+                                             on_launch=record_copilot_run, continuation=continuation,
+                                             save_correction=save_correction, save_corrected_response=save_corrected_response,
+                                             session_root=directory, session_id=session_id, history=history,
+                                             budget=budget, resume_saved=recovering and bool(session))
+                else:
+                    result, raw = codex_turn(args, role, directory, run_dir, workspace, lease, model, instruction, env,
+                                             sandbox, thread, use_app, restarting, budget=budget, effort=effort,
+                                             continuation=continuation, save_correction=save_correction,
+                                             save_corrected_response=save_corrected_response)
             except HostResourcePressure:
                 if recovering and load(correction_path) == continuation:
                     save(deadline_path, checkpoint)
@@ -566,6 +566,8 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             if (set(current["pull_requests"]) != set(reviewed) or candidate_heads(current, env) != reviewed):
                 raise WorkflowError("The review candidates changed during review. Request a fresh review.")
             metadata["approved_prs"] = reviewed
+        if not completed and result["status"] in SUCCESSFUL_HANDOFFS:
+            finish_admission()
         return result, metadata
 
 
@@ -847,7 +849,7 @@ def run(args):
                 (directory / "live.json").unlink(missing_ok=True)
         clear_correction = False
         try:
-            if result["status"] in ("ready", "approved", "changes_requested"):
+            if result["status"] in SUCCESSFUL_HANDOFFS:
                 update_links(args, links, result["links"] or links,
                              verified_pr_urls=[pr["pr_url"] for pr in metadata.get("pull_requests", [])],
                              work=load(run_dir / "worker-work.json") if result["status"] == "ready" else None)

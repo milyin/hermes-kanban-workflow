@@ -78,6 +78,43 @@ class HostAdmissionTest(unittest.TestCase):
         start_provider.assert_called_once()
         self.assertTrue(policy.status()["solo_succeeded"])
 
+    def test_only_a_successful_solo_result_allows_recovery(self):
+        policy = self.enable_adaptive_policy()
+        policy.clock = self.clock.time
+        policy.pressure("available_mib")
+        args = SimpleNamespace(run_id=1, worker="reviewer")
+        links = {"repositories": [], "issues": [], "pull_requests": [], "wiki_pages": []}
+        blocked = {"status": "blocked", "links": None, "reason": "synthetic blocker"}
+        approved = {"status": "approved", "links": None, "reason": None}
+        changes_requested = {"status": "changes_requested", "links": None, "reason": None}
+        turn = Mock()
+        heads = Mock(return_value={})
+
+        def execute(result):
+            turn.return_value = (result, b"synthetic response")
+            return worker.execute(args, "reviewer", self.root, self.root, self.root, links, Mock())[0]
+
+        with patch.multiple(worker, hermes_home=Mock(return_value=self.root),
+                            read_card_settings=Mock(return_value={}), configured=Mock(return_value=False),
+                            worker_preset=Mock(return_value=("codex", "model", "Review", False)),
+                            codex_env=Mock(return_value={}), codex_environment=Mock(return_value=nullcontext({})),
+                            candidate_heads=heads, codex_turn=turn):
+            self.assertEqual(blocked, execute(blocked))
+            self.advance_clock(300)
+            policy.tick(lambda: True)
+            self.advance_clock(300)
+            self.assertEqual("reduced", policy.tick(lambda: True)["phase"])
+            self.assertFalse(policy.status().get("solo_succeeded"))
+
+            heads.side_effect = [{}, {"https://github.com/example/project/pull/1": "b" * 40}]
+            with self.assertRaisesRegex(WorkflowError, "review candidates changed"):
+                execute(approved)
+            self.assertEqual("reduced", policy.tick(lambda: True)["phase"])
+
+            heads.side_effect = None
+            self.assertEqual(changes_requested, execute(changes_requested))
+            self.assertEqual("trial", policy.tick(lambda: True)["phase"])
+
     def test_startup_is_serialized_and_followed_by_a_settling_window(self):
         policy = self.enable_adaptive_policy()
         with host_admission.admit_startup() as launched:
