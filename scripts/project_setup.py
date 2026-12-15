@@ -1,6 +1,7 @@
 """Change named worker presets and the project cron YAML."""
 
 import argparse
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -61,13 +62,20 @@ def explain_copilot_check():
           "Interactive Copilot sign-in only applies to your terminal.")
     print(f"Provide a Copilot-authorized token in .hermes-local/{TOKEN_PATH} (mode 0600) or set {LOGIN_TOKEN} "
           "for setup and the gateway. See Set up managed Copilot in doc/PROJECT.md.")
-    print("Running the managed Copilot preflight with the selected model and worker policy.", flush=True)
 
 
-def save_workers(home, checkout, updates, *, check_only=False, host_mode=None, new_only=False):
+class WorkerPreflightError(ValueError):
+    def __init__(self, error, fingerprints):
+        super().__init__(f"{error}\nWorker preset changes are still unsaved.")
+        self.fingerprints = fingerprints
+
+
+def save_workers(home, checkout, updates, *, check_only=False, host_mode=None, new_only=False, expected=None,
+                 explain=True):
     with edit_lock(checkout):
         changes = []
         copilot_models = set()
+        fingerprints = {}
         eligible = set(installed_profile_names(home)) | profile_distributions(home).keys()
         for profile, agent, model in updates:
             if profile not in eligible:
@@ -90,6 +98,12 @@ def save_workers(home, checkout, updates, *, check_only=False, host_mode=None, n
             elif model is not None:
                 after["model"] = model
             validate_worker(after, path)
+            if expected is not None:
+                fingerprint = None if info(path) is None else sha256(read_file(path)[0]).hexdigest()
+                if profile in expected and expected[profile] != fingerprint and before != after:
+                    raise ValueError(f"{path} changed since the pending worker choices were entered. "
+                                     "Restore the earlier preset or discard the pending choices before rerunning init.")
+                fingerprints[profile] = fingerprint
             if after.get("agent") == "copilot":
                 _, effective_model, _, use_host = worker_launch(home, after)
                 copilot_models.add((effective_model, use_host))
@@ -99,14 +113,16 @@ def save_workers(home, checkout, updates, *, check_only=False, host_mode=None, n
                 mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
                 changes.append((path, yaml.safe_dump(after, sort_keys=False).encode(), mode))
         if copilot_models:
-            explain_copilot_check()
+            if explain:
+                explain_copilot_check()
+            print("Running the managed Copilot preflight with the selected model and worker policy.", flush=True)
         for model, use_host in sorted(copilot_models):
             try:
                 check_copilot(home, checkout, model, host_mode=use_host)
             except ValueError as error:
                 if check_only:
                     raise
-                raise ValueError(f"{error}\nWorker preset changes are still unsaved.") from error
+                raise WorkerPreflightError(error, fingerprints) from error
         for path, content, mode in changes:
             write_atomic(path, content, mode)
     if copilot_models:

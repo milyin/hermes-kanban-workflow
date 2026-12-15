@@ -57,6 +57,8 @@ def run_terminal_command(directory, env, command, args, answers):
                 position = output.find(marker.encode(), matched)
                 if position >= 0:
                     matched = position + len(marker)
+                    if callable(response):
+                        response = response()
                     os.write(terminal, response if isinstance(response, bytes) else f"{response}\n".encode())
                     answer = next(responses, None)
         if time.monotonic() >= deadline:
