@@ -314,8 +314,14 @@ class InstallationTranscriptTest(unittest.TestCase):
             "Project workflow branch:", "Publish Field Service drafts to shared upstream",
             "Install Field Service updates here", "GitHub App for this deployment",
             "Dashboard access (local/ssh)", "Dashboard port on this host",
-            "Proposed model and worker settings", "same-named card worker preset (<profile>/worker.yaml)",
-            "Codex CLI (codex) or GitHub Copilot CLI (copilot)",
+            "Proposed model and worker settings",
+            "A Hermes profile's provider determines which models Hermes can use.",
+            "New workflow profiles use openai-codex. Setup keeps saved provider and model choices.",
+            "same-named worker preset (<profile>/worker.yaml)",
+            "Codex CLI (codex) and GitHub Copilot CLI (copilot) use their own models and sign-ins.",
+            "./session.sh WORKER CARD_ID shows Codex transcripts or completed Copilot responses.",
+            "--take joins or resumes eligible Codex sessions. "
+            "Copilot resumes eligible saved sessions on active cards after dispatch.",
             "Hermes profile models (provider / model)", "developer — openai-codex / gpt-6.1-terra",
             "Named card workers (CLI / effective model)", "developer — codex / gpt-6.2-sol",
             "reviewer — codex / gpt-6.2-sol",
@@ -327,6 +333,9 @@ class InstallationTranscriptTest(unittest.TestCase):
             self.assertNotIn(individual, transcript)
         self.assertEqual(["template", "project", "hermes", "venv", "pip", "board", "workflow"],
                          [stage for stage, _ in self.calls()])
+        _, args = self.calls()[-1]
+        self.assertEqual(["--provider", "openai-codex", "--codex-model", "gpt-6.2-sol",
+                          "--profile-model", "developer", "gpt-6.1-terra"], args[2:9])
         branch = self.git(self.root / PROJECT, "branch", "--show-current")
         self.assertTrue(branch.startswith("hermes-project/"))
         self.assertEqual(branch, self.git(self.remote, "for-each-ref", "--format=%(refname:short)"))
@@ -415,8 +424,11 @@ class InstallationTranscriptTest(unittest.TestCase):
         self.assertEqual(0, status, transcript)
         self.assert_concise(transcript, limit=7000)
         self.assert_in_order(
-            transcript, MODEL_REVIEW, "blank inherits fixture-codex-default", "blank inherits auto",
-            "Selected model and worker settings", "developer — openai-codex / fixture-hermes-developer",
+            transcript, "use their own models and sign-ins.", MODEL_REVIEW,
+            "blank inherits fixture-codex-default", "blank inherits auto",
+            "Selected model and worker settings", "Hermes profile models (provider / model)",
+            "developer — openai-codex / fixture-hermes-developer", "reviewer — openai-codex / gpt-6.2-sol",
+            "Named card workers (CLI / effective model)",
             "developer — codex / fixture-developer-worker", "reviewer — copilot / auto",
             "Managed Copilot requires GitHub Copilot CLI", "administrator-managed policy",
             "Copilot uses a separate login", "COPILOT_GITHUB_TOKEN",
@@ -459,8 +471,8 @@ class InstallationTranscriptTest(unittest.TestCase):
             ".hermes-local/kanban-workflow/default-codex-model": "saved-codex\n",
             ".hermes-local/profiles/developer/config.yaml": "model: {provider: openai-codex, default: saved-hermes}\n",
             ".hermes-local/profiles/reviewer/config.yaml": "model: {provider: openrouter, default: saved-reviewer}\n",
-            ".hermes-local/profiles/coordinator/config.yaml": "{}\n",
-            ".hermes-local/profiles/architect/config.yaml": "{}\n",
+            ".hermes-local/profiles/coordinator/config.yaml": "model: {provider: openrouter}\n",
+            ".hermes-local/profiles/architect/config.yaml": "model: saved-legacy-architect\n",
             ".hermes-local/profiles/custom/config.yaml": "model: {provider: openrouter, default: saved-custom-hermes}\n",
             f"{PROJECT}/developer/worker.yaml": "# Keep this comment\nmodel: saved-developer-worker\n",
             f"{PROJECT}/reviewer/worker.yaml": "agent: copilot\nmodel: saved-reviewer-worker\n",
@@ -475,11 +487,16 @@ class InstallationTranscriptTest(unittest.TestCase):
             [*GUIDED_SETUP[:3], ("Dashboard port on this host", "")],
         )
         self.assertEqual(0, status, guided)
-        self.assert_in_order(guided, "Proposed model and worker settings", "developer — openai-codex / saved-hermes",
-                             "reviewer — openrouter / saved-reviewer", "custom — openrouter / saved-custom-hermes",
+        self.assert_in_order(guided, "Proposed model and worker settings",
+                             "Setup keeps saved provider and model choices.",
+                             "developer — openai-codex / saved-hermes", "reviewer — openrouter / saved-reviewer",
+                             "coordinator — openrouter / model resolved by Hermes",
+                             "architect — provider resolved by Hermes / saved-legacy-architect",
+                             "custom — openrouter / saved-custom-hermes",
                              "developer — codex / saved-developer-worker", "reviewer — copilot / saved-reviewer-worker",
                              "custom — codex / saved-codex", "saved-codex for Codex or auto for Copilot",
-                             "Project initialized.")
+                             "Project initialized.", "Check Hermes credentials for each profile's provider.",
+                             "For openai-codex, check the shared Hermes login.")
         self.assertNotIn(MODEL_REVIEW, guided)
         self.assertNotIn("Synthetic managed Copilot check", guided)
         status, unattended = self.unattended("--copilot-worker", "architect", "--copilot-worker", "architect",
