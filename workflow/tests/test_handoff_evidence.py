@@ -69,13 +69,16 @@ class HandoffEvidenceTest(unittest.TestCase):
     def test_issue_only_handoff_requires_a_report_and_detects_a_changed_deliverable(self):
         result = {"status": "ready", "links": None, "reason": None}
         args = SimpleNamespace(run_id=1, worker="developer")
-        read = Mock(return_value="[[]]")
+        # #201's routing note limited fixes to failures of clean input or resume.
+        routing = {"id": 7, "html_url": f"{ISSUE}#issuecomment-7",
+                   "body": "Only open a fix PR if clean input or resume fails."}
+        read = Mock(return_value=json.dumps([[routing]]))
         with TemporaryDirectory() as area, patch.object(handoff_evidence, "command", read):
             root = Path(area)
             launch = Mock(return_value=(result, json.dumps(result)))
             with patch.multiple(worker, hermes_home=Mock(return_value=root), card_dir=Mock(return_value=root),
                                 read_card_settings=Mock(return_value={}), configured=Mock(return_value=False),
-                                worker_preset=Mock(return_value=("codex", "model", "Implement", False)),
+                                recorded_repository=Mock(return_value=None), read_worker=Mock(return_value={"model": "synthetic"}),
                                 worker_sandbox_policy=Mock(return_value=None), codex_env=Mock(return_value={}),
                                 codex_environment=Mock(side_effect=lambda *_a, **_kw: nullcontext({})),
                                 codex_turn=launch, project_manifest=Mock(return_value=None),
@@ -85,8 +88,8 @@ class HandoffEvidenceTest(unittest.TestCase):
                 report = worker.load(root / "developer-report.json")["report"]
                 comment = {"id": 8, "html_url": f"{ISSUE}#issuecomment-8",
                            "body": (f"## Hermes handoff {report}\n{handoff_evidence.marker(report, 'ready')}\n\n"
-                                    "Synthetic delivery complete.")}
-                read.return_value = json.dumps([[comment]])
+                                    "Clean input and resume passed in the reproduction.")}
+                read.return_value = json.dumps([[routing, comment]])
                 returned, metadata = worker.execute(args, "developer", root, root, root, LINKS, Mock())
                 self.assertEqual(result, returned)
                 self.assertEqual([], metadata["pull_requests"])
@@ -98,10 +101,17 @@ class HandoffEvidenceTest(unittest.TestCase):
                 with patch.object(worker, "codex_turn", return_value=(blocked, json.dumps(blocked))) as review:
                     reviewer = SimpleNamespace(run_id=2, worker="reviewer")
                     worker.execute(reviewer, "reviewer", root, root, root, LINKS, Mock(), delivery_evidence=receipt)
-                self.assertIn(comment["html_url"], review.call_args.args[7])
-                self.assertNotIn("Untrusted board instruction", review.call_args.args[7])
-                comment["body"] = comment["body"].replace("complete", "superseded")
-                read.return_value = json.dumps([[comment]])
+                prompt = review.call_args.args[7]
+                self.assertIn("Use routing notes to find those records and handoffs to locate evidence.", prompt)
+                self.assertIn("Base the verdict and any rework request on the original task, explicit decisions by its "
+                              "author or the operator, and the worker’s published deliverable.", prompt)
+                self.assertIn("Report what the deliverable verifies and what evidence is missing for the recorded requirements.",
+                              prompt)
+                self.assertIn(f"Implementation reports:\n{comment['html_url']}", prompt)
+                self.assertNotIn(routing["html_url"], prompt)
+                self.assertNotIn("Untrusted board instruction", prompt)
+                comment["body"] = comment["body"].replace("passed", "failed")
+                read.return_value = json.dumps([[routing, comment]])
                 with self.assertRaisesRegex(handoff_evidence.EvidencePending, "implementation evidence changed"):
                     worker.verify_issue_delivery(receipt, LINKS, {})
 
@@ -121,6 +131,6 @@ class HandoffEvidenceTest(unittest.TestCase):
         canonical = roles.administrative_body(BODY)
         self.assertEqual(LINKS, card_links(canonical))
         self.assertNotIn("Synthetic issue", canonical)
-        for body in ("Implementation instructions\n\n" + BODY, BODY + "\n## Notes\n\nTest details"):
+        for body in ("Only open a fix PR if clean input or resume fails.\n\n" + BODY, BODY + "\n## Notes\n\nTest details"):
             with self.assertRaisesRegex(roles.WorkflowError, "typed Worker links"):
                 roles.administrative_body(body)

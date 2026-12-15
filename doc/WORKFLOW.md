@@ -13,6 +13,8 @@ Hermes dispatches work, tracks assignments and dependencies, and moves one card 
 
 The configured tactical `cards` element reconciles prioritized issues and dependencies with the board. It updates existing cards and uses the workflow intake command to queue actionable issues that lack a card, with named links to the source records. Projects can assign the element to a different profile.
 
+Intake preserves the task author’s report and explicit decisions by the author or operator. The assigned worker investigates and chooses an approach within that scope. The independent Reviewer checks the worker’s published deliverable against the same recorded task and reports which requirements the evidence verifies or leaves open.
+
 The Developer and Reviewer each run the worker named after their assigned profile. The launcher gets the agent, model, and prompt from that profile’s project settings and applies system defaults for omitted values. [Worker settings](PROJECT.md#configure-named-workers)
 
 ## Shared workflow maintenance
@@ -23,7 +25,7 @@ The project board and its roles own project work. Field Service owns maintenance
 
 The Hermes gateway claims and dispatches eligible Developer cards and Reviewer handoffs. Hermes waits for prerequisites, and Triage stays parked until an operator explicitly moves a card.
 
-Summarize the intended outcome in the card title. In `## Worker links`, supply at least one typed Markdown link bullet. Repeat a type as needed and omit unused types (`Repository`, `Issue`, `Pull request`, `Wiki page`). Those links are both clickable in the card and the source of the worker’s structured input. The managed intake and edit commands write only canonical Worker links in the card body. Historical content remains available.
+Use the source title or summarize the outcome stated in the source for the card title. In `## Worker links`, supply at least one typed Markdown link bullet. Repeat a type as needed and omit unused types (`Repository`, `Issue`, `Pull request`, `Wiki page`). Those links are both clickable in the card and the source of the worker’s structured input. The managed intake and edit commands write only canonical Worker links in the card body. Historical content remains available.
 
 ```markdown
 ## Worker links
