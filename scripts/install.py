@@ -146,10 +146,18 @@ def configure_native_dispatch(env, home, *, gateway_dispatch=True):
             raise RuntimeError(f"Hermes did not apply {key}={value}. Check deployment configuration overrides.")
 
 
-def ask(label, default, validate=str):
+def ask(label, default, validate=str, *, require_utf8=False):
     prompt = f"{label} [{default}]" if default else label
     while True:
-        value = input(f"{prompt}: ").strip() or str(default)
+        try:
+            answer = input(f"{prompt}: ")
+            if require_utf8:
+                # Reject undecodable bytes that Python may preserve via surrogateescape.
+                answer.encode("utf-8")
+        except UnicodeError as error:
+            raise ValueError(f"Could not read the answer for {label}. "
+                             "Set your terminal to UTF-8, then resume setup and retype the answer.") from error
+        value = answer.strip() or str(default)
         try:
             return validate(value)
         except ValueError as error:
@@ -630,9 +638,10 @@ def model_settings(home, checkout, non_interactive, worker_choices):
             "Model and card worker settings (keep/customize)", "keep", model_setup_choice
         ) == "customize":
             for profile in new_profiles:
-                models[profile] = ask(f"Hermes model for the {profile} profile", models[profile], codex_model_id)
+                models[profile] = ask(f"Hermes model for the {profile} profile", models[profile],
+                                      codex_model_id, require_utf8=True)
             if not saved_codex:
-                codex = ask("Default Codex model for named workers", codex, codex_model_id)
+                codex = ask("Default Codex model for named workers", codex, codex_model_id, require_utf8=True)
             if not saved_codex and not updates:
                 for profile in CARD_WORKER_PROFILES:
                     path = worker_path(checkout, profile)
@@ -642,7 +651,8 @@ def model_settings(home, checkout, non_interactive, worker_choices):
                                 lambda value: validate_worker({"agent": value}, path)["agent"])
                     _, default, _, _ = worker_launch(home, {"agent": agent}, codex_default=codex)
                     model = ask(f"Model for the {profile} card worker (blank inherits {default})", "",
-                                lambda value: validate_worker({"model": value}, path)["model"] if value else "")
+                                lambda value: validate_worker({"model": value}, path)["model"] if value else "",
+                                require_utf8=True)
                     updates[profile] = (agent, model)
             print("Selected model and worker settings")
             show_model_plan(home, models, configured, codex, presets, updates)

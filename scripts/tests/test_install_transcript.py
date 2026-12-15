@@ -463,6 +463,63 @@ class InstallationTranscriptTest(unittest.TestCase):
         self.assertEqual(["--codex-model", "fixture-codex-default", "--profile-model", "developer",
                           "fixture-hermes-developer"], args[4:9])
 
+    def test_invalid_terminal_model_input_reports_the_prompt_and_preserves_saved_setup(self):
+        architect_prompt = CUSTOM_MODELS[-1][0]
+        field_service = ".hermes-local/kanban-workflow/field-service.yaml"
+        for errors in ("strict", "surrogateescape"):
+            with self.subTest(errors=errors):
+                self.root = self.area / f"invalid model input {errors}"
+                self.env["PYTHONIOENCODING"] = f"utf-8:{errors}"
+                status, failed = self.guided_local([
+                    GUIDED_SETUP[0],
+                    ("Install Field Service updates here", "yes"),
+                    ("GitHub App for this deployment", "configure"),
+                    ("GitHub App ID (numeric)", "123"),
+                    ("GitHub App slug (without [bot])", "fixture-app"),
+                    ("Local GitHub App PEM path", ""),
+                    *GUIDED_SETUP[3:], *CUSTOM_MODELS[:-1], (architect_prompt, b"gpt-6.3-\xd1astra\n"),
+                    ("Hermes model for the field_service profile", b"\x04"),
+                ])
+                self.assertEqual(1, status, failed)
+                diagnostic = f"Installation failed: Could not read the answer for {architect_prompt}."
+                self.assertIn(diagnostic, failed)
+                self.assert_in_order(
+                    failed, architect_prompt, diagnostic,
+                    "Set your terminal to UTF-8", "Project workflow binding saved", "Field Service settings are saved.",
+                    "Dashboard settings are still unsaved.", "The default Codex model is still unsaved.",
+                )
+                self.assertTrue((self.root / PENDING).is_file())
+                self.assertEqual("board", self.calls()[-1][0])
+                checkout = self.root / PROJECT
+                head = self.git(checkout, "rev-parse", "HEAD")
+                branch = self.git(checkout, "branch", "--show-current")
+                saved = {path: (self.root / path).read_bytes()
+                         for path in (BINDING, field_service, f"{PROJECT}/github-app.yaml")}
+                self.assertIn(b"downstream: true", saved[field_service])
+                self.assertIn(b"slug: fixture-app", saved[f"{PROJECT}/github-app.yaml"])
+
+                model = "fixture-архитектор"
+                status, resumed = run_terminal_command(self.area, self.env, self.recovery_command(failed), (), [
+                    *GUIDED_SETUP[3:], *CUSTOM_MODELS[:-1], (architect_prompt, model),
+                    ("Hermes model for the field_service profile", ""),
+                    ("Default Codex model for named workers", "fixture-codex-default"),
+                    ("Card worker for developer (codex/copilot)", ""),
+                    ("Model for the developer card worker", ""),
+                    ("Card worker for reviewer (codex/copilot)", ""),
+                    ("Model for the reviewer card worker", ""),
+                ])
+                self.assertEqual(0, status, resumed)
+                self.assert_in_order(resumed, f"architect — openai-codex / {model}", "Project initialized.")
+                self.assertEqual("workflow", self.calls()[-1][0])
+                args = self.calls()[-1][1]
+                index = args.index("architect")
+                self.assertEqual(["--profile-model", "architect", model], args[index - 1:index + 2])
+                self.assertFalse((self.root / PENDING).exists())
+                self.assertEqual(head, self.git(checkout, "rev-parse", "HEAD"))
+                self.assertEqual(branch, self.git(checkout, "branch", "--show-current"))
+                for path, contents in saved.items():
+                    self.assertEqual(contents, (self.root / path).read_bytes(), path)
+
     def test_unattended_missing_managed_credentials_stops_setup(self):
         self.env.pop("COPILOT_GITHUB_TOKEN")
         status, transcript = self.unattended("--workflow-repo", "", "--copilot-worker", "reviewer",
