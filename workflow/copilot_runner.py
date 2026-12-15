@@ -29,6 +29,7 @@ from worker_sandbox import validate_policy
 MIN_VERSION = (1, 0, 124)
 LOGIN_TOKEN = "COPILOT_GITHUB_TOKEN"
 TOKEN_PATH = PROJECT_KEY.with_name("copilot-token")
+POLICY_BINDING = Path("kanban-workflow/copilot-policy-root")
 MANAGED_SETTINGS = Path("/etc/github-copilot/managed-settings.json")
 HOST_SETTINGS = MANAGED_SETTINGS.with_name("hermes-host-settings.json")
 HOST_LAUNCH = """
@@ -142,13 +143,15 @@ def copilot_token(home, environment):
     return token
 
 
-def project_policy_directory(host_mode):
+def project_policy_directory(host_mode, *, home=None, required=False):
     from kanban import hermes_home
 
-    binding = hermes_home() / "kanban-workflow" / "copilot-policy-root"
+    binding = (hermes_home() if home is None else home) / POLICY_BINDING
     try:
         binding.lstat()
-    except FileNotFoundError:
+    except FileNotFoundError as error:
+        if required:
+            raise WorkflowError(f"Configure the deployment Copilot policy binding at {binding} for host mode") from error
         return None
     except OSError as error:
         raise WorkflowError(f"Cannot inspect Copilot policy binding at {binding}: {error}") from error
@@ -551,10 +554,11 @@ def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, privat
 def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
                  schema, budget, host_mode, role=None, effort=None, on_launch=None, wait_for_startup=False,
                  continuation=None, save_correction=None, save_corrected_response=None, session_root=None,
-                 session_id=None, history=None, resume_saved=False):
+                 session_id=None, history=None, resume_saved=False, policy_home=None, require_policy_binding=False):
     unsafe = policy is None
     native_sandbox = not unsafe and not host_mode
-    policy_directory = None if unsafe else project_policy_directory(host_mode)
+    policy_directory = None if unsafe else project_policy_directory(
+        host_mode, home=policy_home, required=require_policy_binding)
     if unsafe:
         require_unsafe_host_mode()
     # Hermes can put both the run directory and TMPDIR under masked deployment paths.
@@ -762,8 +766,10 @@ def stop_terminal(process):
         process.wait()
 
 
-def preflight_copilot(model, *, policy, private_paths, environment, token, host_mode=False):
-    """Check a model request and a native shell invocation with the managed runner."""
+def preflight_copilot(model, *, policy, private_paths, environment, token, host_mode=False,
+                      require_policy_binding=False):
+    """Check a model request and a shell invocation in the selected managed mode."""
+    home = environment.get("HERMES_KANBAN_HOME")
     with tempfile.TemporaryDirectory(prefix="hermes-copilot-check-") as directory:
         run_dir = Path(directory).resolve()
         workspace = run_dir / "workspace"
@@ -785,7 +791,8 @@ def preflight_copilot(model, *, policy, private_paths, environment, token, host_
                 raw = _run_copilot(workspace, instruction, model, run_dir, lease, policy=policy,
                                    private_paths=private_paths, environment=isolated_environment(environment, github=False),
                                    token=token, schema=schema, budget=WorkerBudget(90, 90, 90),
-                                   host_mode=host_mode, wait_for_startup=True)
+                                   host_mode=host_mode, wait_for_startup=True, policy_home=Path(home) if home else None,
+                                   require_policy_binding=require_policy_binding)
             except WorkflowError as error:
                 # Setup removes its temporary diagnostics, so avoid references to that log.
                 message = str(error).removesuffix(f" See {run_dir / 'copilot.log'}")

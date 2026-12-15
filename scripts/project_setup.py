@@ -27,7 +27,7 @@ def project_checkout(home):
     return checkout
 
 
-def check_copilot(home, checkout, model, *, host_mode=False):
+def check_copilot(home, checkout, model, *, host_mode=False, require_policy_binding=False):
     from codex_session import WorkflowError
     from copilot_runner import copilot_token, preflight_copilot
     from host_admission import HostResourcePressure
@@ -39,7 +39,8 @@ def check_copilot(home, checkout, model, *, host_mode=False):
     try:
         preflight_copilot(model, policy=DEFAULT_POLICY if policy is None else policy,
                          private_paths=[home / name for name in PRIVATE_PATHS],
-                         environment=env, token=copilot_token(home, env), host_mode=host_mode)
+                         environment=env, token=copilot_token(home, env), host_mode=host_mode,
+                         require_policy_binding=require_policy_binding)
     except HostResourcePressure as error:
         raise ValueError(json.dumps(error.result)) from error
     except WorkflowError as error:
@@ -70,14 +71,14 @@ class WorkerPreflightError(ValueError):
         self.fingerprints = fingerprints
 
 
-def save_workers(home, checkout, updates, *, check_only=False, host_mode=None, new_only=False, expected=None,
-                 explain=True):
+def save_workers(home, checkout, updates, *, check_only=False, new_only=False, expected=None,
+                 explain=True, require_local_host=False):
     with edit_lock(checkout):
         changes = []
         copilot_models = set()
         fingerprints = {}
         eligible = set(installed_profile_names(home)) | profile_distributions(home).keys()
-        for profile, agent, model in updates:
+        for profile, agent, model, host_mode in updates:
             if profile not in eligible:
                 raise ValueError(f"Unknown Hermes profile {profile!r}")
             path = worker_path(checkout, profile)
@@ -106,7 +107,7 @@ def save_workers(home, checkout, updates, *, check_only=False, host_mode=None, n
                 fingerprints[profile] = fingerprint
             if after.get("agent") == "copilot":
                 _, effective_model, _, use_host = worker_launch(home, after)
-                copilot_models.add((effective_model, use_host))
+                copilot_models.add((effective_model, use_host, require_local_host and host_mode is True))
             elif check_only:
                 raise ValueError(f"{profile} does not use Copilot. Set --agent copilot to enable it.")
             if before != after and not check_only:
@@ -116,9 +117,9 @@ def save_workers(home, checkout, updates, *, check_only=False, host_mode=None, n
             if explain:
                 explain_copilot_check()
             print("Running the managed Copilot preflight with the selected model and worker policy.", flush=True)
-        for model, use_host in sorted(copilot_models):
+        for model, use_host, require_policy_binding in sorted(copilot_models):
             try:
-                check_copilot(home, checkout, model, host_mode=use_host)
+                check_copilot(home, checkout, model, host_mode=use_host, require_policy_binding=require_policy_binding)
             except ValueError as error:
                 if check_only:
                     raise
@@ -207,8 +208,9 @@ def main(argv=None):
                         or args.host_mode is not None):
                     if args.model == "":
                         raise ValueError("Use --default-model to clear the worker model override")
-                    save_workers(home, checkout, [(args.profile, args.agent, "" if args.default_model else args.model)],
-                                 check_only=args.check, host_mode=args.host_mode)
+                    model = "" if args.default_model else args.model
+                    save_workers(home, checkout, [(args.profile, args.agent, model, args.host_mode)],
+                                 check_only=args.check)
                     if args.check:
                         return 0
                 elif args.profile not in set(installed_profile_names(home)) | profile_distributions(home).keys():

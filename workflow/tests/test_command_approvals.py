@@ -142,8 +142,9 @@ class CommandApprovalsTest(unittest.TestCase):
         with patch.object(project_setup, "check_copilot") as check:
             output = self.run_init([], guided_answers=["", "", "", "", "local", "customize",
                                                        "", "", "", "", "",
-                                                       "copilot", "fixture-copilot", "", ""])
-        check.assert_called_once_with(self.home, self.root / install.WORKPROMPTS_NAME, "fixture-copilot", host_mode=False)
+                                                       "copilot", "fixture-copilot", "sandboxed", "", ""])
+        check.assert_called_once_with(self.home, self.root / install.WORKPROMPTS_NAME, "fixture-copilot",
+                                     host_mode=False, require_policy_binding=False)
         deployed = self.home / "kanban-workflow" / "setup.sh"
         result = subprocess.run(
             [str(deployed), "--deployment-root", str(self.root), "worker", "developer"],
@@ -163,7 +164,7 @@ class CommandApprovalsTest(unittest.TestCase):
         self.set_allowlist("custom", [])
         with patch.object(project_setup, "check_copilot") as check:
             self.run_init(["--non-interactive", "--workflow-repo", "", "--copilot-worker", "custom"])
-        check.assert_called_once_with(self.home, project, "auto", host_mode=False)
+        check.assert_called_once_with(self.home, project, "auto", host_mode=False, require_policy_binding=False)
         self.assertEqual({"agent": "copilot"}, read_yaml(project / "custom/worker.yaml"))
         self.assertIsNone(read_yaml(project / "developer/worker.yaml"))
         self.assertIsNone(read_yaml(project / "reviewer/worker.yaml"))
