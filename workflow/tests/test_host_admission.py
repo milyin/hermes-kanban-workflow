@@ -86,8 +86,8 @@ class HostAdmissionTest(unittest.TestCase):
         args = SimpleNamespace(run_id=1, worker="reviewer")
         links = {"repositories": [], "issues": [], "pull_requests": [], "wiki_pages": []}
         blocked = {"status": "blocked", "links": None, "reason": "synthetic blocker"}
-        approved = {"status": "approved", "links": None, "reason": None}
-        changes_requested = {"status": "changes_requested", "links": None, "reason": None}
+        approved = {"status": "approve_to_human_review", "links": None, "reason": None}
+        changes_requested = {"status": "decline", "links": None, "reason": None}
         turn = Mock()
         heads = Mock(return_value={})
 
@@ -179,7 +179,7 @@ class HostAdmissionTest(unittest.TestCase):
         client.start_turn.return_value = "turn"
         client.open_thread.return_value = "new-thread"
         client.resume_thread.return_value = "saved-thread"
-        client.messages = {"turn": '{"status":"approved","links":null,"reason":null}'}
+        client.messages = {"turn": '{"status":"approve_to_human_review","links":null,"reason":null}'}
         for thread in (None, {"thread_id": "saved-thread", "cwd": str(self.root)}):
             self.clock.monotonic.return_value += host_admission.SETTLE_SECONDS
             self.metrics.return_value = (64, 90)
@@ -197,7 +197,7 @@ class HostAdmissionTest(unittest.TestCase):
                 self.assertEqual(("reduced", "available_mib"), (decision["phase"], decision["reason"]))
                 server.assert_not_called()
                 self.metrics.return_value = (4096, 0)
-                self.assertEqual("approved", turn()[0]["status"])
+                self.assertEqual("approve_to_human_review", turn()[0]["status"])
                 server.assert_called_once()
         client.resume_thread.assert_called_once()
         client.open_thread.assert_called_once()
@@ -252,7 +252,7 @@ class HostAdmissionTest(unittest.TestCase):
         client.open_thread.return_value = "same-thread"
         client.start_turn.side_effect = ("original", "correction")
         client.completed = {"original": {"status": "completed"}, "correction": {"status": "completed"}}
-        client.messages = {"original": "malformed", "correction": '{"status":"approved","links":null,"reason":null}'}
+        client.messages = {"original": "malformed", "correction": '{"status":"approve_to_human_review","links":null,"reason":null}'}
         self.metrics.side_effect = [(4096, 0), (64, 89), (4096, 0)]
         with patch.object(worker, "time", self.clock), \
                 patch.object(worker, "codex_permissions", return_value=({"permissions": "managed"}, ())), \
@@ -260,7 +260,7 @@ class HostAdmissionTest(unittest.TestCase):
                 patch.object(worker, "wait_for_handoff", return_value=False):
             result, _ = worker.codex_turn(args, "reviewer", self.root, self.root, self.root, Mock(), "model",
                                           "synthetic instruction", {}, DEFAULT_POLICY, None, False, False)
-        self.assertEqual("approved", result["status"])
+        self.assertEqual("approve_to_human_review", result["status"])
         server.assert_called_once()
         client.open_thread.assert_called_once()
         first, second = client.start_turn.call_args_list
@@ -403,7 +403,7 @@ class HostAdmissionTest(unittest.TestCase):
                 self.assertNotIn("Original task", prompt)
 
     def test_corrected_review_reuses_saved_response_after_verification_and_routing_failures(self):
-        response = '{"status":"approved","links":null,"reason":null}'
+        response = '{"status":"approve_to_human_review","links":null,"reason":null}'
         pr = "https://github.com/example/project/pull/1"
         links = {"repositories": [], "issues": [], "pull_requests": [pr], "wiki_pages": []}
         heads = {pr: {"head": "a" * 40, "base": "main", "base_sha": "f" * 40}}
@@ -473,7 +473,7 @@ class HostAdmissionTest(unittest.TestCase):
 
             args.run_id = 4
             worker.run(args)
-            self.assertEqual("approved", worker.emit.call_args.args[0]["status"])
+            self.assertEqual("approve_to_human_review", worker.emit.call_args.args[0]["status"])
             self.assertFalse(checkpoint.exists())
             self.assertEqual(2, spawn.call_count)
             self.assertEqual(2, worker.copilot_token.call_count)
@@ -481,8 +481,8 @@ class HostAdmissionTest(unittest.TestCase):
             worker.restore_implementer.assert_called_once_with(args, "developer", completed=True)
 
     def test_new_developer_receipt_replaces_corrected_approval_for_previous_head(self):
-        approval = '{"status":"approved","links":null,"reason":null}'
-        changes = '{"status":"changes_requested","links":null,"reason":null}'
+        approval = '{"status":"approve_to_human_review","links":null,"reason":null}'
+        changes = '{"status":"decline","links":null,"reason":null}'
         pr = "https://github.com/example/project/pull/1"
         links = {"repositories": [], "issues": [], "pull_requests": [pr], "wiki_pages": []}
         old_heads = {pr: {"head": "a" * 40, "base": "main", "base_sha": "f" * 40}}
@@ -524,8 +524,8 @@ class HostAdmissionTest(unittest.TestCase):
             worker.run_copilot.assert_called_once()
 
             result, metadata = execute(new_heads, 3)
-            self.assertEqual("changes_requested", result["status"])
-            self.assertEqual("changes_requested", metadata["review_evidence"]["verdict"])
+            self.assertEqual("decline", result["status"])
+            self.assertEqual("decline", metadata["review_evidence"]["verdict"])
             self.assertEqual(2, worker.run_copilot.call_count)
             self.assertEqual(changes, kanban.load(checkpoint)["response"])
 
@@ -548,7 +548,7 @@ class HostAdmissionTest(unittest.TestCase):
                 self.assertFalse(checkpoint.exists())
 
     def test_fresh_codex_review_opens_new_thread_after_admission_deferral(self):
-        response = '{"status":"approved","links":null,"reason":null}'
+        response = '{"status":"approve_to_human_review","links":null,"reason":null}'
         pr = "https://github.com/example/project/pull/1"
         links = {"repositories": [], "issues": [], "pull_requests": [pr], "wiki_pages": []}
         heads = {pr: {"head": "b" * 40, "base": "main", "base_sha": "f" * 40}}
@@ -585,7 +585,7 @@ class HostAdmissionTest(unittest.TestCase):
 
             self.metrics.return_value = (4096, 0)
             result, metadata = execute(5)
-            self.assertEqual("approved", result["status"])
+            self.assertEqual("approve_to_human_review", result["status"])
             self.assertEqual({pr: heads[pr]["head"]}, metadata["approved_prs"])
             client.open_thread.assert_called_once()
             client.resume_thread.assert_not_called()

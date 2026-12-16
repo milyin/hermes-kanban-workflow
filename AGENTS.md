@@ -13,3 +13,7 @@ Write required actions, inputs, and stopping conditions directly in working prom
 ## Kanban
 
 Kanban routes and tracks work. Pass task information between roles through the linked records, which guide implementation and review. Check this separation when designing or reviewing workflow changes.
+
+## Reviewing changes to this project
+
+Check that the change keeps project decisions separate from administration. The independent Reviewer worker owns the project review verdict. Hermes profiles and the managed runner verify the record and perform routing without choosing or changing that verdict.

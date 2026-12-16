@@ -320,7 +320,7 @@ class DeadlineContinuationTest(unittest.TestCase):
             args = SimpleNamespace(run_id=1, worker="reviewer")
             links = {**card_links(BODY), "pull_requests": [DRAFT]}
             head = {DRAFT: {"head": "a" * 40, "base": "main", "base_sha": "b" * 40}}
-            result = {"status": "approved", "links": None, "reason": None}
+            result = {"status": "approve_to_merge", "links": None, "reason": None}
 
             def readback(*_args):
                 worker.save(first_run / "worker-stop.json", {"requested_at": 1})

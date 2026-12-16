@@ -32,12 +32,35 @@ class HandoffEvidenceTest(unittest.TestCase):
         for url, candidate in candidates.items():
             template = handoff_evidence.marker(report, "<verdict>", candidate)
             self.assertEqual(1, prompt.count(f"{url}\n{template}"))
-            self.assertEqual(handoff_evidence.marker(report, "approved", candidate),
-                             template.replace("<verdict>", "approved"))
+            self.assertEqual(handoff_evidence.marker(report, "approve_to_merge", candidate),
+                             template.replace("<verdict>", "approve_to_merge"))
         self.assertNotIn("stack_accepted", prompt)
         self.assertIn("using the exact base and head commits in its stamp", prompt)
         stack_prompt = handoff_evidence.report_instructions(report, "reviewer", candidates, stacked=True)
         self.assertIn(handoff_evidence.STACK_REVIEW_ACCEPTED, stack_prompt)
+
+    def test_mechanical_report_binds_the_workers_release_verdict(self):
+        url = "https://github.com/example/service/pull/42"
+        previous = {"head": "a" * 40, "base_sha": "b" * 40}
+        candidate = {"head": "c" * 40, "base": "main", "base_sha": "d" * 40}
+        integration = {"url": url, "prior": previous}
+        verdict = "approve_to_human_review"
+        report = "a" * 32
+        stamp = handoff_evidence.marker(
+            report, "integration_mechanical", {**candidate, "prior": previous, "review_verdict": verdict},
+        )
+        comment = {"id": 1, "html_url": url + "#issuecomment-1", "created_at": "2026-01-02T10:00:00Z",
+                   "body": f"## Hermes handoff {report}\n{stamp}\n\nVerified equivalent."}
+        with patch.object(handoff_evidence, "command", return_value=json.dumps([[comment]])):
+            evidence = handoff_evidence.verify_integration_report(
+                report, "integration_mechanical", integration, candidate, None, review_verdict=verdict,
+            )
+            self.assertEqual(verdict, evidence["review_verdict"])
+            self.assertEqual(candidate, evidence["reference"]["candidate"])
+            with self.assertRaises(handoff_evidence.EvidencePending):
+                handoff_evidence.verify_integration_report(
+                    report, "integration_mechanical", integration, candidate, None, review_verdict="approve_to_merge",
+                )
 
     def test_base_commit_movement_restarts_review_without_reusing_its_report(self):
         pr = "https://github.com/example/service/pull/42"
@@ -46,7 +69,7 @@ class HandoffEvidenceTest(unittest.TestCase):
         snapshot = {"url": pr, "state": "OPEN", "headRefOid": head, "baseRefName": base,
                     "baseRefOid": "d" * 40, "headRepository": {"nameWithOwner": "fork/service"}}
         branch_args = ["gh", "api", "--hostname", "github.com", f"repos/example/service/git/ref/heads/{base}"]
-        result = {"status": "approved", "links": None, "reason": None}
+        result = {"status": "approve_to_merge", "links": None, "reason": None}
         tip = starting_tip
         comments = []
 
@@ -67,7 +90,7 @@ class HandoffEvidenceTest(unittest.TestCase):
                 pin = {"head": head, "base": base, "base_sha": tip}
                 self.assertIn(handoff_evidence.marker(report, "<verdict>", pin), args[7])
                 number = len(comments) + 1
-                body = f"## Hermes handoff {report}\n{handoff_evidence.marker(report, 'approved', pin)}\n\nReviewed."
+                body = f"## Hermes handoff {report}\n{handoff_evidence.marker(report, 'approve_to_merge', pin)}\n\nReviewed."
                 comments.append({"id": number, "html_url": f"{pr}#issuecomment-{number}", "body": body})
                 tip = advanced_tip
                 return result, json.dumps(result)
@@ -143,7 +166,7 @@ class HandoffEvidenceTest(unittest.TestCase):
 
     def test_recover_issue_verdict_with_absent_wiki_and_allow_unpublished_wiki_retry(self):
         report = "a" * 32
-        stamp = handoff_evidence.marker(report, "approved")
+        stamp = handoff_evidence.marker(report, "approve_to_human_review")
         comment = {"id": 8, "html_url": f"{ISSUE}#issuecomment-8",
                    "body": f"## Hermes handoff {report}\n{stamp}\n\nSynthetic verdict."}
         missing = worker.WorkflowError("fatal: page does not exist in revision")
@@ -155,7 +178,7 @@ class HandoffEvidenceTest(unittest.TestCase):
                                                                {}, {}, stacked=False)
                 if issues:
                     verdict, (reference,) = result
-                    self.assertEqual(("approved", comment["html_url"]), (verdict, reference["url"]))
+                    self.assertEqual(("approve_to_human_review", comment["html_url"]), (verdict, reference["url"]))
                 else:
                     self.assertIsNone(result)
                 self.assertEqual(1, sum(call.args[0][:2] == ["git", "clone"] for call in run.call_args_list))
@@ -164,18 +187,45 @@ class HandoffEvidenceTest(unittest.TestCase):
         report = "a" * 32
         links = {**LINKS, "issues": [], "wiki_pages": [WIKI]}
         revision = "b" * 40
-        stamp = handoff_evidence.marker(report, "approved")
+        stamp = handoff_evidence.marker(report, "approve_to_human_review")
         approved = f"## Hermes handoff {report}\n{stamp}\n\nSynthetic approval."
         with patch.object(handoff_evidence, "command", side_effect=["", revision, approved]) as run:
             verdict, (reference,) = handoff_evidence.published_review(report, links, {}, {}, stacked=False)
-        self.assertEqual(("approved", revision), (verdict, reference["revision"]))
+        self.assertEqual(("approve_to_human_review", revision), (verdict, reference["revision"]))
         self.assertEqual(3, run.call_count)
 
-        changes = handoff_evidence.marker(report, "changes_requested")
+        changes = handoff_evidence.marker(report, "decline")
         contradicts = f"{approved}\n\n## Hermes handoff {report}\n{changes}\n\nSynthetic changes."
         with patch.object(handoff_evidence, "command", side_effect=["", revision, contradicts]), \
                 self.assertRaisesRegex(handoff_evidence.EvidencePending, "Multiple published review verdicts"):
             handoff_evidence.published_review(report, links, {}, {}, stacked=False)
+
+    def test_recover_integration_verdicts_from_the_exact_comparison_stamp(self):
+        url = "https://github.com/example/service/pull/42"
+        report = "a" * 32
+        prior = {"head": "b" * 40, "base_sha": "c" * 40}
+        candidate = {"head": "d" * 40, "base": "main", "base_sha": "e" * 40}
+        integration = {"url": url, "prior": prior}
+        bound = {**candidate, "prior": prior}
+        cases = [
+            ("approve_to_merge", "integration_mechanical", {**bound, "review_verdict": "approve_to_merge"}),
+            ("approve_to_human_review", "integration_mechanical", {**bound, "review_verdict": "approve_to_human_review"}),
+            ("integration_material", "integration_material", bound),
+            ("integration_inconclusive", "integration_inconclusive", bound),
+            (None, "approve_to_merge", candidate),
+            (None, "integration_mechanical", bound),
+        ]
+        for expected, verdict, pin in cases:
+            with self.subTest(expected=expected, verdict=verdict):
+                stamp = handoff_evidence.marker(report, verdict, pin)
+                row = {"id": 8, "html_url": f"{url}#issuecomment-8",
+                       "body": f"## Hermes handoff {report}\n{stamp}\n\nSynthetic comparison."}
+                with patch.object(handoff_evidence, "command", return_value=json.dumps([[row]])) as read:
+                    recovered = handoff_evidence.published_review(
+                        report, LINKS, {url: candidate}, {}, stacked=False, integration=integration,
+                    )
+                self.assertEqual(expected, recovered[0] if recovered else None)
+                read.assert_called_once()
 
     def test_wiki_report_pins_revision_and_ignores_other_sections(self):
         report = "a" * 32

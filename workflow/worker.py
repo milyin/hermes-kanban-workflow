@@ -28,8 +28,9 @@ from copilot_runner import (LOGIN_TOKEN, copilot_token, discard_copilot_session,
                             read_history, resume_copilot, run_copilot)
 from github_app import configured
 from github_signature import signing_instructions
-from handoff_evidence import (EvidencePending, FIXTURE_BUSY, REPORT_PENDING, STACK_REVIEW_ACCEPTED,
-                              published_review, report_instructions, verify_reports)
+from handoff_evidence import (EvidencePending, FIXTURE_BUSY, INTEGRATION_HOLD, INTEGRATION_RESOLVED, REPORT_PENDING,
+                              STACK_REVIEW_ACCEPTED, integration_context, integration_instructions, published_review,
+                              report_instructions, verify_integration_report, verify_reports)
 from host_admission import HostResourcePressure, PRESSURE_STATUS, admit_startup, managed_run
 from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, card_dir, emit,
                     defer_worker_start, hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
@@ -40,9 +41,10 @@ from profile_names import profile_name
 from references import reference_url, remove_legacy_pr_entries
 from repository import (PR_PATTERN, branch_tip, command, git, github_repo, head_repository, read_pr, verify_draft,
                         verify_worker_checkout)
-from roles import hold_card, implementation_handoff, review_target
-from worker_contract import (ResultFormatFailure, WorkerBudget, WorkerDeadline, card_links, correct_result,
-                             long_running_threshold, parse_result, replace_card_links, result_schema, worker_limits)
+from roles import hold_card, implementation_handoff, last_event, review_target
+from worker_contract import (APPROVE_TO_MERGE, DECLINE, REVIEW_APPROVALS, REVIEW_VERDICTS, ResultFormatFailure,
+                             WorkerBudget, WorkerDeadline, card_links, correct_result, long_running_threshold,
+                             parse_result, replace_card_links, result_schema, worker_limits)
 from worker_progress import ProcessActivity, TurnProgress
 from worker_sandbox import DEFAULT_POLICY, PRIVATE_PATHS, launch_configuration
 from worker_settings import approved_unsafe, launch_options, read_worker, worker_launch
@@ -52,9 +54,9 @@ from workprompts import recorded_repository
 COPILOT_HISTORY = "copilot-events.jsonl"
 COPILOT_RUN = "copilot-run.json"
 OPERATOR_HOLD = "Operator joined the worker session. Return the card to Ready after updating the linked scope."
-SUCCESSFUL_HANDOFFS = ("ready", "approved", "changes_requested")
-HANDOFF_OUTCOMES = {"ready": "review_requested", "approved": "completed",
-                    "changes_requested": "changes_requested", "blocked": "blocked"}
+SUCCESSFUL_HANDOFFS = ("ready", *REVIEW_VERDICTS)
+HANDOFF_OUTCOMES = {"ready": "review_requested", **dict.fromkeys(REVIEW_APPROVALS, "completed"),
+                    DECLINE: "changes_requested", "blocked": "blocked"}
 
 
 class OperatorIntervened(Exception):
@@ -481,7 +483,7 @@ def progress_recorder(run_dir, run_id, agent):
 
 
 def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False, expected_review=None,
-            implementation_run_id=None, delivery_evidence=None, stacked=False):
+            implementation_run_id=None, delivery_evidence=None, stacked=False, integration=None, compare_integration=False):
     overrides = read_card_settings(args).get(role, {})
     home = hermes_home()
     checkout = recorded_repository(home)
@@ -512,6 +514,20 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         if any(reviewed.get(url, {}).get(field) != value
                for url, pin in (expected_review or {}).items() for field, value in pin.items() if value is not None):
             raise EvidencePending("A PR head or base changed after the Developer handoff. Request a fresh review.")
+        if role == "reviewer" and integration:
+            url = integration["url"]
+            if reviewed.get(url, {}).get("base") != integration["base"]:
+                raise EvidencePending("The release integration must retain the original PR and final branch")
+            pr = read_pr(url, PR_PATTERN.fullmatch(url)[1], env=env)
+            if (pr["state"] != "OPEN" or pr["headRefName"] != integration["branch"]
+                    or pr["headRefOid"] != reviewed[url]["head"]):
+                raise EvidencePending("The release integration PR or source branch changed before review")
+            base, head = reviewed[url]["base_sha"], reviewed[url]["head"]
+            repository = PR_PATTERN.fullmatch(url)[1]
+            comparison = json.loads(command(["gh", "api", "--hostname", "github.com",
+                                             f"repos/{repository}/compare/{base}...{head}?per_page=1"], env=env))
+            if comparison.get("status") not in {"ahead", "identical"}:
+                raise EvidencePending("The PR branch does not contain the live release base. Return it to integration.")
         issue_delivery = delivery_evidence if role == "reviewer" and not reviewed else None
         issue_reports = []
         if issue_delivery:
@@ -557,6 +573,14 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         report = report_context(report_path, original_links, reviewed, implementation_run_id)
         instruction = (f"{prompt}\n\nCurrent named links:\n{json.dumps(original_links, indent=2)}"
                        f"\n\n{report_instructions(report, role, reviewed, stacked=stacked)}")
+        if integration and role == "developer":
+            instruction += (
+                f"\n\nIntegrate the live {integration['base']} branch into {integration['url']} on the existing "
+                "PR branch. Keep the PR in draft. In Verification, record the integrated base commit, "
+                "any conflict resolutions, and the tests on the resulting head."
+            )
+        elif compare_integration:
+            instruction += "\n\n" + integration_instructions(report, reviewed, integration)
         if issue_reports:
             instruction += "\n\nImplementation reports:\n" + "\n".join(ref["url"] for ref in issue_reports)
         context = sha256(json.dumps([agent, model, effort, host_mode, sandbox, str(workspace), instruction, reviewed],
@@ -594,13 +618,13 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                             or prior_report.get("attempted"))
         if (not completed and role == "reviewer" and not restarting and prior_report.get("report") == report
                 and previous_attempt):
-            recovered_review = published_review(report, original_links, reviewed, env, stacked=stacked)
+            recovered_review = published_review(report, original_links, reviewed, env, stacked=stacked,
+                                                integration=integration if compare_integration else None)
             if recovered_review:
                 verdict, _references = recovered_review
-                result = {"status": "blocked" if verdict == "stack_accepted" else verdict,
-                          "links": None, "reason": STACK_REVIEW_ACCEPTED if verdict == "stack_accepted" else None}
+                reason = STACK_REVIEW_ACCEPTED if verdict == "stack_accepted" else INTEGRATION_HOLD.get(verdict)
+                result = {"status": "blocked" if reason else verdict, "links": None, "reason": reason}
                 raw = json.dumps(result)
-                save_corrected_response(raw)
                 completed = True
         if completed:
             if agent == "copilot":
@@ -709,14 +733,27 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         current = result["links"] or links
         metadata = {}
         status = result["status"]
+        if status == APPROVE_TO_MERGE and not reviewed:
+            raise EvidencePending("Approve to merge requires a pull request. Record a verdict for the linked deliverable.")
         interim_stack = (role == "reviewer" and stacked and status == "blocked" and reviewed
                          and result["reason"].startswith(STACK_REVIEW_ACCEPTED))
         check_stop()
-        if not completed and (status in {"approved", "changes_requested"} or interim_stack
+        comparison = None
+        if compare_integration:
+            comparison = ("integration_mechanical" if status in REVIEW_APPROVALS else
+                          next((verdict for verdict, reason in INTEGRATION_HOLD.items()
+                                if status == "blocked" and result["reason"] == reason), None))
+            if status == DECLINE and len(reviewed) == 1:
+                raise EvidencePending("Record the release integration comparison before routing changes")
+            if comparison == "integration_mechanical" and not integration["prior"].get("base_sha"):
+                raise EvidencePending("A mechanical conclusion requires a previously reviewed base commit")
+        if (not completed or recovered_review) and (status in REVIEW_VERDICTS or interim_stack or comparison
                               or status == "ready" and not current["pull_requests"]):
             # Retry a readback or a missed transition without repeating publication or making a new verdict.
             save_corrected_response(raw)
         if result["status"] == "ready":
+            if integration and integration["url"] not in current["pull_requests"]:
+                raise EvidencePending("The release integration must retain the original PR link")
             card = card_dir(args)
             work = prepare_reported_workspace(args, workspace, project_manifest(args), load(card / "work.json"))
             pulls = reported_pr_links(args, work, current["pull_requests"], None, env=env,
@@ -732,12 +769,25 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                 metadata["handoff_evidence"] = {"report": report, "references": verify_reports(
                     report, "ready", current, {}, env)}
             save(run_dir / "worker-work.json", {**work, "reported_prs": pulls})
-        elif status in {"approved", "changes_requested"} or interim_stack:
+        elif status in REVIEW_VERDICTS or interim_stack or comparison:
             if current != links:
                 raise EvidencePending("Worker links changed during review. Request a fresh review.")
             verdict = "stack_accepted" if interim_stack else status
-            references = (recovered_review[1] if recovered_review else
-                          verify_reports(report, verdict, links, reviewed, env))
+            if comparison:
+                url = integration["url"]
+                candidate = reviewed[url]
+                metadata["integration_evidence"] = verify_integration_report(
+                    report, comparison, integration, candidate, env,
+                    review_verdict=status if status in REVIEW_APPROVALS else None,
+                )
+                references = [metadata["integration_evidence"]["reference"]]
+                siblings = {key: value for key, value in reviewed.items() if key != url}
+                if status in REVIEW_APPROVALS and siblings:
+                    references.extend(verify_reports(report, verdict, links, siblings, env))
+            elif recovered_review:
+                references = recovered_review[1]
+            else:
+                references = verify_reports(report, verdict, links, reviewed, env)
             if review_candidates(links, env) != reviewed:
                 raise EvidencePending("The review candidates changed during review. Request a fresh review.")
             if issue_delivery:
@@ -745,7 +795,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             metadata["review_evidence"] = {"verdict": verdict, "references": references}
             if issue_delivery:
                 metadata["review_evidence"]["delivery"] = issue_delivery
-            if status == "approved":
+            if status in REVIEW_APPROVALS:
                 metadata["approved_prs"] = {url: candidate["head"] for url, candidate in reviewed.items()}
         check_stop()
         deadline_path.unlink(missing_ok=True)
@@ -968,7 +1018,7 @@ def route(args, show, role, result, metadata):
         reviewer = review_target(show, args.worker)
         board_command(args, "request-review", args.card, "--reviewer", reviewer,
                       "--summary", "Developer worker requested review.", "--metadata", json.dumps(metadata))
-    elif status in {"approved", "changes_requested"}:
+    elif status in REVIEW_VERDICTS:
         if role != "reviewer":
             raise WorkflowError("Only the independent Reviewer can record a verdict")
         implementer = implementation_handoff(show).get("profile")
@@ -977,7 +1027,7 @@ def route(args, show, role, result, metadata):
         evidence = metadata.get("review_evidence") or {}
         if evidence.get("verdict") != status or not evidence.get("references"):
             raise EvidencePending("A review verdict requires verified external evidence")
-        if status == "approved":
+        if status in REVIEW_APPROVALS:
             board_command(args, "complete", args.card, "--summary", "Reviewer worker approved the handoff.",
                           "--metadata", json.dumps(metadata))
             restore_implementer(args, implementer, completed=True)
@@ -989,6 +1039,9 @@ def route(args, show, role, result, metadata):
         if role == "reviewer" and evidence.get("verdict") == "stack_accepted" and evidence.get("references"):
             record_verified_review(args, evidence)
             reason = STACK_REVIEW_ACCEPTED
+        elif role == "reviewer" and (comparison := metadata.get("integration_evidence")):
+            record_verified_review(args, comparison)
+            reason = INTEGRATION_HOLD[comparison["verdict"]]
         elif status == "operator_intervened":
             reason = OPERATOR_HOLD
         elif result.get("reason") == FIXTURE_BUSY:
@@ -1007,10 +1060,17 @@ def settled_routing(args, receipt):
     outcome = receipt["outcome"]
     if not routed_run(show, args.run_id, outcome):
         return False
-    if outcome == "blocked" and not any(
-            event["run_id"] == args.run_id and event["kind"] in {"blocked", "block_loop_detected"}
-            and (event.get("payload") or {}).get("reason") == STACK_REVIEW_ACCEPTED for event in show["events"]):
-        return False
+    if outcome == "blocked":
+        metadata = receipt["metadata"]
+        comparison = metadata.get("integration_evidence")
+        evidence = comparison or metadata.get("review_evidence") or {}
+        reason = INTEGRATION_HOLD[evidence["verdict"]] if comparison else STACK_REVIEW_ACCEPTED
+        events = [event for event in show["events"] if event["run_id"] == args.run_id]
+        if (not any(event["kind"] in {"blocked", "block_loop_detected"} and
+                    (event.get("payload") or {}).get("reason") == reason for event in events)
+                or not any(event["kind"] == "review_evidence_verified" and event.get("payload") == evidence
+                           for event in events)):
+            return False
     if outcome == "completed":
         restore_implementer(args, receipt["implementer"], completed=True)
     return True
@@ -1096,10 +1156,15 @@ def run(args):
                 restarting = bool(pending_session_restart(card, saved_thread(directory)))
                 expected_review = review_receipt(show) if role == "reviewer" else None
                 delivery = implementation.get("metadata") or {}
+                integration = integration_context(show)
+                resolved = (last_event(show, INTEGRATION_RESOLVED).get("payload") or {}).get("integration")
                 result, metadata = execute(args, role, directory, run_dir, workspace, links, lease,
                                            restarting=restarting, expected_review=expected_review,
                                            implementation_run_id=implementation.get("id"),
                                            delivery_evidence=delivery.get("handoff_evidence"),
+                                           integration=integration,
+                                           compare_integration=bool(role == "reviewer" and integration
+                                                                    and resolved != integration),
                                            stacked=any(pr.get("stack_parent") and not pr.get("stack_retargeted")
                                                        for pr in delivery.get("pull_requests", [])))
                 executed = True
@@ -1175,7 +1240,8 @@ def run(args):
             except OSError:
                 print("Workflow could not retire the routed correction checkpoint.", file=sys.stderr)
         if routed and (result["status"] in (*SUCCESSFUL_HANDOFFS, "operator_intervened")
-                       or metadata.get("review_evidence", {}).get("verdict") == "stack_accepted"):
+                       or metadata.get("review_evidence", {}).get("verdict") == "stack_accepted"
+                       or metadata.get("integration_evidence")):
             (directory / f"{role}-report.json").unlink(missing_ok=True)
         if result["status"] not in SUCCESSFUL_HANDOFFS:
             try:
