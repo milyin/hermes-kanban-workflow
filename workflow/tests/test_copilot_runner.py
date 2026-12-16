@@ -356,6 +356,7 @@ if "--version" in sys.argv:
     raise SystemExit(0)
 prompt = sys.argv[sys.argv.index("--prompt") + 1]
 workspace = Path(re.search(r"Use (.+) as the shell working directory", prompt)[1])
+assert not workspace.is_relative_to(Path({str(self.home)!r}))
 challenge = (workspace / "challenge").read_text()
 print(json.dumps({{"type": "assistant.message", "data": {{"content": json.dumps({{"challenge": challenge}})}}}}))
 """)
@@ -366,7 +367,8 @@ print(json.dumps({{"type": "assistant.message", "data": {{"content": json.dumps(
                 if not global_present:
                     self.policy.unlink()
                 with patch.object(copilot_runner, "host_copilot_command", side_effect=complete_turn) as launch:
-                    with patch("kanban.hermes_home", return_value=second_home):
+                    with (patch("kanban.hermes_home", return_value=second_home),
+                          patch.object(tempfile, "tempdir", str(self.home))):
                         copilot_runner.preflight_copilot("auto", **options)
                     launch.assert_called_once()
                 self.assertEqual(f"{root}\n", binding.read_text())
@@ -748,12 +750,13 @@ assert (config / "initialized").is_file()
 assert config.stat().st_mode & 0o777 == 0o700
 settings = json.loads((config / "settings.json").read_text())
 workspace, = settings["sandbox"]["userPolicy"]["filesystem"]["readwritePaths"]
+prompt = sys.argv[sys.argv.index("--prompt") + 1]
+command = prompt.split("Use the shell tool to run exactly this command: ", 1)[1].splitlines()[0]
+assert workspace != str(Path.cwd())
 tool_env = dict(os.environ)
+tool_env["PATH"] = os.defpath
 del tool_env[next(arg.split("=")[1] for arg in sys.argv if arg.startswith("--secret-env-vars="))]
-raw = subprocess.check_output(
-    ["/bin/sh", "-c", 'test -z "${{COPILOT_GITHUB_TOKEN+x}}" && /bin/cat challenge'],
-    env=tool_env, cwd=workspace, text=True,
-)
+raw = subprocess.check_output(["/bin/sh", "-c", command], env=tool_env, text=True)
 print(json.dumps({{"challenge": raw}}))
 """)
         for model, effort in (("auto", None), ("fixture-concrete", "high"), ("fusion", "max")):

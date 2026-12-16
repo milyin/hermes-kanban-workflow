@@ -843,17 +843,19 @@ def preflight_copilot(model, *, policy, private_paths, environment, token, host_
     """Check a model request and a shell invocation in the selected managed mode."""
     require_copilot_token(token)
     home = environment.get("HERMES_KANBAN_HOME")
-    with tempfile.TemporaryDirectory(prefix="hermes-copilot-check-") as directory:
+    # Host mode masks deployment paths, which can include the inherited TMPDIR.
+    with tempfile.TemporaryDirectory(prefix="hermes-copilot-check-", dir="/tmp" if host_mode else None) as directory:
         run_dir = Path(directory).resolve()
         workspace = run_dir / "workspace"
         workspace.mkdir()
         challenge = secrets.token_hex(16)
-        (workspace / "challenge").write_text(challenge, encoding="utf-8")
+        challenge_path = workspace / "challenge"
+        challenge_path.write_text(challenge, encoding="utf-8")
         instruction = (
             'Use the shell tool to run exactly this command: '
             'test -z "${COPILOT_GITHUB_TOKEN+x}" && '
             + ('test "$(id -u)" -ne 0 && test ! -e /proc/self/environ && ' if host_mode else '')
-            + 'cat challenge\n'
+            + f"cat -- {shlex.quote(str(challenge_path))}\n"
             'Return the command output as the value of "challenge" in your JSON response.'
         )
         schema = {"type": "object", "properties": {"challenge": {"type": "string"}},
