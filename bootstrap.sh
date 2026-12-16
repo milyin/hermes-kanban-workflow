@@ -203,7 +203,7 @@ main() {
                 shift 2 ;;
             -h|--help)
                 printf '%s\n' \
-                    "Usage: bootstrap.sh [--non-interactive] [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH] [--enable-field-service-upstream] [--enable-field-service-downstream] [--copilot-worker PROFILE] [--worker-model PROFILE MODEL] [--worker-effort PROFILE EFFORT] [--verbose]" \
+                    "Usage: ${HERMES_KANBAN_BOOTSTRAP_PROG:-bootstrap.sh} [--non-interactive] [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH] [--enable-field-service-upstream] [--enable-field-service-downstream] [--copilot-worker PROFILE] [--worker-model PROFILE MODEL] [--worker-effort PROFILE EFFORT] [--verbose]" \
                     "Use --parent with --non-interactive. For a fresh project, pass --workflow-repo '' for local Git." \
                     "Use --verbose for sanitized transfer and installation diagnostics."
                 return ;;

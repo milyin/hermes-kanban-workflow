@@ -776,7 +776,7 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
 
 
 def resume_copilot(workspace, model, run_dir, lease, *, policy, private_paths, environment, token, host_mode,
-                   effort, session_id, history, on_join):
+                   effort, session_id, history, on_join, force=False):
     saved = read_history(history, session_id)
     if saved is None:
         raise WorkflowError("The saved Copilot conversation is missing or invalid")
@@ -799,7 +799,7 @@ def resume_copilot(workspace, model, run_dir, lease, *, policy, private_paths, e
         with terminal_signal_handlers(disconnected):
             with ExitStack() as running:
                 try:
-                    with admit_startup(wait_until=time.monotonic() + 15):
+                    with admit_startup(wait_until=time.monotonic() + 15, force=force):
                         binary = check_cli(probe_env, token, native_sandbox=native_sandbox,
                                            network_enabled=native_sandbox and policy["network"]["enabled"],
                                            sandbox_policy_path=sandbox_policy_path)

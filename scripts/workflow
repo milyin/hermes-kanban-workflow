@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Operator commands for a Hermes Kanban deployment."""
+
+import argparse
+import os
+from pathlib import Path
+import sys
+
+from deployment import deployment_home, installation_root
+
+
+COMMANDS = {
+    "bootstrap": "download and initialize a deployment",
+    "install": "initialize, update, check, or uninstall a deployment",
+    "shell": "open the deployment shell",
+    "setup": "configure worker presets, cron, and the gateway service",
+    "update": "run enabled workflow maintenance",
+    "quota": "show Codex quota and reset times",
+    "worker": "view or take control of a worker session",
+}
+
+WORKER_ACTIONS = {
+    "view": ("View a Codex transcript or a completed Copilot response.", []),
+    "take": ("Join or resume an eligible worker session interactively.", ["--take"]),
+    "forget-copilot": ("Delete a saved Copilot conversation.", ["--forget-copilot"]),
+}
+
+
+def worker_args(arguments):
+    parser = argparse.ArgumentParser(prog="./workflow worker", description=COMMANDS["worker"].capitalize(),
+                                     allow_abbrev=False)
+    actions = parser.add_subparsers(dest="action", required=True, metavar="ACTION")
+    for name, (description, _) in WORKER_ACTIONS.items():
+        action = actions.add_parser(name, help=description, description=description, allow_abbrev=False)
+        action.add_argument("worker", metavar="WORKER", help="configured worker name")
+        action.add_argument("card", metavar="CARD_ID", help="Kanban card ID")
+        action.add_argument("--board", metavar="BOARD", help="select a board (default: deployment board)")
+        if name == "take":
+            action.add_argument("--force", action="store_true",
+                                help="skip startup cooldown and memory pressure checks when resuming")
+    args = parser.parse_args(arguments)
+    forwarded = list(WORKER_ACTIONS[args.action][1])
+    if args.board is not None:
+        forwarded.append(f"--board={args.board}")
+    if getattr(args, "force", False):
+        forwarded.append("--force")
+    return [*forwarded, "--", args.worker, args.card]
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="./workflow", description=__doc__, allow_abbrev=False,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="commands:\n" + "\n".join(f"  {command:<10} {help_text}" for command, help_text in COMMANDS.items())
+        + "\n\nUse ./workflow COMMAND --help for command options.",
+    )
+    parser.add_argument("--deployment-root", metavar="DIRECTORY", type=Path, help="select a deployment")
+    parser.add_argument("command", metavar="COMMAND", choices=COMMANDS)
+    parser.add_argument("arguments", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    command, arguments = args.command, args.arguments
+    if command == "worker":
+        arguments = worker_args(arguments)
+    if command in ("shell", "quota"):
+        leaf = argparse.ArgumentParser(prog=f"./workflow {command}",
+                                       description=COMMANDS[command].capitalize(), allow_abbrev=False)
+        leaf.parse_args(arguments)
+
+    directory = Path(__file__).resolve().parent
+    checkout = directory.parent if directory.name == "scripts" else None
+    default_root = installation_root(checkout) if checkout else directory.parents[2]
+    root = args.deployment_root.resolve() if args.deployment_root is not None else default_root
+    if command == "bootstrap":
+        source = checkout or default_root / ".hermes-local/kanban-workflow/source"
+        if args.deployment_root is not None:
+            arguments = ["--parent", str(root), *arguments]
+        os.environ["HERMES_KANBAN_BOOTSTRAP_PROG"] = "./workflow bootstrap"
+        return execute(parser, source / "bootstrap.sh", arguments)
+
+    try:
+        home = deployment_home(root)
+    except ValueError as error:
+        parser.exit(1, f"./workflow: {error}\n")
+    runtime = home / "kanban-workflow"
+    source = checkout if checkout is not None and root == default_root else runtime / "source"
+
+    if command == "worker":
+        script = runtime / "session.sh"
+        if not script.is_file():
+            script = source / "workflow" / script.name
+    elif command == "install":
+        return execute(parser, source / "install.sh", arguments)
+    else:
+        name = "env.sh" if command == "shell" else command + ".sh"
+        script = runtime / name
+        if not script.is_file():
+            script = source / name
+        if command in ("setup", "update") and any(arg in ("-h", "--help") for arg in arguments):
+            module = "project_setup.py" if command == "setup" else "field_service.py"
+            python, module_path = home / "workflow-venv/bin/python", runtime / "code" / module
+            if not os.access(python, os.X_OK) or not module_path.is_file():
+                python, module_path = Path(sys.executable), source / "scripts" / module
+                os.environ["PYTHONPATH"] = str(source / "workflow")
+            return execute(parser, python, ["-B", str(module_path), *arguments])
+    return execute(parser, script, ["--deployment-root", str(root), *arguments])
+
+
+def execute(parser, program, arguments):
+    try:
+        os.execv(program, [str(program), *arguments])
+    except OSError as error:
+        parser.exit(1, f"./workflow: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

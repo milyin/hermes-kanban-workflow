@@ -115,7 +115,7 @@ def inventory(home, checkout, profiles):
         lambda: (PRIVATE, "Installation binding") if checkout else ("Unbound or unavailable", "No usable binding"))
     add("Board and scratch workspace routing", "Installation",
         ["Project/board.yaml · board", "Runtime/kanban/boards/<board>/board.json"],
-        "Set board in Project/board.yaml and run `./update.sh` from the installation root. "
+        "Set board in Project/board.yaml and run `./workflow update` from the installation root. "
         "Restart the gateway and dashboard after active turns finish.",
         lambda: (configured_board(home), inherited("board" in (project_file("board.yaml") or {}))))
     add("New-card and default review routing", "Project",
@@ -180,7 +180,7 @@ def inventory(home, checkout, profiles):
     add("Command approvals and upgrade authorization", "Project and installation",
         [f"Project/{APPROVALS}", f"Runtime/{OWNERSHIP}", f"Runtime/{AUTHORIZATION}"],
         "Declare exact commands in Project/command-approvals.yaml. For an explicit upgrade opt-in, run "
-        "`./update.sh --approve-command='EXACT COMMAND'` from the installation root. Verify remote access separately.",
+        "`./workflow update --approve-command='EXACT COMMAND'` from the installation root. Verify remote access separately.",
         lambda: ({"declarations": "Unavailable" if declarations is None else PRIVATE if declarations else "None declared",
                   "setup records": approval_record(OWNERSHIP, read_owned_approvals),
                   "upgrade consent": approval_record(AUTHORIZATION, read_upgrade_authorization)},
@@ -195,7 +195,7 @@ def inventory(home, checkout, profiles):
             lambda: allowlist_state(home, profile, profile in installed_profiles, declarations))
     add("Upgrade executable prerequisites", "Project", [f"Project/{PREREQUISITES} · executables"],
         "Declare executable names and administrator instructions in upgrade-prerequisites.yaml. "
-        "Run `./update.sh` from the installation root to report missing executables using the deployment PATH.",
+        "Run `./workflow update` from the installation root to report missing executables using the deployment PATH.",
         lambda: (PRIVATE, "Override") if project_file(PREREQUISITES) is not None else ("None declared", "Default"))
     add("Field Service directions", "Installation", [f"Runtime/{FIELD_SERVICE} · upstream, downstream",
                                                        "Installed source/.git/config · hermes.templateUpstream"],
@@ -235,7 +235,7 @@ def inventory(home, checkout, profiles):
     add("Native Kanban dispatch", "Default Hermes profile",
         ["Runtime/config.yaml · kanban.auto_decompose, kanban.review_dispatch, kanban.dispatch_in_gateway"],
         "Run `hermes -p default config get kanban.dispatch_in_gateway --json` in the installation shell "
-        "to check the native value. Run `./update.sh` to reconcile Workflow-managed dispatch, then restart the gateway.",
+        "to check the native value. Run `./workflow update` to reconcile Workflow-managed dispatch, then restart the gateway.",
         native_dispatch)
     add("Deployment Codex default model", "Installation", [f"Runtime/kanban-workflow/{CODEX_MODEL_FILE}"],
         "Edit the single model ID in this file on the host. Named workers without an override resolve it on the next dispatch.",
@@ -246,12 +246,12 @@ def inventory(home, checkout, profiles):
          "Runtime/codex/config.toml and auth.json", f"Runtime/{TOKEN_PATH} or gateway {LOGIN_TOKEN}",
          str(MANAGED_SETTINGS), str(HOST_SETTINGS)],
         "Manage Hermes and Codex login from the installation shell. For Copilot, provision the deployment "
-        "credential on the host and run `./setup.sh worker PROFILE --check`. Restart the gateway after environment changes.",
+        "credential on the host and run `./workflow setup worker PROFILE --check`. Restart the gateway after environment changes.",
         lambda: ("Redacted. Inspect readiness using the host tools.", "Host and profile configuration"))
     add("Shared worker instructions", "Installed code",
         [f"Installed code/worker-prompts/{p.name}" for p in (worker_prompt_paths("developer")[0],
             worker_prompt_paths("developer")[1], worker_prompt_paths("reviewer")[1])],
-        "Submit shared prompt changes through the workflow repository and run `./update.sh` to install them.",
+        "Submit shared prompt changes through the workflow repository and run `./workflow update` to install them.",
         lambda: ("Contents redacted", "Shipped defaults"))
 
     for entry in profiles:
@@ -269,8 +269,8 @@ def inventory(home, checkout, profiles):
         add("Named worker agent, model, host mode and extra prompt", section,
             [f"Project/{profile}/worker.yaml · agent, model, host_mode, prompt",
              f"Runtime/kanban-workflow/{CODEX_MODEL_FILE}"],
-            f"Use the Codex model control above or run `./setup.sh worker {profile} --agent AGENT --model MODEL` "
-            f"from the installation root. Use `./setup.sh worker {profile} --check` to validate an existing Copilot preset. "
+            f"Use the Codex model control above or run `./workflow setup worker {profile} --agent AGENT --model MODEL` "
+            f"from the installation root. Use `./workflow setup worker {profile} --check` to validate an existing Copilot preset. "
             "For extra instructions, edit the prompt field in Project/<profile>/worker.yaml on the host. "
             "Changes apply to new dispatches. Commit worker.yaml to persist it in project history.",
             lambda: worker_value(home, checkout, profile))

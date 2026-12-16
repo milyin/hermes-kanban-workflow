@@ -289,7 +289,7 @@
           new Date(last.at * 1000).toLocaleTimeString() + " · " + elapsedTime(last.age_seconds) + " ago"
         : "Waiting for verified progress"),
       h("p", null, "You can leave the worker running or view the session from the installation directory."),
-      h("code", null, "./session.sh " + card.assignee + " " + card.id + " --board " + board),
+      h("code", null, "./workflow worker view " + card.assignee + " " + card.id + " --board " + board),
       h("div", null, h("button", { type: "button", className: buttonClass, disabled: busy, onClick: stop },
         "Stop worker")));
   }

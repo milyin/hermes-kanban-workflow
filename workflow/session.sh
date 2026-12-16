@@ -3,13 +3,13 @@ set -euo pipefail
 
 usage() {
     if [[ -n "$deployment_root" ]]; then
-        printf 'Usage: ./session.sh <worker> <card-id> [--board <board>] [--take]\n'
+        printf 'Usage: ./session.sh <worker> <card-id> [--board <board>] [--take [--force] | --forget-copilot]\n'
     else
-        printf 'Usage: %s <worker> <card-id> [--board <board>] [--take]\n' "$0"
-        printf '       %s --deployment-root DIRECTORY <worker> <card-id> [--board <board>] [--take]\n' "$0"
+        printf 'Usage: %s [--deployment-root DIRECTORY] <worker> <card-id> [--board <board>] [--take [--force] | --forget-copilot]\n' "$0"
     fi
-    printf '\nUse --forget-copilot to delete a saved Copilot conversation.\n'
     printf 'View the live or saved transcript by default. Use --take for exclusive interactive control.\n'
+    printf 'Use --take --force to skip startup cooldown and memory pressure checks when resuming.\n'
+    printf 'Use --forget-copilot to delete a saved Copilot conversation.\n'
 }
 
 deployment_root=

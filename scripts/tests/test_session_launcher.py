@@ -31,12 +31,13 @@ def message(role, text):
 
 class SessionLauncherTest(unittest.TestCase):
     def setUp(self):
-        temporary = TemporaryDirectory(dir="/tmp")
+        temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.home = self.root / ".hermes-local"
         runtime_packages.deploy(runtime_packages.prepare(TEMPLATE, self.home))
         self.launcher = install.install_root_launcher(self.home, script="session.sh")
+        self.workflow_launcher = install.install_root_launcher(self.home, script="workflow")
         runtime = self.home / "kanban-workflow"
         self.project = workprompts.register(self.home, workprompts.initialize(self.root / "project-workflow"))
         driver = self.root / "session_fixture.py"
@@ -54,7 +55,7 @@ import host_admission
 import profile_github
 
 host_admission.startup_lock_path = lambda: Path(os.environ["SERVER_CONFIG"]).with_name("startup.lock")
-host_admission.SETTLE_SECONDS = 0
+host_admission.SETTLE_SECONDS = 60 if os.getenv("STARTUP_COOLDOWN") else 0
 host_admission.memory_metrics = lambda: (0, 0) if os.getenv("DEFER_STARTUP") else (None, None)
 profile_github.app_config = lambda home: {}
 github_app.deployment_tokens = lambda config: ("synthetic-app-installation", {})
@@ -112,7 +113,7 @@ sys.exit(worker.main())
         self.resume_request = self.root / "resume.json"
         self.server_config = self.root / "server-config.json"
         self.server_auth = self.root / "server-auth.json"
-        self.env = {"PATH": f"{binaries}{os.pathsep}{os.defpath}", "HOME": str(self.root),
+        self.env = {"PATH": f"{binaries}{os.pathsep}{os.defpath}", "HOME": str(self.root), "TMPDIR": str(self.root),
                     "RESUME_REQUEST": str(self.resume_request), "SERVER_CONFIG": str(self.server_config),
                     "SERVER_AUTH": str(self.server_auth), "GH_TOKEN": "synthetic-personal-token",
                     "HERMES_KANBAN_BOARD": "fixture"}
@@ -135,7 +136,10 @@ sys.exit(worker.main())
         path.chmod(0o700)
 
     def open_session(self, *args, worker="developer"):
-        process = subprocess.Popen([str(self.launcher), worker, "t_123", "--board", "fixture", *args],
+        return self.open_command(self.launcher, worker, "t_123", "--board", "fixture", *args)
+
+    def open_command(self, *args):
+        process = subprocess.Popen(args,
                                    cwd=self.root, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True)
         self.addCleanup(self.close_process, process)
@@ -162,7 +166,12 @@ sys.exit(worker.main())
     def test_live_viewers_reconnect_during_worker_and_controller_leases(self):
         with socket.socket(socket.AF_UNIX) as endpoint, (self.card / "run.lock").open("a") as lease:
             address = self.root / "live.sock"
-            endpoint.bind(str(address))
+            working_directory = Path.cwd()
+            try:
+                os.chdir(self.root)
+                endpoint.bind(address.name)
+            finally:
+                os.chdir(working_directory)
             endpoint.listen()
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             live = {"thread_id": THREAD, "socket": str(address), "accepting": True,
@@ -214,7 +223,7 @@ sys.exit(worker.main())
         self.assertEqual("User: Synthetic worker turn", self.finish(self.open_session()).strip())
         self.assertFalse((self.card / "run.lock").exists())
         (self.card / "worker-settings.json").write_text(json.dumps({"developer": {"unsafe": True}}))
-        self.assertIn("without --take", self.finish(self.open_session("--take"), 1))
+        self.assertIn("./workflow worker view", self.finish(self.open_session("--take"), 1))
         self.assertEqual("User: Synthetic worker turn", self.finish(self.open_session()).strip())
         self.assertFalse(self.resume_request.exists())
         self.assertFalse(self.server_config.exists())
@@ -291,6 +300,40 @@ sys.exit(worker.main())
         self.assertFalse(self.workspace.exists())
         self.assertFalse(self.server_config.exists())
         self.assertEqual("User: Synthetic worker turn", self.finish(self.open_session()).strip())
+
+    def test_workflow_take_requires_force_during_startup_cooldown(self):
+        take = (self.workflow_launcher, "worker", "take", "developer", "t_123", "--board", "fixture")
+        self.finish(self.open_command(*take))
+        self.env["STARTUP_COOLDOWN"] = "1"
+        deferred = json.loads(self.finish(self.open_command(*take), os.EX_TEMPFAIL))
+        self.assertEqual("seconds_since_startup", deferred["failed_threshold"]["metric"])
+        self.env["DEFER_STARTUP"] = "1"
+        forced = self.finish(self.open_command(*take, "--force"))
+        self.assertIn(f"--remote unix://{self.worker / 'operator.sock'} resume {THREAD}", forced)
+        deferred = json.loads(self.finish(self.open_command(*take), os.EX_TEMPFAIL))
+        self.assertEqual("seconds_since_startup", deferred["failed_threshold"]["metric"])
+
+    def test_workflow_worker_view_forwards_the_board_and_rejects_force(self):
+        view = (self.workflow_launcher, "worker", "view", "developer", "t_123", "--board", "fixture")
+        self.assertEqual("User: Synthetic worker turn", self.finish(self.open_command(*view)).strip())
+        process = self.open_command(*view, "--force")
+        stdout, stderr = process.communicate(timeout=5)
+        self.assertEqual(2, process.returncode, (stdout, stderr))
+        self.assertIn("unrecognized arguments: --force", stderr)
+        self.assertFalse((self.card / "run.lock").exists())
+
+    def test_workflow_worker_can_forget_copilot_history_and_still_view_the_result(self):
+        (self.worker / "copilot-run.json").write_text(json.dumps({"run_id": 1}))
+        history = self.worker / "copilot-events.jsonl"
+        history.write_text("synthetic event")
+        run = self.card / "runs" / "1"
+        run.mkdir(parents=True)
+        (run / "worker-response.json").write_text("synthetic Copilot result")
+        for action in ("view", "forget-copilot", "view"):
+            output = self.finish(self.open_command(self.workflow_launcher, "worker", action,
+                                                   "developer", "t_123", "--board", "fixture"))
+            self.assertEqual("synthetic Copilot result" if action == "view" else "", output.strip())
+        self.assertFalse(history.exists())
 
     def test_takeover_refuses_symlink_and_mismatched_saved_workspace(self):
         outside = self.root / "outside"

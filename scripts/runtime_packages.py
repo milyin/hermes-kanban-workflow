@@ -28,7 +28,8 @@ PROJECT_FILES = (
 )
 LAUNCHER_FILES = {name: name for name in ("env.sh", ".hermes-env.sh", "update.sh", "quota.sh", "setup.sh")}
 LAUNCHER_FILES["session.sh"] = "workflow/session.sh"
-PREVIOUSLY_UNPACKAGED = {*(LAUNCHER_FILES.keys() - {"setup.sh"}), "hermes_dashboard.py", "runtime_packages.py", "runtime_sources.py",
+LAUNCHER_FILES["workflow"] = "scripts/workflow"
+PREVIOUSLY_UNPACKAGED = {*(LAUNCHER_FILES.keys() - {"setup.sh", "workflow"}), "hermes_dashboard.py", "runtime_packages.py", "runtime_sources.py",
                          "template_guard.py", "template_update.py", "create-issue-task.sh"}
 RETIRED_BUILTINS = {
     "wiki_reports.py": "workflow/wiki_reports.py",

@@ -57,7 +57,7 @@ from workspace_setup import (WORKPROMPTS_NAME, acquire_workprompts, branch_name,
 FRESH_INSTALL_PENDING = Path("kanban-workflow/fresh-install-pending")
 COPILOT_SETUP_PENDING = Path("kanban-workflow/pending-copilot-workers.json")
 APP_SETUP_COMPLETE = "pending\napp-setup-complete\n"
-ROOT_LAUNCHERS = ("env.sh", "update.sh", "session.sh", "quota.sh", "setup.sh")
+ROOT_LAUNCHERS = ("workflow", "env.sh", "update.sh", "session.sh", "quota.sh", "setup.sh")
 GATEWAY_DISPATCH = "dispatch_in_gateway"
 DISABLED_GATEWAY_CONFIG = b"kanban:\n  dispatch_in_gateway: false\n"
 GATEWAY_SUSPENSION_BLOCK = b"\n# Temporary Hermes Kanban uninstall setting\n" + DISABLED_GATEWAY_CONFIG
@@ -301,6 +301,7 @@ def load_workflow_site(home):
 
 def root_launcher(script):
     action, source, source_message = {
+        "workflow": ("workflow", "scripts/workflow", "Run ./workflow --help to list available commands."),
         "env.sh": ("shell", "env.sh", "Run ./env.sh to open the project shell. Type exit to return."),
         "update.sh": ("update", "update.sh", "Run ./update.sh to update the Hermes Kanban deployment."),
         "session.sh": ("session", "workflow/session.sh", "Run ./session.sh to open a project session."),
@@ -548,7 +549,7 @@ def restore_launchers(home):
 
 def shell_entry_command(launcher):
     directory = launcher.parent if launcher else installation_root(TEMPLATE)
-    command = ["./env.sh"] if launcher else [".hermes-local/kanban-workflow/env.sh", "--deployment-root", "."]
+    command = ["./workflow", "shell"] if launcher else [".hermes-local/kanban-workflow/workflow", "shell"]
     return f"{shlex.join(['cd', str(directory)])} && {shlex.join(command)}"
 
 
@@ -571,8 +572,9 @@ def show_next_steps(settings_file, launcher=None):
     ui.write("\nIf a card worker uses Copilot, use its separate gateway credential. "
              "See Set up managed Copilot in doc/PROJECT.md.")
     ui.section("Enable cron after sign-in.")
-    ui.write("  ./setup.sh service enable")
-    ui.write("  ./setup.sh service status")
+    command = "./workflow" if launcher else ".hermes-local/kanban-workflow/workflow"
+    ui.write(f"  {command} setup service enable")
+    ui.write(f"  {command} setup service status")
 
 
 def show_model_plan(home, models, configured, codex, presets, updates):
@@ -624,8 +626,8 @@ def model_settings(home, checkout, non_interactive, worker_choices):
         ui.write(f"  New workflow profiles use {HERMES_PROVIDER}. Setup keeps saved provider and model choices.")
         ui.write("  Card work uses the profile's same-named worker preset (<profile>/worker.yaml).")
         ui.write("  Codex CLI (codex) and GitHub Copilot CLI (copilot) use their own models and sign-ins.")
-        ui.write("  On the Hermes host, ./session.sh WORKER CARD_ID shows Codex transcripts or completed Copilot responses.")
-        ui.write("  --take joins or resumes eligible Codex sessions. "
+        ui.write("  On the Hermes host, ./workflow worker view WORKER CARD_ID shows Codex transcripts or completed Copilot responses.")
+        ui.write("  ./workflow worker take WORKER CARD_ID joins or resumes eligible Codex sessions. "
                  "Copilot resumes eligible saved sessions on active cards after dispatch.")
         show_model_plan(home, models, configured, codex, presets, updates)
         if (new_profiles or not saved_codex) and ui.choose(
@@ -1087,7 +1089,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
         else:
             refresh_workflow(root, env, verbose=verbose)
             reconcile_upgrade(root, home, approve_command=approve_command)
-        launcher = install_root_launcher(home)
+        launcher = install_root_launcher(home, script="workflow")
         for script in ROOT_LAUNCHERS[1:]:
             install_root_launcher(home, script=script)
         protect_if_deployed(TEMPLATE, root, home)
@@ -1112,7 +1114,8 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
     if mode == "update":
         ui.write(f"Updated managed workflow files in {home}")
         ui.write("\nIf the project gateway service is running, restart it after active runs finish.")
-        ui.write("  ./setup.sh service restart")
+        command = "./workflow" if launcher else ".hermes-local/kanban-workflow/workflow"
+        ui.write(f"  {command} setup service restart")
     else:
         show_next_steps(settings_file, launcher)
 
@@ -1219,24 +1222,47 @@ def report_init_recovery(root, home, args, interactive):
     ui.progress(f"Fix the reported problem if needed, then run this command to resume setup.\n  {init_command(root, options)}")
 
 
+INSTALL_MODES = {
+    "init": "Initialize or reinstall an isolated Hermes Kanban deployment.",
+    "update": "Run the installed deployment's enabled maintenance.",
+    "check": "Check the installed runtime, project binding, and board.",
+    "uninstall": "Remove managed launchers and disable dispatch while retaining deployment data.",
+}
+
+
+def install_parser(mode=None):
+    parser = argparse.ArgumentParser(prog="./workflow install" + (f" {mode}" if mode else ""),
+                                     description=INSTALL_MODES.get(mode, __doc__), allow_abbrev=False)
+    if mode is None:
+        parser.add_argument("mode", choices=INSTALL_MODES, nargs="?", default="init",
+                            help="initialize or reinstall (default), run maintenance, check readiness, or uninstall")
+    if mode in (None, "init"):
+        parser.add_argument("--workflow-repo", help="GitHub project workflow repository, or empty for local Git")
+        parser.add_argument("--workflow-branch", help="project workflow starting branch (default: main)")
+        parser.add_argument("--enable-field-service-upstream", action="store_true", default=None,
+                            help="enable publication of shareable workflow edits")
+        parser.add_argument("--enable-field-service-downstream", action="store_true", default=None,
+                            help="enable installation of upstream workflow updates")
+        parser.add_argument("--copilot-worker", type=profile_name, action="append", default=[],
+                            help="enable Copilot with its default model for this named profile (repeatable)")
+        parser.add_argument("--worker-model", action="append", nargs=2, metavar=("PROFILE", "MODEL"), default=[],
+                            help="set a named worker model (empty inherits)")
+        parser.add_argument("--worker-effort", action="append", nargs=2, metavar=("PROFILE", "EFFORT"), default=[],
+                            help="set a named worker effort or Fusion tier (empty clears)")
+        parser.add_argument("--non-interactive", action="store_true", help="use defaults for new settings")
+    if mode in (None, "init", "update"):
+        parser.add_argument("--verbose", action="store_true", default=os.environ.get("HERMES_INSTALL_VERBOSE") == "1",
+                            help="show sanitized transfer and installation diagnostics")
+    if mode in (None, "update"):
+        add_upgrade_options(parser)
+    return parser
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("mode", choices=("init", "update", "check", "uninstall"), nargs="?", default="init")
-    parser.add_argument("--workflow-repo", help="GitHub project workflow repository, or empty for local Git")
-    parser.add_argument("--workflow-branch", help="project workflow starting branch (default: main)")
-    parser.add_argument("--enable-field-service-upstream", action="store_true", default=None)
-    parser.add_argument("--enable-field-service-downstream", action="store_true", default=None)
-    parser.add_argument("--copilot-worker", type=profile_name, action="append", default=[],
-                        help="enable Copilot with its default model for this named profile during init (repeatable)")
-    parser.add_argument("--worker-model", action="append", nargs=2, metavar=("PROFILE", "MODEL"), default=[],
-                        help="set a named worker model during init (empty inherits)")
-    parser.add_argument("--worker-effort", action="append", nargs=2, metavar=("PROFILE", "EFFORT"), default=[],
-                        help="set a named worker effort or Fusion tier during init (empty clears)")
-    parser.add_argument("--non-interactive", action="store_true", help="use defaults for new settings")
-    parser.add_argument("--verbose", action="store_true", default=os.environ.get("HERMES_INSTALL_VERBOSE") == "1",
-                        help="show sanitized transfer and installation diagnostics")
-    add_upgrade_options(parser)
     argv = list(sys.argv[1:] if argv is None else argv)
+    if len(argv) == 2 and argv[0] in INSTALL_MODES and argv[1] in ("-h", "--help"):
+        install_parser(argv[0]).parse_args(argv[1:])
+    parser = install_parser()
     # The updater running during the first refresh may still pass its previous positional path.
     if (len(argv) == 2 and argv[0] == "update" and not argv[1].startswith("-")
             and os.environ.get("HERMES_TEMPLATE_UPDATE_COMMIT")):

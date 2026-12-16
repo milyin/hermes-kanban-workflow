@@ -277,7 +277,7 @@ def cron_setup(checkout, system, action):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(prog="./workflow setup", description=__doc__, allow_abbrev=False)
     parser.add_argument("--deployment-root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
     actions = parser.add_subparsers(dest="action", required=True)
     worker = actions.add_parser("worker", help="show or change a profile's named worker")
@@ -297,9 +297,10 @@ def main(argv=None):
     efforts.add_argument("--effort", help="request a reasoning level or a Fusion routing tier")
     efforts.add_argument("--default-effort", action="store_true", help="clear the worker effort override")
     cron = actions.add_parser("cron", help="show or edit the project cron YAML")
-    cron.add_argument("operation", choices=("show", "edit"))
+    cron.add_argument("operation", choices=("show", "edit"), help="print or edit the effective project schedule")
     service = actions.add_parser("service", help="control the project gateway and check native cron readiness")
-    service.add_argument("operation", choices=("enable", "disable", "restart", "status", "run"))
+    service.add_argument("operation", choices=("enable", "disable", "restart", "status", "run"),
+                         help="manage the project gateway service or run it in the foreground")
     args = parser.parse_args(argv)
     try:
         home = deployment_home(args.deployment_root)

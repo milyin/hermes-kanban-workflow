@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import hermes_dashboard
 import install
+import runtime_packages
 import workprompts
 
 
@@ -100,7 +101,8 @@ class ExternalLayoutTest(unittest.TestCase):
             [str(self.template / "workflow" / "session.sh"), "developer", "t_123"],
         ):
             with self.subTest(argv=argv):
-                result = subprocess.run(argv, env={"PATH": os.environ.get("PATH", os.defpath)},
+                result = subprocess.run(argv, env={"PATH": os.environ.get("PATH", os.defpath),
+                                                  "TMPDIR": str(self.parent)},
                                         text=True, capture_output=True)
                 self.assertEqual(1, result.returncode)
                 self.assertTrue(str(python) in result.stderr or "Initialize a Hermes Kanban deployment" in result.stderr)
@@ -177,7 +179,8 @@ class ExternalLayoutTest(unittest.TestCase):
                 self.assertIn("Usage:", result.stderr if code else result.stdout)
                 if len(args) >= 2:
                     output = result.stderr if code else result.stdout
-                    self.assertIn("Usage: ./session.sh <worker> <card-id> [--board <board>] [--take]\n", output)
+                    self.assertIn("Usage: ./session.sh <worker> <card-id> [--board <board>] "
+                                  "[--take [--force] | --forget-copilot]\n", output)
                     self.assertIn("View the live or saved transcript by default.", output)
         command = [script, "--deployment-root", str(self.parent), "developer", "t_123", "--board", "custom"]
         unbound = subprocess.run(command, text=True, capture_output=True)
@@ -185,7 +188,8 @@ class ExternalLayoutTest(unittest.TestCase):
         self.assertIn("Initialize a Hermes Kanban deployment", unbound.stderr)
     def test_shell_runs_plain_hermes_from_installation_root(self):
         self.initialize_external()
-        self.copy_shell_launch_files()
+        runtime_packages.deploy(runtime_packages.prepare(TEMPLATE, self.home))
+        launcher = install.install_root_launcher(self.home, script="workflow")
         user_home = self.parent / "user home"
         user_home.mkdir()
         hermes = self.home / "bin" / "hermes"
@@ -197,9 +201,10 @@ class ExternalLayoutTest(unittest.TestCase):
                 continue
             with self.subTest(shell=shell):
                 launch = subprocess.run(
-                    ["bash", str(self.template / "env.sh")], input="hermes kanban list\nexit\n",
+                    [str(launcher), "shell"], input="hermes kanban list\nexit\n",
                     text=True, capture_output=True, check=True,
-                    env={"HOME": str(user_home), "SHELL": shell, "PATH": os.environ.get("PATH", os.defpath)},
+                    env={"HOME": str(user_home), "SHELL": shell, "TMPDIR": str(self.parent),
+                         "PATH": os.environ.get("PATH", os.defpath)},
                 )
                 self.assertEqual([str(self.parent), str(self.home), "example", "kanban", "list"],
                                  launch.stdout.splitlines())
@@ -216,7 +221,8 @@ class ExternalLayoutTest(unittest.TestCase):
         hermes.chmod(0o700)
         for port in (None, "invalid"):
             with self.subTest(port=port):
-                env = {"HOME": str(user_home), "SHELL": "/bin/bash", "PATH": os.environ.get("PATH", os.defpath)}
+                env = {"HOME": str(user_home), "SHELL": "/bin/bash", "TMPDIR": str(self.parent),
+                       "PATH": os.environ.get("PATH", os.defpath)}
                 if port is not None:
                     env["HERMES_DASHBOARD_PORT"] = port
                 launch = subprocess.run(

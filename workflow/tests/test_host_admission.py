@@ -153,6 +153,19 @@ class HostAdmissionTest(unittest.TestCase):
                     with host_admission.admit_startup():
                         pass
 
+    def test_forced_startup_keeps_the_lease_and_updates_the_cooldown(self):
+        self.metrics.return_value = (0, 100)
+        with host_admission.admit_startup(force=True):
+            with self.assertRaises(host_admission.HostResourcePressure) as refused:
+                with host_admission.admit_startup(force=True):
+                    self.fail("A concurrent forced startup was admitted")
+        self.assertEqual("concurrent_startups", refused.exception.result["failed_threshold"]["metric"])
+        self.metrics.assert_not_called()
+        with self.assertRaises(host_admission.HostResourcePressure) as refused:
+            with host_admission.admit_startup():
+                self.fail("An ordinary startup skipped the cooldown after a forced startup")
+        self.assertEqual("seconds_since_startup", refused.exception.result["failed_threshold"]["metric"])
+
     def test_linux_metrics_ignore_swap_and_report_only_sanitized_numbers(self):
         contents = {"/proc/meminfo": "MemAvailable: 524288 kB\nSwapFree: 0 kB\n",
                     "/proc/pressure/memory": "some avg10=2.50 avg60=4.25 avg300=10.14 total=971\n"}

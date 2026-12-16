@@ -45,7 +45,7 @@ Use `gh issue`, `gh pr`, and `gh api` directly in profiles that previously used 
 
 ## Verify App access after reopening Codex
 
-Give the App access to a disposable private repository. Run these read-only commands inside a fresh managed Codex run. After the app server stops, use `./session.sh developer CARD_ID --take` from the installation directory to reopen the same thread and repeat the commands inside Codex. Repeat after scratch cleanup on the disposable card to verify App access from the recreated directory.
+Give the App access to a disposable private repository. Run these read-only commands inside a fresh managed Codex run. After the app server stops, use `./workflow worker take developer CARD_ID` from the installation directory to reopen the same thread and repeat the commands inside Codex. Repeat after scratch cleanup on the disposable card to verify App access from the recreated directory.
 
 ```sh
 gh api --paginate /installation/repositories --jq '.repositories[].full_name'
@@ -58,7 +58,7 @@ For unattended GitHub commands that require Hermes approval, declare the exact c
 
 ## Draft pull requests
 
-Field Service uses a repository-scoped token from the deployment App to push the workflow installation branch and create or update its pull request. This applies to scheduled maintenance and manual `./update.sh` runs when upstream publication is enabled. Grant the App installation access to the workflow repository with **Contents** and **Pull requests** write permissions. Changes under `.github/workflows/` also require **Workflows** write access. If the App cannot obtain those grants, Field Service stops upstream publication before pushing the branch.
+Field Service uses a repository-scoped token from the deployment App to push the workflow installation branch and create or update its pull request. This applies to scheduled maintenance and manual `./workflow update` runs when upstream publication is enabled. Grant the App installation access to the workflow repository with **Contents** and **Pull requests** write permissions. Changes under `.github/workflows/` also require **Workflows** write access. If the App cannot obtain those grants, Field Service stops upstream publication before pushing the branch.
 When upstream publication is enabled, Field Service also uses the App to push any pending project workflow overrides. Grant the installation **Contents** write access to that checkout's GitHub repository. Field Service can fetch project settings before authentication, and checks the App grants for both pending publications before pushing either branch.
 
 For GitHub publication through the Codex proxy, set `network.enabled: true` and allow `github.com` and `api.github.com` under `network.domains` in the project policy. Git pushes and PR creation use HTTP POST, which the proxy permits on allowed hosts. Codex puts the test commands and results under `## Verification` in each draft and includes the draft URLs in its named links. The launcher checks the open drafts and evidence before review. The Reviewer worker opens each PR and the launcher records the heads verified during review.

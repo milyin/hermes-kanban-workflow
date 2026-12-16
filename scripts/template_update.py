@@ -403,7 +403,7 @@ def verify_runtime_capture(template, home):
         from runtime_sources import capture_runtime
 
         if capture_runtime(template, home, baseline, also_installed=pending) != baseline:
-            raise ValueError("Managed runtime files still have uncaptured changes. Rerun ./update.sh with the "
+            raise ValueError("Managed runtime files still have uncaptured changes. Rerun ./workflow update with the "
                              "updated template before refreshing Hermes.")
 
 

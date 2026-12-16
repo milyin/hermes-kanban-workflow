@@ -221,6 +221,7 @@ class InstallationTranscriptTest(unittest.TestCase):
         self.real_git = shutil.which("git")
         self.env = {
             "PATH": os.pathsep.join((str(self.bin), os.defpath)),
+            "TMPDIR": str(self.area),
             "TRANSCRIPT_CALLS": str(self.calls_file),
             "TRANSCRIPT_PUSHES": str(self.pushes_file),
             "TRANSCRIPT_TEMPLATE_URL": ORIGIN,
@@ -358,8 +359,8 @@ class InstallationTranscriptTest(unittest.TestCase):
             "New workflow profiles use openai-codex. Setup keeps saved provider and model choices.",
             "same-named worker preset (<profile>/worker.yaml)",
             "Codex CLI (codex) and GitHub Copilot CLI (copilot) use their own models and sign-ins.",
-            "./session.sh WORKER CARD_ID shows Codex transcripts or completed Copilot responses.",
-            "--take joins or resumes eligible Codex sessions. "
+            "./workflow worker view WORKER CARD_ID shows Codex transcripts or completed Copilot responses.",
+            "./workflow worker take WORKER CARD_ID joins or resumes eligible Codex sessions. "
             "Copilot resumes eligible saved sessions on active cards after dispatch.",
             "Hermes profile models (provider / model)", "developer — openai-codex / gpt-6.1-terra",
             "Named card workers (CLI / effective model)", "developer — codex / gpt-6.2-sol",

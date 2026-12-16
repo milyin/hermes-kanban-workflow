@@ -22,7 +22,7 @@ class ProjectSetupTest(unittest.TestCase):
         initialize(self.checkout)
         register(self.home, self.checkout)
         deploy(prepare(Path(__file__).resolve().parents[2], self.home))
-        self.launcher = install.install_root_launcher(self.home, script="setup.sh")
+        self.launcher = install.install_root_launcher(self.home, script="workflow")
         python = self.home / "workflow-venv/bin/python"
         python.parent.mkdir(parents=True)
         python.symlink_to(sys.executable)
@@ -32,7 +32,7 @@ class ProjectSetupTest(unittest.TestCase):
         self.cron = self.checkout / "cron.yaml"
 
     def setup_command(self, *args, status=0):
-        result = subprocess.run([self.launcher, *args], cwd=self.root, env=self.env, stdin=subprocess.DEVNULL,
+        result = subprocess.run([self.launcher, "setup", *args], cwd=self.root, env=self.env, stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(status, result.returncode, result.stdout + result.stderr)
         return result

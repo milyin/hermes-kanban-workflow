@@ -197,7 +197,7 @@ def maintain(root, approve_command=None, *, reconcile_from=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="./update.sh", description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(prog="./workflow update", description=__doc__, allow_abbrev=False)
     default_root = Path(__file__).resolve().parents[3]
     parser.add_argument("--deployment-root", "--root", default=default_root, type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--reconcile-from", type=Path, metavar="CHECKOUT",

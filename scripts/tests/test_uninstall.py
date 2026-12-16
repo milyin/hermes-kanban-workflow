@@ -150,7 +150,8 @@ class UninstallTest(unittest.TestCase):
         self.assertIn("Removed update.sh", log)
         self.assertIn("Kept occupied env.sh", log)
         after = self.snapshot()
-        self.assertEqual({"project/update.sh", "project/setup.sh", "project/.hermes-local/kanban-workflow/kanban.py"},
+        self.assertEqual({"project/workflow", "project/update.sh", "project/setup.sh",
+                          "project/.hermes-local/kanban-workflow/kanban.py"},
                          before.keys() - after.keys())
         self.assertEqual({"project/.hermes-local/kanban-workflow/uninstalled"}, after.keys() - before.keys())
         self.assertEqual({"project/.hermes-local/config.yaml"},

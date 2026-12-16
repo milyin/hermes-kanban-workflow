@@ -104,7 +104,7 @@ def _reconcile_command_approvals(root, home, explicit):
         if missing:
             print(f"Local command approval missing for {', '.join(missing)}: {rule}")
         if missing or (uninstalled and rule not in authorized):
-            print(f"  ./update.sh {APPROVE}={shlex.quote(rule)}")
+            print(f"  ./workflow update {APPROVE}={shlex.quote(rule)}")
         if approved:
             print(f"Verified local command approval for {', '.join(approved)}: {rule}")
     report_approval_prerequisites(home, desired)
