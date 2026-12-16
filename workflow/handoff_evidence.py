@@ -63,8 +63,10 @@ def report_instructions(report, role, candidates, *, stacked=False):
     heading = f"## Hermes handoff {report}"
     if role == "reviewer":
         destinations = candidates or {"one linked issue or Wiki page": None}
-        requirement = ("Post a signed review report as a comment on each PR, or on one linked issue or Wiki page "
-                       "for work without a PR. Replace `<verdict>` in the stamp with `approved` or `changes_requested`.")
+        requirement = ("Post a signed report with your findings for the exact candidate as a comment on each PR, "
+                       "or on one linked issue or Wiki page for work without a PR. "
+                       "Replace `<verdict>` in the stamp with `approved` or `changes_requested`. "
+                       "Return `blocked` with the concrete obstacle if review cannot proceed.")
         if candidates:
             requirement += " Review each PR using the exact base and head commits in its stamp."
         if stacked:
