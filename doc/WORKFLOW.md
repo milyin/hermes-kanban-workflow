@@ -52,7 +52,9 @@ If publication or readback fails, retain the draft in the private worker session
 
 The installed role plugin blocks direct native completion, changes requests, review requests, and free-text board writes through its tool hook. The managed launcher uses native transitions after verification. Direct native CLI, dashboard/API, other profiles without the plugin, automated native lifecycle events, and direct database access bypass that hook. Hermes core would need a board-level policy to cover those surfaces. In particular, privileged operators can still force native state changes.
 
-For managed handoffs with linked evidence, release checks require the verified review report and separate operator approval. An open PR's live base commit must still match the commit in the report. If the branch advances, return the PR for fresh review. For a merged PR, closeout checks the reviewed head, target branch, and confirmed landing.
+For open PRs, the launcher reads the destination branch ref in the target repository before and after review. The reviewer checks the comparison between the pinned base and head commits. If the ref moves, preserve the existing report and request a fresh independent review of the new comparison.
+
+Managed release requires the verified review report and separate operator approval. The destination branch ref must be readable and match the report at release verification and again just before merge. GitHub's merge request pins the head commit. The destination can still advance between the final ref read and GitHub processing the merge request. For a merged PR, closeout checks the reviewed head, target branch, and confirmed landing.
 
 Card acceptance belongs to the independent Reviewer. Workflow cards use the native `local-only` contract even when they deliver a PR. Keep the candidate and reviewed head in the worker handoff. Do not treat repository CI as a second board acceptance gate; the Reviewer still checks explicit task requirements. Release and merge policy is separate.
 
