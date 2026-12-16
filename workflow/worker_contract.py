@@ -89,8 +89,14 @@ class WorkerBudget:
 
 
 def result_schema(role):
+    outcome = {
+        "developer": "Use ready for a verified deliverable, including an unchanged draft.",
+        "reviewer": "Use approved or changes_requested for a verdict supported by published review evidence.",
+    }[role]
     return {"type": "object", "additionalProperties": False, "required": ["status", "links", "reason"],
-            "properties": {"status": {"type": "string", "enum": list(STATUSES[role])},
+            "properties": {"status": {"type": "string", "enum": list(STATUSES[role]),
+                                      "description": f"{outcome} Use blocked for a concrete task or execution obstacle. "
+                                                     "The managed runner routes the result."},
                            "links": {"anyOf": [LINK_SCHEMA, {"type": "null"}]},
                            "reason": {"type": ["string", "null"]}}}
 
