@@ -85,10 +85,30 @@ def check_prerequisites(root):
                if not shutil.which(name, path=env.get("PATH"))]
     if sys.version_info < (3, 9):
         missing.append("Python 3.9 or later")
-    if any(importlib.util.find_spec(module) is None for module in ("venv", "ensurepip")):
+    missing_modules = [module for module in ("venv", "ensurepip") if importlib.util.find_spec(module) is None]
+    if missing_modules:
         missing.append("Python venv with pip support (python3-venv on Debian/Ubuntu)")
     if missing:
-        raise RuntimeError("Missing prerequisites: " + ", ".join(missing))
+        instructions = ["Missing prerequisites: " + ", ".join(missing),
+                        "This workflow installer requires an existing Hermes installation."]
+        if "hermes" in missing:
+            instructions.extend((
+                "Hermes was not found on the installation PATH. If already installed, add its bin directory to PATH.",
+                "Otherwise, install Hermes from your normal shell outside the project:",
+                "  curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --non-interactive",
+                "Open a new terminal, then verify: hermes --version",
+            ))
+        if missing_modules:
+            instructions.extend((
+                f"Python {sys.executable} is missing: {', '.join(missing_modules)}. Installing pip alone is insufficient.",
+                "On Debian/Ubuntu (including WSL), install venv support for this Python:",
+                "  sudo apt update",
+                "  sudo apt install python3-venv",
+                "For a non-default Python, install its matching venv package or use Python with ensurepip support.",
+            ))
+        instructions.append("Prerequisite installation instructions: "
+                            "https://github.com/milyin/hermes-kanban-workflow/blob/main/INSTALLATION.md#1-prerequisites")
+        raise RuntimeError("\n".join(instructions))
 
     probe(env, "hermes", "-p", "default", "pm", "install", "--help")
     version = re.search(r"\bcodex-cli (\d+)\.(\d+)\.(\d+)", probe(env, "codex", "--version"))
