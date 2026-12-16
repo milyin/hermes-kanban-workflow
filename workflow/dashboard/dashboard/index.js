@@ -267,6 +267,33 @@
     return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined && field !== ""));
   }
 
+  const progressLabels = {
+    provider_started: "Provider started", assistant_message: "Assistant message",
+    command_completed: "Command completed", file_change: "File change completed",
+    tool_completed: "Tool completed", command_active: "Active command verified",
+    result_received: "Result received",
+  };
+
+  function elapsedTime(seconds) {
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor(seconds / 60) % 60;
+    return hours ? hours + "h " + minutes + "m" : minutes ? minutes + "m " + seconds % 60 + "s" : seconds + "s";
+  }
+
+  function LongRunning({ run, board, card, stop, busy }) {
+    const last = run.last_progress;
+    return h("div", { className: "space-y-2 rounded border p-3 text-sm" },
+      h("p", { className: "font-medium" }, "Long-running · " + elapsedTime(run.elapsed_seconds) + " elapsed"),
+      h("p", null, last
+        ? "Last verified progress · " + progressLabels[last.kind] + " · " +
+          new Date(last.at * 1000).toLocaleTimeString() + " · " + elapsedTime(last.age_seconds) + " ago"
+        : "Waiting for verified progress"),
+      h("p", null, "You can leave the worker running or view the session from the installation directory."),
+      h("code", null, "./session.sh " + card.assignee + " " + card.id + " --board " + board),
+      h("div", null, h("button", { type: "button", className: buttonClass, disabled: busy, onClick: stop },
+        "Stop worker")));
+  }
+
   function CardConfiguration({ card, board, codexDefault, refresh }) {
     const [edit, setEdit] = useState(null);
     const [busy, setBusy] = useState(false);
@@ -318,6 +345,20 @@
       }
     }
 
+    async function stop() {
+      if (!window.confirm("Stop the managed worker for " + card.id + "?")) return;
+      setBusy(true);
+      try {
+        await request(url + "/stop", "POST", { board, run_id: card.long_running.run_id });
+        await refresh();
+        setMessage({ text: "Worker stop requested." });
+      } catch (error) {
+        setMessage({ text: error.message, error: true });
+      } finally {
+        setBusy(false);
+      }
+    }
+
     const links = Object.entries(card.links).flatMap(([kind, urls]) => urls.map((url) =>
       h("li", { key: kind + url }, h("a", { href: url, target: "_blank", rel: "noopener noreferrer",
         className: "underline break-all" }, linkLabels[kind] + " · " + url.replace("https://github.com/", "")))));
@@ -328,6 +369,7 @@
         h("p", { className: "text-sm text-muted-foreground" },
           [card.id, card.status, card.assignee || "Unassigned"].join(" · "))),
       h(CardContent, { className: "space-y-3" },
+        card.long_running && h(LongRunning, { run: card.long_running, board, card, busy, stop }),
         links.length > 0 && h("ul", { className: "space-y-1 text-sm" }, links),
         card.reason && h("div", null, h("p", { className: "text-sm font-medium" }, "Block reason"),
           h("pre", { className: "whitespace-pre-wrap break-words rounded border p-2 text-sm" }, card.reason)),
@@ -582,10 +624,13 @@
     manual: "Manual", scheduled: "Scheduled", worker: "Named worker",
     completed: "Completed", failed: "Failed", interrupted: "Interrupted",
     unavailable: "Outcome unavailable", ready: "Ready for review", approved: "Approved",
-    changes_requested: "Changes requested", blocked: "Blocked",
+    changes_requested: "Changes requested", approve_to_merge: "Approved to merge",
+    approve_to_human_review: "Approved for human review", decline: "Declined", blocked: "Blocked",
     operator_intervened: "Operator intervened", result_format_failure: "Result format failure",
     host_resource_pressure: "Deferred by host resource pressure",
   };
+  const historyOutcomeLabel = (outcome) => Object.hasOwn(historyLabels, outcome)
+    ? historyLabels[outcome] : historyLabels.unavailable;
   const historyLink = "underline";
   const profileRoute = (profile) => "#profile/" + encodeURIComponent(profile);
   const historyRoute = () => /^#profile\/([a-z0-9][a-z0-9_-]{0,63})(?:\/([0-9a-f]{32})\/(report|log))?$/
@@ -611,12 +656,12 @@
             h("p", null, item.profile + " · " + historyLabels[item.kind]),
             h("p", { className: "break-all text-sm" }, "Turn ", h("code", null, item.id)),
             kind === "report" ? h("dl", { className: "text-sm" },
-              h("dt", null, "Outcome"), h("dd", null, historyLabels[item.outcome]),
+              h("dt", null, "Outcome"), h("dd", null, historyOutcomeLabel(item.outcome)),
               h("dt", null, "Started"), h("dd", null, item.started),
               h("dt", null, "Finished"), h("dd", null, item.finished || "No final outcome recorded")) :
               h("pre", { className: "whitespace-pre-wrap text-sm" },
                 item.started + "  Turn started\n" +
-                (item.finished ? item.finished + "  " + historyLabels[item.outcome] : "No final event recorded"))));
+                (item.finished ? item.finished + "  " + historyOutcomeLabel(item.outcome) : "No final event recorded"))));
   }
 
   function historyRows(turns, hours, profile, depth = 0) {
@@ -626,7 +671,7 @@
         return h("li", { key: turn.id, className: "flex flex-wrap gap-x-3 gap-y-1 py-1 text-sm" },
           h("time", { dateTime: turn.started }, turn.started.slice(11, 16) + " " + turn.started.slice(19)),
           h("span", null, historyLabels[turn.kind]),
-          h("span", null, historyLabels[turn.outcome] || "Outcome unavailable"),
+          h("span", null, historyOutcomeLabel(turn.outcome)),
           turn.report ? h("a", { href: route + "/report", className: historyLink }, "Report") : "Report missing",
           turn.log ? h("a", { href: route + "/log", className: historyLink }, "Local log") : "Log missing",
           turn.project_report ? h("a", { href: turn.project_report, className: historyLink,
@@ -684,7 +729,7 @@
       h("button", { className: buttonClass, disabled: busy || !prompt.trim() }, busy ? "Running…" : "Run prompt"),
       error && h("p", { role: "alert" }, error),
       result && h("p", { role: "status", className: "flex flex-wrap gap-3" },
-        historyLabels[result.outcome], h("a", { className: historyLink, href: route + "/report" }, "Turn report"),
+        historyOutcomeLabel(result.outcome), h("a", { className: historyLink, href: route + "/report" }, "Turn report"),
         h("a", { className: historyLink, href: route + "/log" }, "Local event log")));
   }
 

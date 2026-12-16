@@ -329,6 +329,21 @@ class WorkerRunTest(unittest.TestCase):
             self.assertEqual(codex.call_args.kwargs["effort"], "high")
             self.assertEqual(codex.call_args.args[9], worker.DEFAULT_POLICY)
 
+    def test_interrupted_integration_hold_requires_matching_native_result_and_evidence(self):
+        args = SimpleNamespace(run_id=3)
+        evidence = {"verdict": "integration_material", "report": "synthetic"}
+        reason = worker.INTEGRATION_HOLD[evidence["verdict"]]
+        receipt = {"outcome": "blocked", "metadata": {"integration_evidence": evidence}}
+        hold = {"run_id": 3, "kind": "blocked", "payload": {"reason": reason}}
+        report = {"run_id": 3, "kind": "review_evidence_verified", "payload": evidence}
+        card = {"runs": [{"id": 3, "outcome": "blocked"}], "events": [report, hold]}
+        with patch.object(worker, "read_card_data", return_value=card):
+            self.assertTrue(worker.settled_routing(args, receipt))
+            card["events"] = [hold]
+            self.assertFalse(worker.settled_routing(args, receipt))
+            card["events"] = [report, {**hold, "payload": {"reason": "Another blocker"}}]
+            self.assertFalse(worker.settled_routing(args, receipt))
+
     def test_done_restores_the_developer_only_for_this_review_run(self):
         with TemporaryDirectory() as temporary:
             path = Path(temporary) / "board.sqlite"

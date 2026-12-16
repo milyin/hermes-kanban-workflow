@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from pathlib import Path
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -15,6 +16,18 @@ from codex_session import WorkflowError
 from roles import schedule_lock
 from worker_settings import launch_options, read_worker, worker_launch
 from workprompts import initialize, register
+
+
+class ProfileHistoryLabelsTest(unittest.TestCase):
+    def test_dashboard_labels_cover_every_profile_history_outcome(self):
+        dashboard = Path(__file__).resolve().parents[1] / "dashboard/dashboard/index.js"
+        labels = re.search(r"const historyLabels = \{([^}]+)\};", dashboard.read_text())
+        self.assertIsNotNone(labels)
+        mapping = dict(re.findall(r'(\w+): "([^"]+)"', labels[1]))
+        self.assertEqual(set(), profile_history.OUTCOMES - mapping.keys())
+        self.assertEqual("Approved to merge", mapping["approve_to_merge"])
+        self.assertEqual("Approved for human review", mapping["approve_to_human_review"])
+        self.assertEqual("Declined", mapping["decline"])
 
 
 class ProfileControlsTest(unittest.TestCase):

@@ -164,6 +164,69 @@ class HandoffEvidenceTest(unittest.TestCase):
                 with self.assertRaisesRegex(handoff_evidence.EvidencePending, "implementation evidence changed"):
                     worker.verify_issue_delivery(receipt, LINKS, {})
 
+    def test_recover_issue_verdict_with_absent_wiki_and_allow_unpublished_wiki_retry(self):
+        report = "a" * 32
+        stamp = handoff_evidence.marker(report, "approve_to_human_review")
+        comment = {"id": 8, "html_url": f"{ISSUE}#issuecomment-8",
+                   "body": f"## Hermes handoff {report}\n{stamp}\n\nSynthetic verdict."}
+        missing = worker.WorkflowError("fatal: page does not exist in revision")
+        for issues in ([], [ISSUE]):
+            with self.subTest(issues=issues):
+                steps = ([json.dumps([[comment]])] if issues else []) + ["", "b" * 40, missing]
+                with patch.object(handoff_evidence, "command", side_effect=steps) as run:
+                    result = handoff_evidence.published_review(report, {**LINKS, "issues": issues, "wiki_pages": [WIKI]},
+                                                               {}, {}, stacked=False)
+                if issues:
+                    verdict, (reference,) = result
+                    self.assertEqual(("approve_to_human_review", comment["html_url"]), (verdict, reference["url"]))
+                else:
+                    self.assertIsNone(result)
+                self.assertEqual(1, sum(call.args[0][:2] == ["git", "clone"] for call in run.call_args_list))
+
+    def test_wiki_recovery_reads_once_and_rejects_multiple_verdicts_on_one_page(self):
+        report = "a" * 32
+        links = {**LINKS, "issues": [], "wiki_pages": [WIKI]}
+        revision = "b" * 40
+        stamp = handoff_evidence.marker(report, "approve_to_human_review")
+        approved = f"## Hermes handoff {report}\n{stamp}\n\nSynthetic approval."
+        with patch.object(handoff_evidence, "command", side_effect=["", revision, approved]) as run:
+            verdict, (reference,) = handoff_evidence.published_review(report, links, {}, {}, stacked=False)
+        self.assertEqual(("approve_to_human_review", revision), (verdict, reference["revision"]))
+        self.assertEqual(3, run.call_count)
+
+        changes = handoff_evidence.marker(report, "decline")
+        contradicts = f"{approved}\n\n## Hermes handoff {report}\n{changes}\n\nSynthetic changes."
+        with patch.object(handoff_evidence, "command", side_effect=["", revision, contradicts]), \
+                self.assertRaisesRegex(handoff_evidence.EvidencePending, "Multiple published review verdicts"):
+            handoff_evidence.published_review(report, links, {}, {}, stacked=False)
+
+    def test_recover_integration_verdicts_from_the_exact_comparison_stamp(self):
+        url = "https://github.com/example/service/pull/42"
+        report = "a" * 32
+        prior = {"head": "b" * 40, "base_sha": "c" * 40}
+        candidate = {"head": "d" * 40, "base": "main", "base_sha": "e" * 40}
+        integration = {"url": url, "prior": prior}
+        bound = {**candidate, "prior": prior}
+        cases = [
+            ("approve_to_merge", "integration_mechanical", {**bound, "review_verdict": "approve_to_merge"}),
+            ("approve_to_human_review", "integration_mechanical", {**bound, "review_verdict": "approve_to_human_review"}),
+            ("integration_material", "integration_material", bound),
+            ("integration_inconclusive", "integration_inconclusive", bound),
+            (None, "approve_to_merge", candidate),
+            (None, "integration_mechanical", bound),
+        ]
+        for expected, verdict, pin in cases:
+            with self.subTest(expected=expected, verdict=verdict):
+                stamp = handoff_evidence.marker(report, verdict, pin)
+                row = {"id": 8, "html_url": f"{url}#issuecomment-8",
+                       "body": f"## Hermes handoff {report}\n{stamp}\n\nSynthetic comparison."}
+                with patch.object(handoff_evidence, "command", return_value=json.dumps([[row]])) as read:
+                    recovered = handoff_evidence.published_review(
+                        report, LINKS, {url: candidate}, {}, stacked=False, integration=integration,
+                    )
+                self.assertEqual(expected, recovered[0] if recovered else None)
+                read.assert_called_once()
+
     def test_wiki_report_pins_revision_and_ignores_other_sections(self):
         report = "a" * 32
         revision = "f" * 40

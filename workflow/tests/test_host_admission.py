@@ -432,6 +432,7 @@ class HostAdmissionTest(unittest.TestCase):
             stack.enter_context(patch.multiple(
                 worker, require_dispatch=Mock(), card_dir=Mock(return_value=card), signal=Mock(),
                 active_card=Mock(return_value=({"task": {}, "runs": []}, "reviewer")),
+                read_card_data=Mock(return_value={"runs": []}),
                 card_links=Mock(return_value=links), card_scratch_workspace=Mock(return_value=workspace),
                 implementation_handoff=Mock(return_value={"id": 50, "profile": "developer"}),
                 review_receipt=Mock(return_value=heads), review_candidates=lookup, board_command=board_command,

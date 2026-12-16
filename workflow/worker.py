@@ -2,8 +2,7 @@
 """Run the named worker for a dispatched Hermes card or open its saved session."""
 
 import argparse
-from contextlib import ExitStack, closing
-from datetime import datetime, timezone
+from contextlib import ExitStack, closing, contextmanager
 from functools import partial
 from hashlib import sha256
 import json
@@ -30,8 +29,8 @@ from copilot_runner import (LOGIN_TOKEN, copilot_token, discard_copilot_session,
 from github_app import configured
 from github_signature import signing_instructions
 from handoff_evidence import (EvidencePending, FIXTURE_BUSY, INTEGRATION_HOLD, INTEGRATION_RESOLVED, REPORT_PENDING,
-                              STACK_REVIEW_ACCEPTED, integration_context, integration_instructions, report_instructions,
-                              verify_integration_report, verify_reports)
+                              STACK_REVIEW_ACCEPTED, integration_context, integration_instructions, published_review,
+                              report_instructions, verify_integration_report, verify_reports)
 from host_admission import HostResourcePressure, PRESSURE_STATUS, admit_startup, managed_run
 from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, card_dir, emit,
                     defer_worker_start, hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
@@ -44,8 +43,9 @@ from repository import (PR_PATTERN, branch_tip, command, git, github_repo, head_
                         verify_worker_checkout)
 from roles import hold_card, implementation_handoff, last_event, review_target
 from worker_contract import (APPROVE_TO_MERGE, DECLINE, REVIEW_APPROVALS, REVIEW_VERDICTS, ResultFormatFailure,
-                             WorkerBudget, WorkerDeadline, card_links, correct_result, parse_result, replace_card_links,
-                             result_schema, worker_limits)
+                             WorkerBudget, WorkerDeadline, card_links, correct_result, long_running_threshold,
+                             parse_result, replace_card_links, result_schema, worker_limits)
+from worker_progress import ProcessActivity, TurnProgress
 from worker_sandbox import DEFAULT_POLICY, PRIVATE_PATHS, launch_configuration
 from worker_settings import approved_unsafe, launch_options, read_worker, worker_launch
 from workprompts import recorded_repository
@@ -255,7 +255,11 @@ def managed_codex_turn(args, role, directory, run_dir, workspace, lease, model, 
         (directory / COPILOT_HISTORY).unlink(missing_ok=True)
         (directory / COPILOT_RUN).unlink(missing_ok=True)
         client.output_schema = result_schema(role)
+        progress = None
+
         def start(message, *, signing_profile=None):
+            nonlocal progress
+            progress = TurnProgress(budget, ProcessActivity(getattr(client, "provider_pid", None), skip_depth=1))
             try:
                 turn_id = client.start_turn(workspace, model, message, effort=effort, signing_profile=signing_profile,
                                             timeout=budget.remaining(45))
@@ -284,7 +288,7 @@ def managed_codex_turn(args, role, directory, run_dir, workspace, lease, model, 
 
         def response(turn_id):
             try:
-                if wait_for_handoff(client, turn_id, directory, live, budget=budget):
+                if wait_for_handoff(client, turn_id, directory, live, budget=budget, progress=progress):
                     raise OperatorIntervened
             except RpcTimeout:
                 budget.remaining()
@@ -406,24 +410,76 @@ def reconcile_publication(workspace, links, env, budget):
     return sorted(found)
 
 
-def deadline_budget(checkpoint, context, workspace, restarting):
-    absolute, startup, idle = worker_limits()
-    expires = time.time() + absolute
-    if checkpoint:
-        if ((not restarting and checkpoint["context"] != context) or checkpoint["workspace"] is None
-                or checkpoint["workspace"] != workspace_identity(workspace)):
-            raise WorkflowError("Worker settings, named links, or the workspace changed since the saved deadline. "
-                                "Reconcile the checkout and publication before continuing.")
-    if checkpoint and not restarting:
-        if checkpoint["state"] == "cancelled":
-            raise WorkflowError("The continuation was explicitly cancelled. Inspect its saved checkout and session.")
-        expires = min(expires, checkpoint["expires"])
-        if expires <= time.time():
-            raise WorkerDeadline("absolute")
-        if checkpoint["state"] in ("running", "exhausted"):
-            raise WorkflowError("The saved worker has used its one continuation. Inspect the saved checkout and "
-                                "session and reconcile publication before intervening.")
-    return WorkerBudget(expires - time.time(), startup, idle), expires
+def resumable_checkpoint(checkpoint, context, workspace, restarting):
+    if not checkpoint:
+        return False
+    if ((not restarting and checkpoint["context"] != context) or checkpoint["workspace"] is None
+            or checkpoint["workspace"] != workspace_identity(workspace)):
+        raise WorkflowError("Worker settings, named links, or the workspace changed since the saved watchdog stop. "
+                            "Reconcile the checkout and publication before continuing.")
+    if restarting:
+        return True
+    return (checkpoint["state"] in {"timeout", "running"}
+            or checkpoint["state"] == "exhausted" and "expires" in checkpoint and not checkpoint.get("continued"))
+
+
+@contextmanager
+def watchdog_attempt(path, checkpoint, run_id):
+    """Keep an interrupted launch receipt, and roll it back on handled failures."""
+    try:
+        yield
+    except Cancelled:
+        raise
+    except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error, WebSocketException):
+        saved = load(path, {})
+        if saved.get("state") == "running" and saved.get("run_id") == run_id:
+            if checkpoint is None:
+                path.unlink(missing_ok=True)
+            else:
+                save(path, checkpoint)
+        raise
+
+
+def record_worker_cancellation(directory, role, run_dir, run_id, *, workspace=None, implementation_run_id=None):
+    """Retire replayable results while retaining the cancelled evidence for inspection."""
+    deadline = directory / f"{role}-deadline.json"
+    previous = load(deadline, {})
+    if workspace is not None and "workspace" not in previous:
+        previous["workspace"] = workspace_identity(workspace)
+    save(deadline, {**previous, "state": "cancelled", "run_id": run_id,
+                    "implementation_run_id": implementation_run_id})
+    save(run_dir / "worker-cancelled.json", {"run_id": run_id})
+    correction = directory / f"{role}-correction.json"
+    if correction.exists():
+        correction.replace(run_dir / "worker-cancelled-correction.json")
+
+
+@contextmanager
+def cancel_worker_on_stop(directory, role, run_dir, run_id, **kwargs):
+    try:
+        yield
+    except Cancelled:
+        record_worker_cancellation(directory, role, run_dir, run_id, **kwargs)
+        raise
+
+
+def check_worker_stop(run_dir):
+    if (run_dir / "worker-stop.json").exists():
+        raise Cancelled("The operator stopped the managed worker")
+
+
+def progress_recorder(run_dir, run_id, agent):
+    warning = long_running_threshold()
+    started = load(run_dir / "worker-started.json", {}).get("started", int(time.time()))
+    path = run_dir / "worker-progress.json"
+
+    def record(kind):
+        save(path, {"run_id": run_id, "agent": agent, "started": started, "warning_seconds": warning,
+                    "last_progress": {"kind": kind, "at": int(time.time())} if kind else None})
+
+    if not path.exists():
+        record(None)
+    return record
 
 
 def execute(args, role, directory, run_dir, workspace, links, lease, *, restarting=False, expected_review=None,
@@ -433,6 +489,8 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
     checkout = recorded_repository(home)
     settings = read_worker(checkout, args.worker)
     agent, model, prompt, host_mode = worker_preset(args, role, overrides, settings)
+    report_progress = progress_recorder(run_dir, args.run_id, agent)
+    check_stop = partial(check_worker_stop, run_dir)
     try:
         effort, unsafe = launch_options(home, checkout, args.worker, settings, overrides)
     except ValueError as error:
@@ -447,8 +505,11 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         environment.setdefault("CODEX_HOME", str(home / "codex"))
     if agent == "copilot" and not unsafe:
         environment = isolated_environment(environment, github=False)
-    with (codex_environment(environment, home, require_app=use_app, repository=repository) as env,
+    with (cancel_worker_on_stop(directory, role, run_dir, args.run_id, workspace=workspace,
+                                implementation_run_id=implementation_run_id),
+          codex_environment(environment, home, require_app=use_app, repository=repository) as env,
           ExitStack() as run_context):
+        check_stop()
         reviewed = review_candidates(links, env) if role == "reviewer" else {}
         if any(reviewed.get(url, {}).get(field) != value
                for url, pin in (expected_review or {}).items() for field, value in pin.items() if value is not None):
@@ -475,16 +536,18 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         report_path = directory / f"{role}-report.json"
         deadline_path = directory / f"{role}-deadline.json"
         continuation = load(correction_path)
+        checkpoint = load(deadline_path)
+        prior_report = load(report_path, {})
+        prior_scope = prior_report.get("scope", {})
         if role == "reviewer":
-            prior_scope = load(report_path, {}).get("scope", {})
-            candidate_changed = (prior_scope.get("links") == links
-                                 and prior_scope.get("implementation_run_id") == implementation_run_id
-                                 and prior_scope.get("candidates") != reviewed)
-            if candidate_changed:
-                # The delivered head and target still match, but the live base commit
-                # moved. Keep old evidence and start an independent review of the new diff.
+            review_changed = bool(prior_scope and (
+                prior_scope.get("candidates") != reviewed or prior_scope.get("links") != links
+                or prior_scope.get("implementation_run_id") != implementation_run_id))
+            if review_changed:
+                # Prior publication and conversation remain tied to their delivery.
                 retire_review_checkpoint(directory, correction_path, continuation or {})
                 deadline_path.unlink(missing_ok=True)
+                checkpoint = None
                 continuation = None
                 thread = None
             elif (continuation is not None and type(implementation_run_id) is int
@@ -493,6 +556,12 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                 thread = None
         if role == "reviewer" and thread and thread.get("superseded_for_review"):
             thread = None
+        if (checkpoint or {}).get("state") == "cancelled":
+            if not restarting:
+                raise WorkflowError("The continuation was explicitly cancelled. Inspect its saved checkout and session.")
+            continuation = None
+            report_path.unlink(missing_ok=True)
+            prior_report = {}
         completed = continuation is not None and "response" in continuation
         original_links = links
         if completed:
@@ -524,26 +593,61 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                                    "agent": agent, "host_mode": host_mode})
 
         def save_corrected_response(response):
+            check_stop()
             save_correction({"response": response.decode("utf-8") if isinstance(response, bytes) else response,
                              "links": original_links})
 
         recovery_context = [context, use_app, repository]
-        checkpoint = load(deadline_path)
         if (checkpoint and role == "reviewer" and type(implementation_run_id) is int
                 and type(checkpoint.get("implementation_run_id")) is int
                 and checkpoint["implementation_run_id"] < implementation_run_id):
             deadline_path.unlink()
             checkpoint = None
+        run_context.enter_context(watchdog_attempt(deadline_path, checkpoint, args.run_id))
+        check_stop()
+
+        def record_progress(kind):
+            report_progress(kind)
+            if role == "reviewer" and kind in {"provider_started", "result_received"}:
+                saved_report = load(report_path)
+                if not saved_report.get("attempted"):
+                    save(report_path, {**saved_report, "attempted": True})
+
+        recovered_review = None
+        previous_attempt = ((checkpoint or {}).get("state") in {"running", "timeout", "exhausted"}
+                            or prior_report.get("attempted"))
+        if (not completed and role == "reviewer" and not restarting and prior_report.get("report") == report
+                and previous_attempt):
+            recovered_review = published_review(report, original_links, reviewed, env, stacked=stacked,
+                                                integration=integration if compare_integration else None)
+            if recovered_review:
+                verdict, _references = recovered_review
+                reason = STACK_REVIEW_ACCEPTED if verdict == "stack_accepted" else INTEGRATION_HOLD.get(verdict)
+                result = {"status": "blocked" if reason else verdict, "links": None, "reason": reason}
+                raw = json.dumps(result)
+                completed = True
         if completed:
             if agent == "copilot":
                 previous = load(directory / COPILOT_RUN, {})
                 save(directory / COPILOT_RUN, {**previous, "run_id": args.run_id, "host_mode": host_mode})
         else:
-            budget, expires = deadline_budget(checkpoint, recovery_context, workspace, restarting)
-            recovering = checkpoint is not None and (restarting or checkpoint["state"] == "timeout")
+            recovering = resumable_checkpoint(checkpoint, recovery_context, workspace, restarting)
+            if checkpoint and not restarting and (
+                    checkpoint.get("continued") and recovering
+                    or checkpoint["state"] == "exhausted" and not recovering):
+                raise WorkflowError("The saved worker has used its one continuation. Inspect the saved checkout and "
+                                    "session and reconcile publication before intervening.")
+            budget = WorkerBudget(*worker_limits(), report=record_progress, check_stop=check_stop)
             continuing = bool(checkpoint and not restarting and (recovering or checkpoint.get("continued")))
             history = directory / COPILOT_HISTORY
             session = checkpoint.get("session_id") if recovering and not restarting else None
+            if recovering and not restarting and checkpoint["state"] == "running":
+                saved = thread if agent == "codex" else load(directory / COPILOT_RUN, {})
+                if saved and saved.get("run_id") == checkpoint.get("run_id"):
+                    if agent == "codex":
+                        session = saved["thread_id"]
+                    elif read_history(history, UUID(saved["session_id"])) is not None:
+                        session = saved["session_id"]
             copilot_id = ((continuation or {}).get("session_id") or session) if agent == "copilot" else None
             session_id = UUID(copilot_id) if copilot_id else uuid4()
             if recovering and session and agent == "codex" and (thread or {}).get("thread_id") != session:
@@ -559,7 +663,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                 })
 
             def save_deadline(state, saved_session=None):
-                save(deadline_path, {"state": state, "context": recovery_context, "expires": expires,
+                save(deadline_path, {"state": state, "context": recovery_context, "run_id": args.run_id,
                                      "workspace": workspace_identity(workspace), "continued": continuing,
                                      "implementation_run_id": implementation_run_id, "session_id": saved_session})
 
@@ -573,10 +677,9 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                     "Reuse any existing publication. If the handoff is already complete, return its result without "
                     "repeating writes. Block with a specific reason if you cannot establish what was published."
                 )
-            if checkpoint:
-                save_deadline("running", session)
             try:
                 finish_admission = run_context.enter_context(managed_run(home))
+                save_deadline("running", session)
                 if agent == "copilot":
                     if model.lower() == "fusion":
                         tier = f"requested routing tier {effort}" if effort else "the default routing tier"
@@ -597,14 +700,12 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                                              continuation=continuation, save_correction=save_correction,
                                              save_corrected_response=save_corrected_response)
             except HostResourcePressure:
-                if recovering and load(correction_path) == continuation:
+                if checkpoint and load(correction_path) == continuation:
                     save(deadline_path, checkpoint)
                 elif correction_path.exists():
                     save_deadline("deferred")
-                raise
-            except Cancelled:
-                if checkpoint:
-                    save_deadline("cancelled")
+                else:
+                    deadline_path.unlink(missing_ok=True)
                 raise
             except WorkerDeadline as error:
                 saved = saved_thread(directory) if agent == "codex" else load(directory / COPILOT_RUN, {})
@@ -616,19 +717,18 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                         saved_session = str(session_id)
                 if load(correction_path, {}).get("pending") and not saved_session:
                     continuing = True
-                can_continue = not continuing and time.time() < expires and error.kind != "absolute"
+                can_continue = not continuing
                 save_deadline("timeout" if can_continue else "exhausted", saved_session)
                 preserved = "Checkout and saved session retained." if saved_session else "Checkout retained."
-                expiry = datetime.fromtimestamp(expires, tz=timezone.utc).isoformat(timespec="seconds")
-                resume = (f" Requeue the same card with the same worker before {expiry} to continue."
+                resume = (" Requeue the same card with the same worker to continue."
                           if can_continue else " Inspect the preserved work and reconcile publication before intervening.")
                 return {"status": "blocked", "reason": f"{error} {preserved}{resume}", "deadline": error.kind,
-                        "continuation_available": can_continue, "deadline_expires_at": expiry}, {}
+                        "continuation_available": can_continue}, {}
             if result["status"] == "operator_intervened":
                 deadline_path.unlink(missing_ok=True)
                 return result, {}
-            deadline_path.unlink(missing_ok=True)
-        (run_dir / "worker-response.json").write_bytes(raw if isinstance(raw, bytes) else raw.encode("utf-8"))
+        record_progress("result_received")
+        write_file(run_dir / "worker-response.json", raw.decode("utf-8") if isinstance(raw, bytes) else raw)
 
         current = result["links"] or links
         metadata = {}
@@ -637,6 +737,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             raise EvidencePending("Approve to merge requires a pull request. Record a verdict for the linked deliverable.")
         interim_stack = (role == "reviewer" and stacked and status == "blocked" and reviewed
                          and result["reason"].startswith(STACK_REVIEW_ACCEPTED))
+        check_stop()
         comparison = None
         if compare_integration:
             comparison = ("integration_mechanical" if status in REVIEW_APPROVALS else
@@ -646,7 +747,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                 raise EvidencePending("Record the release integration comparison before routing changes")
             if comparison == "integration_mechanical" and not integration["prior"].get("base_sha"):
                 raise EvidencePending("A mechanical conclusion requires a previously reviewed base commit")
-        if not completed and (status in REVIEW_VERDICTS or interim_stack or comparison
+        if (not completed or recovered_review) and (status in REVIEW_VERDICTS or interim_stack or comparison
                               or status == "ready" and not current["pull_requests"]):
             # Retry a readback or a missed transition without repeating publication or making a new verdict.
             save_corrected_response(raw)
@@ -683,6 +784,8 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                 siblings = {key: value for key, value in reviewed.items() if key != url}
                 if status in REVIEW_APPROVALS and siblings:
                     references.extend(verify_reports(report, verdict, links, siblings, env))
+            elif recovered_review:
+                references = recovered_review[1]
             else:
                 references = verify_reports(report, verdict, links, reviewed, env)
             if review_candidates(links, env) != reviewed:
@@ -694,6 +797,8 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                 metadata["review_evidence"]["delivery"] = issue_delivery
             if status in REVIEW_APPROVALS:
                 metadata["approved_prs"] = {url: candidate["head"] for url, candidate in reviewed.items()}
+        check_stop()
+        deadline_path.unlink(missing_ok=True)
         if not completed and result["status"] in SUCCESSFUL_HANDOFFS:
             finish_admission()
         return result, metadata
@@ -735,9 +840,10 @@ def pending_candidate(card, show):
     for run in sorted(show["runs"], key=lambda item: item["id"], reverse=True):
         if run.get("outcome") in {"review", "review_requested"}:
             break
-        if run["id"] in superseded:
+        run_dir = card / "runs" / str(run["id"])
+        if run["id"] in superseded or (run_dir / "worker-cancelled.json").exists():
             continue
-        if candidate := load(card / "runs" / str(run["id"]) / "worker-candidate.json"):
+        if candidate := load(run_dir / "worker-candidate.json"):
             return candidate
     return None
 
@@ -806,8 +912,10 @@ def recover_candidate(args, show, workspace, links, candidate, run_dir):
     previous = max((run["id"] for run in show["runs"] if run["id"] < args.run_id), default=None)
     queued = next((event["payload"] for event in reversed(show["events"])
                    if event["kind"] == "worker_handoff_recovery"), {})
-    if (queued.get("after_run"), queued.get("source_run"), queued.get("worker"), queued.get("pull_requests")) != (
-            previous, source, args.worker, candidate["pull_requests"]):
+    same_claim = (source, candidate["worker"]) == (args.run_id, args.worker)
+    if not same_claim and (
+            queued.get("after_run"), queued.get("source_run"), queued.get("worker"), queued.get("pull_requests")
+    ) != (previous, source, args.worker, candidate["pull_requests"]):
         raise WorkflowError(f"Run {source} has a verified publication awaiting handoff. "
                             f"Use {recovery_instruction(args, candidate)} after this claim settles.")
     result = candidate["result"]
@@ -851,14 +959,20 @@ def board_command(args, *argv):
     return command(["hermes", "kanban", "--board", args.board, *argv], env=hermes_env())
 
 
+def routed_run(show, run_id, outcome):
+    return any(run["id"] == run_id and run.get("outcome") == outcome for run in show["runs"])
+
+
 def restore_implementer(args, implementer, *, completed):
     expected = {"done": "completed"} if completed else {"blocked": "blocked", "triage": "block_loop_detected"}
     with closing(sqlite3.connect(references_db(args).resolve().as_uri() + "?mode=rw", uri=True, timeout=5)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        task = db.execute("SELECT status FROM tasks WHERE id = ?", (args.card,)).fetchone()
+        task = db.execute("SELECT status, assignee, current_run_id FROM tasks WHERE id = ?", (args.card,)).fetchone()
         status = task[0] if task else None
         relevant = db.execute("SELECT run_id FROM task_events WHERE task_id = ? AND kind = ? ORDER BY id DESC LIMIT 1",
                               (args.card, expected.get(status))).fetchone()
+        if implementer and relevant == (args.run_id,) and task == (status, implementer, None):
+            return
         if not implementer or relevant != (args.run_id,) or db.execute(
             "UPDATE tasks SET assignee = ? WHERE id = ? AND status = ? AND assignee = ? AND current_run_id IS NULL",
             (implementer, args.card, status, args.worker),
@@ -941,6 +1055,27 @@ def route(args, show, role, result, metadata):
             restore_implementer(args, implementation_handoff(show)["profile"], completed=False)
 
 
+def settled_routing(args, receipt):
+    show = read_card_data(args)
+    outcome = receipt["outcome"]
+    if not routed_run(show, args.run_id, outcome):
+        return False
+    if outcome == "blocked":
+        metadata = receipt["metadata"]
+        comparison = metadata.get("integration_evidence")
+        evidence = comparison or metadata.get("review_evidence") or {}
+        reason = INTEGRATION_HOLD[evidence["verdict"]] if comparison else STACK_REVIEW_ACCEPTED
+        events = [event for event in show["events"] if event["run_id"] == args.run_id]
+        if (not any(event["kind"] in {"blocked", "block_loop_detected"} and
+                    (event.get("payload") or {}).get("reason") == reason for event in events)
+                or not any(event["kind"] == "review_evidence_verified" and event.get("payload") == evidence
+                           for event in events)):
+            return False
+    if outcome == "completed":
+        restore_implementer(args, receipt["implementer"], completed=True)
+    return True
+
+
 def cancel_run(_number, _frame):
     raise Cancelled("The Kanban worker run was stopped")
 
@@ -955,6 +1090,7 @@ def run(args):
 
     started_path = run_dir / "worker-started.json"
     result_path = run_dir / "worker-result.json"
+    routing_path = run_dir / "worker-routing.json"
 
     def record_outcome(started, result):
         try:
@@ -969,19 +1105,23 @@ def run(args):
     with lock(card / "run.lock", blocking=False) as lease:
         if lease is None:
             raise WorkflowError("The card already has an active worker or operator session")
-        if prior := load(started_path):
-            if prior["worker"] != args.worker:
+        started = load(started_path)
+        if started:
+            if started["worker"] != args.worker:
                 raise WorkflowError("This dispatch belongs to a different worker")
-            if (saved := load(result_path)) is not None:
-                record_outcome(prior, saved)
+            saved = load(result_path)
+            routing = load(routing_path)
+            if routing and saved != routing["result"] and settled_routing(args, routing):
+                saved = routing["result"]
+                save(result_path, saved)
+            if saved is not None:
+                record_outcome(started, saved)
                 return emit(saved)
-            raise WorkflowError("The named worker exited without a routing receipt. Inspect the saved run before retrying.")
         show, role = active_card(args)
         correction_path = directory / f"{role}-correction.json"
-        if result_path.exists():
-            raise WorkflowError("The worker already returned a result for this dispatch. Check the card routing.")
-        started = {"worker": args.worker, "started": int(time.time())}
-        save(started_path, started)
+        if started is None:
+            started = {"worker": args.worker, "started": int(time.time())}
+            save(started_path, started)
         try:
             begin(home, started["worker"], "worker", history_key, now=started["started"])
         except (OSError, ValueError, sqlite3.Error):
@@ -990,12 +1130,13 @@ def run(args):
         signal.signal(signal.SIGTERM, cancel_run)
         signal.signal(signal.SIGINT, cancel_run)
         executed = False
+        workspace = None
+        implementation = {}
         try:
             checkpoint = load(correction_path, {})
             handoff = checkpoint.get("handoff")
             # A process can exit after the board commits routing but before local cleanup.
-            if handoff and any(run["id"] == handoff["run_id"] and run.get("outcome") == handoff["outcome"]
-                               for run in show["runs"]):
+            if handoff and routed_run(show, handoff["run_id"], handoff["outcome"]):
                 correction_path.unlink()
                 if handoff["outcome"] != "blocked":
                     (directory / f"{role}-report.json").unlink(missing_ok=True)
@@ -1044,31 +1185,54 @@ def run(args):
                 (directory / "live.json").unlink(missing_ok=True)
         clear_correction = False
         routed = False
+        routing = None
         try:
-            if result["status"] in SUCCESSFUL_HANDOFFS:
-                update_links(args, links, result["links"] or links,
-                             verified_pr_urls=[pr["pr_url"] for pr in metadata.get("pull_requests", [])],
-                             work=load(run_dir / "worker-work.json") if result["status"] == "ready" else None)
-            else:
-                active_card(args)
-            checkpoint = load(correction_path, {}) if executed else {}
-            if "response" in checkpoint:
-                # Bind checkpoint retirement to the native transition for this attempt.
-                save(correction_path, {**checkpoint, "handoff": {
-                    "run_id": args.run_id, "outcome": HANDOFF_OUTCOMES[result["status"]],
-                }})
-            route(args, show, role, result, metadata)
-            routed = True
-            clear_correction = "response" in checkpoint
+            with lock(run_dir / "worker-routing.lock"):
+                try:
+                    check_worker_stop(run_dir)
+                except Cancelled as error:
+                    result, metadata = {"status": "blocked", "reason": str(error), "cancelled": True}, {}
+                if result.get("cancelled") and not (run_dir / "worker-cancelled.json").exists():
+                    record_worker_cancellation(directory, role, run_dir, args.run_id, workspace=workspace,
+                                               implementation_run_id=implementation.get("id"))
+                if result["status"] in SUCCESSFUL_HANDOFFS:
+                    update_links(args, links, result["links"] or links,
+                                 verified_pr_urls=[pr["pr_url"] for pr in metadata.get("pull_requests", [])],
+                                 work=load(run_dir / "worker-work.json") if result["status"] == "ready" else None)
+                else:
+                    active_card(args)
+                checkpoint = load(correction_path, {}) if executed and not result.get("cancelled") else {}
+                evidence = metadata.get("review_evidence")
+                if result["status"] in SUCCESSFUL_HANDOFFS or evidence:
+                    routing = {
+                        "result": result, "metadata": metadata, "outcome": HANDOFF_OUTCOMES[result["status"]],
+                        "implementer": implementation_handoff(show).get("profile") if role == "reviewer" else None,
+                    }
+                    save(routing_path, routing)
+                if "response" in checkpoint:
+                    # Bind checkpoint retirement to the native transition for this attempt.
+                    save(correction_path, {**checkpoint, "handoff": {
+                        "run_id": args.run_id, "outcome": HANDOFF_OUTCOMES[result["status"]],
+                    }})
+                route(args, show, role, result, metadata)
+                routed = True
+                clear_correction = "response" in checkpoint
         except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error) as error:
-            reason = str(error)
-            if (candidate := load(run_dir / "worker-candidate.json")) is not None:
-                reason += (f". A verified publication is saved for run {args.run_id}. "
-                           f"After the card settles, use {recovery_instruction(args, candidate)}.")
-            if result["status"] == "result_format_failure" or "deadline" in result or result.get("cancelled"):
-                result["reason"] += f" Card routing failed: {reason}"
+            try:
+                routed = routing is not None and settled_routing(args, routing)
+            except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error):
+                routed = False
+            if routed:
+                clear_correction = "response" in checkpoint
             else:
-                result = {"status": "blocked", "reason": reason}
+                reason = str(error)
+                if (candidate := load(run_dir / "worker-candidate.json")) is not None:
+                    reason += (f". A verified publication is saved for run {args.run_id}. "
+                               f"After the card settles, use {recovery_instruction(args, candidate)}.")
+                if result["status"] == "result_format_failure" or "deadline" in result or result.get("cancelled"):
+                    result["reason"] += f" Card routing failed: {reason}"
+                else:
+                    result = {"status": "blocked", "reason": reason}
         save(result_path, result)
         if clear_correction:
             try:

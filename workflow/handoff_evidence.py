@@ -8,7 +8,7 @@ from urllib.parse import unquote
 
 from codex_session import WorkflowError
 from repository import command
-from worker_contract import REVIEW_VERDICTS
+from worker_contract import APPROVE_TO_MERGE, DECLINE, REVIEW_APPROVALS, REVIEW_VERDICTS
 
 
 INTEGRATION_HOLD = {
@@ -103,21 +103,29 @@ def section(text, report, stamp):
     return None
 
 
-def comment_reports(url, report, stamp, env):
+def comments(url, env):
     repository, _kind, number = url.removeprefix("https://github.com/").rsplit("/", 2)
     result = command(["gh", "api", "--paginate", "--slurp",
                       f"repos/{repository}/issues/{number}/comments"], env=env)
     for page in json.loads(result):
-        for comment in page:
-            if digest := section(comment.get("body") or "", report, stamp):
-                expected = f"{url}#issuecomment-{comment['id']}"
-                if comment["html_url"].casefold() != expected.casefold():
-                    raise EvidencePending("GitHub returned a comment on a different linked source")
-                yield {"url": expected, "sha256": digest,
-                       "published_at": comment.get("updated_at") or comment.get("created_at")}
+        yield from page
 
 
-def wiki_reports(url, report, stamp, env):
+def comment_reference(url, comment, digest):
+    expected = f"{url}#issuecomment-{comment['id']}"
+    if comment["html_url"].casefold() != expected.casefold():
+        raise EvidencePending("GitHub returned a comment on a different linked source")
+    return {"url": expected, "sha256": digest}
+
+
+def comment_reports(url, report, stamp, env):
+    for comment in comments(url, env):
+        if digest := section(comment.get("body") or "", report, stamp):
+            yield {**comment_reference(url, comment, digest),
+                   "published_at": comment.get("updated_at") or comment.get("created_at")}
+
+
+def wiki_page(url, env):
     repository, _, slug = url.removeprefix("https://github.com/").partition("/wiki")
     page = unquote(slug.removeprefix("/")) or "Home"
     if "/" in page or "\\" in page or any(ord(char) < 32 for char in page) or page in {".", ".."}:
@@ -127,8 +135,17 @@ def wiki_reports(url, report, stamp, env):
                  f"https://github.com/{repository}.wiki.git", directory], env=env)
         revision = command(["git", "rev-parse", "HEAD"], cwd=directory, env=env)
         text = command(["git", "show", f"{revision}:{page}.md"], cwd=directory, env=env)
+    return text, revision
+
+
+def wiki_reference(url, report, revision, digest):
+    return {"url": f"{url}#hermes-handoff-{report}", "sha256": digest, "revision": revision}
+
+
+def wiki_reports(url, report, stamp, env):
+    text, revision = wiki_page(url, env)
     if digest := section(text, report, stamp):
-        yield {"url": f"{url}#hermes-handoff-{report}", "sha256": digest, "revision": revision}
+        yield wiki_reference(url, report, revision, digest)
 
 
 def verify_reports(report, status, links, candidates, env):
@@ -168,3 +185,52 @@ def verify_integration_report(report, verdict, integration, candidate, env, *, r
         raise EvidencePending("GitHub did not return the integration report publication time")
     return {"report": report, "verdict": verdict, "prior": prior, **decision,
             "reference": {**ref, "candidate": candidate}}
+
+
+def published_review(report, links, candidates, env, *, stacked, integration=None):
+    """Recover a complete, unambiguous verdict published before a worker result."""
+    destinations = candidates or dict.fromkeys([*links["issues"], *links["wiki_pages"]])
+    verdicts = (*REVIEW_VERDICTS, "stack_accepted") if stacked else REVIEW_VERDICTS
+    found = {}
+    for url, candidate in destinations.items():
+        stamps = {verdict: marker(report, verdict, candidate) for verdict in verdicts
+                  if verdict != APPROVE_TO_MERGE or candidate}
+        if integration and url == integration["url"]:
+            bound = {**candidate, "prior": integration["prior"]}
+            stamps.update({verdict: marker(report, "integration_mechanical", {**bound, "review_verdict": verdict})
+                           for verdict in REVIEW_APPROVALS})
+            stamps.update({verdict: marker(report, verdict, bound) for verdict in INTEGRATION_HOLD})
+            if len(candidates) == 1:
+                stamps.pop(DECLINE, None)
+        matches = []
+        try:
+            if url in links["wiki_pages"]:
+                text, revision = wiki_page(url, env)
+                for verdict, stamp in stamps.items():
+                    if digest := section(text, report, stamp):
+                        matches.append((verdict, wiki_reference(url, report, revision, digest)))
+            else:
+                for comment in comments(url, env):
+                    for verdict, stamp in stamps.items():
+                        if digest := section(comment.get("body") or "", report, stamp):
+                            matches.append((verdict, comment_reference(url, comment, digest)))
+        except EvidencePending:
+            raise
+        except (WorkflowError, OSError, ValueError, KeyError) as error:
+            if candidate:
+                raise EvidencePending(f"Could not read back the report on {url}. {error}") from error
+            continue
+        if len(matches) > 1:
+            raise EvidencePending(f"Multiple published review verdicts on {url} match this handoff")
+        if matches:
+            verdict, reference = matches[0]
+            found.setdefault(verdict, []).append({
+                "source": url, **reference, **({"candidate": candidate} if candidate else {}),
+            })
+    if len(found) > 1:
+        raise EvidencePending("Published verdicts disagree across the reviewed candidates")
+    if found:
+        verdict, references = next(iter(found.items()))
+        if verdict in INTEGRATION_HOLD or not candidates or len(references) == len(candidates):
+            return verdict, references
+    return None
