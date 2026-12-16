@@ -530,10 +530,10 @@ while True:
                            role="developer", session_id=session_id, history=history)
             with self.assertRaisesRegex(WorkerDeadline, "idle deadline"):
                 copilot_runner.run_copilot(self.workspace, "task", "model", self.run_dir, lease,
-                                           budget=WorkerBudget(8, 4, 0.1), **options)
+                                           budget=WorkerBudget(4, 0.1), **options)
             self.assertEqual("terminated", stopped.read_text())
             result, _ = copilot_runner.run_copilot(self.workspace, "resume", "model", self.run_dir, lease,
-                                                   budget=WorkerBudget(8, 4, 2), resume_saved=True, **options)
+                                                   budget=WorkerBudget(4, 2), resume_saved=True, **options)
             self.assertEqual("Resumed", result["reason"])
             self.assertEqual([], list(self.run_dir.glob("copilot-*")))
 

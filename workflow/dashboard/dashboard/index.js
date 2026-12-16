@@ -267,6 +267,33 @@
     return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined && field !== ""));
   }
 
+  const progressLabels = {
+    provider_started: "Provider started", assistant_message: "Assistant message",
+    command_completed: "Command completed", file_change: "File change completed",
+    tool_completed: "Tool completed", command_active: "Active command verified",
+    result_received: "Result received",
+  };
+
+  function elapsedTime(seconds) {
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor(seconds / 60) % 60;
+    return hours ? hours + "h " + minutes + "m" : minutes ? minutes + "m " + seconds % 60 + "s" : seconds + "s";
+  }
+
+  function LongRunning({ run, board, card, stop, busy }) {
+    const last = run.last_progress;
+    return h("div", { className: "space-y-2 rounded border p-3 text-sm" },
+      h("p", { className: "font-medium" }, "Long-running · " + elapsedTime(run.elapsed_seconds) + " elapsed"),
+      h("p", null, last
+        ? "Last verified progress · " + progressLabels[last.kind] + " · " +
+          new Date(last.at * 1000).toLocaleTimeString() + " · " + elapsedTime(last.age_seconds) + " ago"
+        : "Waiting for verified progress"),
+      h("p", null, "You can leave the worker running or view the session from the installation directory."),
+      h("code", null, "./session.sh " + card.assignee + " " + card.id + " --board " + board),
+      h("div", null, h("button", { type: "button", className: buttonClass, disabled: busy, onClick: stop },
+        "Stop worker")));
+  }
+
   function CardConfiguration({ card, board, codexDefault, refresh }) {
     const [edit, setEdit] = useState(null);
     const [busy, setBusy] = useState(false);
@@ -318,6 +345,20 @@
       }
     }
 
+    async function stop() {
+      if (!window.confirm("Stop the managed worker for " + card.id + "?")) return;
+      setBusy(true);
+      try {
+        await request(url + "/stop", "POST", { board, run_id: card.long_running.run_id });
+        await refresh();
+        setMessage({ text: "Worker stop requested." });
+      } catch (error) {
+        setMessage({ text: error.message, error: true });
+      } finally {
+        setBusy(false);
+      }
+    }
+
     const links = Object.entries(card.links).flatMap(([kind, urls]) => urls.map((url) =>
       h("li", { key: kind + url }, h("a", { href: url, target: "_blank", rel: "noopener noreferrer",
         className: "underline break-all" }, linkLabels[kind] + " · " + url.replace("https://github.com/", "")))));
@@ -328,6 +369,7 @@
         h("p", { className: "text-sm text-muted-foreground" },
           [card.id, card.status, card.assignee || "Unassigned"].join(" · "))),
       h(CardContent, { className: "space-y-3" },
+        card.long_running && h(LongRunning, { run: card.long_running, board, card, busy, stop }),
         links.length > 0 && h("ul", { className: "space-y-1 text-sm" }, links),
         card.reason && h("div", null, h("p", { className: "text-sm font-medium" }, "Block reason"),
           h("pre", { className: "whitespace-pre-wrap break-words rounded border p-2 text-sm" }, card.reason)),

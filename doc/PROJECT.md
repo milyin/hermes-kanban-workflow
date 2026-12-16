@@ -272,25 +272,29 @@ project presets on dispatch.
 · [Copilot SDK model and routing metadata](https://github.com/microsoft/copilot-sdk/blob/main/docs/features/session-persistence.md)
 · [Hermes reasoning configuration](https://hermesagent.com/docs/user-guide/configuration)
 
-#### Managed worker deadlines
+#### Managed worker watchdogs and the Long-running warning
 
 Set these integer values in the environment of the gateway that launches the profile. Both managed runners read them on dispatch.
 
-| Environment variable | Default | Range | What it bounds |
+| Environment variable | Default | Range | Behavior |
 | --- | ---: | ---: | --- |
-| `HERMES_KANBAN_WORKER_STARTUP_SECONDS` | 120 | 10–300 | Provider startup and turn launch. Individual socket, RPC and CLI prerequisite checks also have shorter limits. |
-| `HERMES_KANBAN_WORKER_IDLE_SECONDS` | 600 | 30–1,800 | Time since the current turn started or last reported progress. A quiet command or model request can reach this deadline. |
-| `HERMES_KANBAN_WORKER_ABSOLUTE_SECONDS` | 2,400 | 60–7,200 | Wall time from the first provider dispatch, including result corrections, any pause before requeue, and the same-card continuation. |
+| `HERMES_KANBAN_WORKER_STARTUP_SECONDS` | 120 | 10–300 | Time to start the provider and launch each turn. Individual socket, RPC, and CLI prerequisite checks also have shorter limits. |
+| `HERMES_KANBAN_WORKER_IDLE_SECONDS` | 600 | 30–1,800 | Time since the turn started or last verified progress. |
+| `HERMES_KANBAN_WORKER_LONG_RUNNING_SECONDS` | 2,400 | 0–86,400 | Elapsed time before **Workflow → Cards** displays **Long-running**. Use zero to disable the warning. |
 
-Runs 291 and 394 reached the former 780-second limit with unfinished edits. Run 394 still emitted heartbeats, and its saved checkout later led to a draft through a separate dispatch. The 40-minute default gives a progressing turn time for several implementation and verification steps and reserves time to requeue after a 10-minute idle stop. The observed runs do not establish an optimal value. The earliest applicable deadline wins even when a phase is configured longer than the absolute budget.
+The old `HERMES_KANBAN_WORKER_ABSOLUTE_SECONDS` setting can be removed from gateway environments. The launcher ignores it and ignores old `expires` values on saved continuations. An unused legacy continuation can use the current startup and idle watchdogs on ordinary requeue. A used continuation remains subject to manual recovery. A verified publication on the same candidate can still be handed off without reopening an exhausted provider session.
 
-Codex counts completed command, file-change and tool items and completed assistant messages for the managed turn. Copilot uses the new user-message record to mark startup, and counts assistant messages with content and successful tool completions from its private session event stream. Heartbeats, empty notifications, and transport traffic do not renew the idle limit. The caller's wait can return `pending` while the managed worker still holds its lease. Call the same tool again to read that dispatch's result.
+Codex counts completed command, file-change, and tool items for the current thread and turn, plus completed assistant messages with new content. Copilot marks startup on the new user-message record and counts new assistant messages and successful, matched tool completions. The launcher deduplicates replayed IDs and repeated content or tool inputs. Heartbeats, process liveness, model deltas, and command output do not renew the idle watchdog.
 
-The worker stops its owned provider on a deadline and keeps the checkout and any saved conversation. The run receipt identifies a startup, idle or absolute deadline. An eligible startup or idle stop allows one continuation via the normal requeue on the same card with the same worker, inputs, and checkout. Check the original expiry before requeuing. Corrections can resume within the remaining budget without rerunning the task. Explicit cancellation stops that dispatch. If the continuation was cancelled, exhausted, or cannot establish the saved inputs, inspect the checkout and session before intervening.
+For a tracked shell command, the launcher samples the owned provider's Linux process tree every five seconds. Increased CPU or storage reads in a command descendant provide evidence that a quiet operation is active. The CPU-only allowance lasts up to one hour since the operation started or its last storage read or other distinct completion. This bounds a CPU spin loop while allowing quiet CPU-bound tests. A sleeping or deadlocked process with no observed work is subject to the idle watchdog. Activity in detached or remote jobs is visible only through new provider progress.
 
-A saved verified publication uses the existing handoff recovery route. With no verified receipt, the continuation reads the current links and checks the saved branches for matching GitHub PRs, then reconciles linked discussions and durable evidence before making external writes. It reuses any existing publication and requests independent review through the usual handoff.
+The warning shows elapsed time, the last verified progress event and its age. It uses only event categories and timestamps. The card stays in its current lane and the worker keeps its lease. Operators can leave it running, open its saved session from the installation directory, or explicitly choose **Stop worker**. A stop request targets the displayed run and is handled by the launcher at its next watchdog or routing check. The warning clears on completion, accepted stop, or loss of the active claim or launcher lease. Reloading the dashboard reads the active run's progress again.
 
-An explicitly authorized Codex session restart on the same saved checkout starts a new budget after the existing restart workflow checks for a pending publication. It still reconciles the remote evidence before resuming the task.
+A caller can receive `pending` while the managed worker still holds its lease. Call the same tool again to read that dispatch's result. Viewing or reconnecting to a live session keeps the existing watchdogs. Restarting a gateway or launcher does not authorize parallel work. Recovery acquires the card lease and rechecks the native claim before resuming or routing. An eligible startup or idle stop allows one continuation via normal requeue on the same card with the same worker, inputs, and checkout. Explicit cancellation stops that dispatch. If the continuation was cancelled, exhausted, or cannot establish the saved inputs, inspect the saved checkout and session before intervening.
+
+After a publication interruption, the Reviewer launcher first checks the existing report binding and the live candidate. It reuses a complete, unambiguous verdict for the same delivery, PR head, and destination commit. Changed candidates require fresh independent review. The Developer's saved verified PR uses the existing handoff recovery route. Without a verified receipt, a continuation checks the saved branches for matching GitHub PRs and reconciles the linked discussions and durable evidence before external writes.
+
+An explicitly authorized Codex session restart on the same checkout starts new watchdogs after the restart workflow checks for a pending publication. It reconciles remote evidence before resuming the task.
 
 ### Set up managed Copilot
 
@@ -548,7 +552,8 @@ PYTHONPATH=workflow:scripts python3 /path/to/heavy_fixture.py \
 
 The test creates two synthetic installations, starts one native dashboard without a gateway,
 and exercises browser edits, reloads, runtime readback, and restoration. Its synthetic running
-card acts as a marker for active-turn state.
+card verifies the warning and its clearance after a completion receipt or explicit stop.
+Pass `--worker-progress-only` to run just the warning and stop checks.
 
 ## Verify template changes
 

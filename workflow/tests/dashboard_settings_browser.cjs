@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const { readFileSync, existsSync } = require("node:fs");
+const { readFileSync, existsSync, writeFileSync, unlinkSync } = require("node:fs");
 const { join } = require("node:path");
 const { chromium } = require("playwright-core");
 
@@ -16,6 +16,47 @@ function resolve() {
   ].join("\n");
   return JSON.parse(execFileSync(fixture.python, ["-B", "-c", script],
     { cwd: join(fixture.home, "kanban-workflow/code"), encoding: "utf8" }));
+}
+
+async function verifyWorkerWarning(page) {
+  await page.getByRole("tab", { name: "Cards" }).click();
+  const warning = page.getByText(/^Long-running · .* elapsed$/);
+  await warning.waitFor();
+  await page.getByText(/Last verified progress · Active command verified · .* ago/).waitFor();
+  await page.getByText("t_142 · running · developer", { exact: true }).waitFor();
+  const cardEndpoint = endpoint.replace(/settings$/, "cards");
+  const cards = await page.evaluate((url) => window.__HERMES_PLUGIN_SDK__.fetchJSON(url), cardEndpoint);
+  assert.ok(!JSON.stringify(cards).includes(fixture.secret));
+  assert.ok(cards.cards[0].long_running.elapsed_seconds >= 2400);
+  assert.equal(cards.cards[0].reason, null);
+  await page.reload();
+  await warning.waitFor();
+  const resultPath = join(fixture.runDir, "worker-result.json");
+  writeFileSync(resultPath, '{"status":"ready"}');
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await warning.waitFor({ state: "hidden" });
+  unlinkSync(resultPath);
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await warning.waitFor();
+  const stopPath = join(fixture.runDir, "worker-stop.json");
+  const stale = await page.evaluate(async ({ url, runId }) => {
+    const result = await window.__HERMES_PLUGIN_SDK__.authedFetch(url + "/t_142/stop", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ board: "default", run_id: runId + 1 }),
+    });
+    return result.status;
+  }, { url: cardEndpoint, runId: fixture.runId });
+  assert.equal(stale, 409);
+  assert.equal(existsSync(stopPath), false);
+  const stop = page.getByRole("button", { name: "Stop worker" });
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await stop.click({ timeout: 30000 });
+  assert.equal(existsSync(stopPath), false);
+  page.once("dialog", (dialog) => dialog.accept());
+  await stop.click({ timeout: 30000 });
+  await page.getByText("Worker stop requested.").waitFor({ timeout: 30000 });
+  await warning.waitFor({ state: "hidden" });
+  assert.ok(existsSync(stopPath));
 }
 
 async function main() {
@@ -39,6 +80,9 @@ async function main() {
       });
     }
     await page.goto(fixture.url + "/workflow");
+    await verifyWorkerWarning(page);
+    if (fixture.workerProgressOnly) return;
+    await page.getByRole("tab", { name: "Settings" }).click();
     await page.getByRole("table", { name: "Settings inventory" }).waitFor().catch(async (error) => {
       console.error((await page.locator("body").innerText()).slice(0, 2500));
       throw error;

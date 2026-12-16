@@ -1,5 +1,6 @@
 """Validate the named links and administrative result exchanged with a worker."""
 
+from hashlib import sha256
 import json
 import os
 import re
@@ -45,25 +46,35 @@ class WorkerDeadline(WorkflowError):
         super().__init__(f"{reason} {detail}" if detail else reason)
 
 
+def worker_seconds(kind, default, minimum, maximum):
+    key = f"HERMES_KANBAN_WORKER_{kind}_SECONDS"
+    value = os.environ.get(key, str(default))
+    if not re.fullmatch(r"[0-9]{1,6}", value) or not minimum <= int(value) <= maximum:
+        raise WorkflowError(f"{key} must be an integer from {minimum} to {maximum} seconds")
+    return int(value)
+
+
 def worker_limits():
-    limits = []
-    for kind, default, minimum, maximum in (
-        ("ABSOLUTE", 2400, 60, 7200), ("STARTUP", 120, 10, 300), ("IDLE", 600, 30, 1800),
-    ):
-        key = f"HERMES_KANBAN_WORKER_{kind}_SECONDS"
-        value = os.environ.get(key, str(default))
-        if not re.fullmatch(r"[0-9]{1,4}", value) or not minimum <= int(value) <= maximum:
-            raise WorkflowError(f"{key} must be an integer from {minimum} to {maximum} seconds")
-        limits.append(int(value))
-    return tuple(limits)
+    return (worker_seconds("STARTUP", 120, 10, 300),
+            worker_seconds("IDLE", 600, 30, 1800))
+
+
+def long_running_threshold():
+    return worker_seconds("LONG_RUNNING", 2400, 0, 86400)
+
+
+PROGRESS_KINDS = frozenset({"provider_started", "assistant_message", "command_completed", "file_change",
+                            "tool_completed", "command_active", "result_received"})
 
 
 class WorkerBudget:
-    def __init__(self, absolute, startup, idle):
-        self.absolute = time.monotonic() + absolute
+    def __init__(self, startup, idle, *, report=None, check_stop=None):
         self.startup = startup
         self.idle = idle
-        self.phase = ("absolute", self.absolute)
+        self.phase = ("startup", time.monotonic() + startup)
+        self.report = report
+        self.check_stop = check_stop
+        self.seen = set()
 
     def starting(self):
         self.phase = ("startup", time.monotonic() + self.startup)
@@ -71,17 +82,37 @@ class WorkerBudget:
 
     def started(self):
         self.remaining()
-        self.phase = ("idle", time.monotonic() + self.idle)
+        self._progress("provider_started")
 
-    def progress(self):
+    def progress(self, kind, evidence):
+        self.remaining()
+        if self.phase[0] != "idle":
+            return False
+        key = self.progress_key(kind, evidence)
+        if key in self.seen:
+            return False
+        self.seen.add(key)
+        self._progress(kind)
+        return True
+
+    @staticmethod
+    def progress_key(kind, evidence):
+        return kind, sha256(json.dumps(evidence, sort_keys=True).encode()).digest()
+
+    def active_command(self):
         self.remaining()
         if self.phase[0] == "idle":
-            self.started()
+            self._progress("command_active")
+
+    def _progress(self, kind):
+        self.phase = ("idle", time.monotonic() + self.idle)
+        if self.report:
+            self.report(kind)
 
     def remaining(self, maximum=float("inf")):
+        if self.check_stop:
+            self.check_stop()
         kind, end = self.phase
-        if self.absolute <= end:
-            kind, end = "absolute", self.absolute
         remaining = end - time.monotonic()
         if remaining <= 0:
             raise WorkerDeadline(kind)
