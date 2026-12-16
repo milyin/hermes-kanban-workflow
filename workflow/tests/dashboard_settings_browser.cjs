@@ -59,10 +59,52 @@ async function verifyWorkerWarning(page) {
   assert.ok(existsSync(stopPath));
 }
 
+async function verifyGraphs(page) {
+  const url = endpoint.replace(/settings$/, "graphs");
+  assert.equal((await fetch(fixture.url + url)).status, 401);
+  await page.getByRole("tab", { name: "Graphs" }).click();
+  const timeline = page.getByRole("img", { name: "Host samples and task events on a shared timeline" });
+  await timeline.waitFor();
+  const data = await page.evaluate((path) => window.__HERMES_PLUGIN_SDK__.fetchJSON(path), url);
+  assert.ok(!JSON.stringify(data).includes(fixture.secret));
+  const replay = data.board_history.events.filter((event) => event.card === "t_207");
+  assert.deepEqual(replay.map((event) => event.state), ["queued", "claimed", "deferred", "claimed", "deferred", "hold"]);
+  assert.deepEqual(replay.filter((event) => event.admission).map((event) =>
+    [event.at, event.admission.available_mib, event.admission.limit]), [
+    [fixture.replayNow - 1900, 605.75, 1024],
+    [fixture.replayNow - 1300, 811.04, 1024],
+  ]);
+  assert.equal(replay.at(-1).at, fixture.replayNow - 300);
+
+  await page.getByLabel("Time range", { exact: true }).selectOption("1h");
+  await timeline.waitFor();
+  await page.getByLabel("Task", { exact: true }).selectOption("t_207");
+  const inspect = page.getByLabel("Inspect a task event");
+  const refusal = replay.findLast((event) => event.admission);
+  await inspect.selectOption(String(refusal.id));
+  const detailPanel = page.getByRole("region", { name: "Timeline details" });
+  const details = detailPanel.getByText(/Available memory below the admission floor.*811\.04 MiB available/);
+  await details.waitFor();
+  const utc = await details.textContent();
+  await page.getByLabel("Time zone", { exact: true }).selectOption("local");
+  await details.waitFor();
+  assert.notEqual(await details.textContent(), utc);
+  await inspect.selectOption(String(replay.at(-1).id));
+  await detailPanel.getByText(/Synthetic #207 replay · Operator hold/).waitFor();
+  assert.equal(await inspect.locator("option").filter({ hasText: "Synthetic completed task" }).count(), 0);
+
+  const filtered = await page.evaluate((path) => window.__HERMES_PLUGIN_SDK__.fetchJSON(path), url + "?window=1h&card=t_207");
+  const secondRefusal = filtered.board_history.events.find((event) => event.id === refusal.id);
+  const position = await timeline.boundingBox();
+  const x = 152 + (secondRefusal.at - filtered.start) * (position.width - 176) / (filtered.end - filtered.start);
+  await timeline.hover({ position: { x, y: 300 } });
+  await details.waitFor();
+}
+
 async function main() {
   const browser = await chromium.launch({ executablePath: process.argv[3] });
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ timezoneId: fixture.graphsOnly ? "America/New_York" : undefined });
     page.on("pageerror", (error) => console.error("Page error", error.message));
     page.on("response", async (response) => {
       if (response.url().includes("/api/plugins/hermes-kanban-workflow/") && response.status() >= 500) {
@@ -80,6 +122,10 @@ async function main() {
       });
     }
     await page.goto(fixture.url + "/workflow");
+    if (fixture.graphsOnly) {
+      await verifyGraphs(page);
+      return;
+    }
     await verifyWorkerWarning(page);
     if (fixture.workerProgressOnly) return;
     await page.getByRole("tab", { name: "Settings" }).click();

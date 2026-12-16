@@ -29,6 +29,7 @@ from repository import (PR_PATTERN, command, git_evidence, github_repo, head_rep
 SOURCE = Path(__file__).resolve().parent
 CODEX_MODEL_FILE = "default-codex-model"
 SESSION_RESTART = "session-restart.json"
+OPERATOR_HOLD = "Operator joined the worker session. Return the card to Ready after updating the linked scope."
 CARD_PATTERN = re.compile(r"t_[0-9a-f]+")
 BOARD_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]*")
 def hermes_home():
@@ -325,6 +326,20 @@ def defer_worker_start(args, profile, lane, result):
             "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, ?, ?, ?, ?)",
             (args.card, args.run_id, result["status"], metadata, now),
         )
+
+
+def record_provider_start(args, observed_at):
+    """Keep the first acknowledged provider start for this live Kanban claim."""
+    with board_write(references_db(args)) as db:
+        db.execute("""
+            INSERT INTO task_events (task_id, run_id, kind, created_at)
+            SELECT id, current_run_id, 'provider_started', ? FROM tasks
+            WHERE id = ? AND current_run_id = ? AND status = 'running'
+              AND NOT EXISTS (
+                  SELECT 1 FROM task_events
+                  WHERE task_id = tasks.id AND run_id = tasks.current_run_id AND kind = 'provider_started'
+              )
+        """, (observed_at, args.card, args.run_id))
 
 
 def board_event(db, card, kind, payload):

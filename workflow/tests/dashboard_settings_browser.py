@@ -64,10 +64,36 @@ def run_code(home, code):
         cwd=home / "kanban-workflow/code", env={"PATH": os.defpath}))
 
 
+def seed_graph_replay(database, now):
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO tasks (id, title, body, status, created_at) VALUES (?, ?, ?, ?, ?)",
+                   ("t_207", "Synthetic #207 replay", SENTINEL, "blocked", now - 2400))
+        db.execute("INSERT INTO tasks (id, title, status, created_at) VALUES (?, ?, ?, ?)",
+                   ("t_217", "Synthetic completed task", "done", now - 2200))
+        events = [
+            ("t_207", "created", 2400, None, {"status": "ready"}),
+            ("t_207", "claimed", 2100, 638, {}),
+            ("t_207", "spawned", 2000, 638, {"pid": 42}),
+            ("t_207", "claimed", 1500, 640, {}),
+            ("t_207", "operator_intervened", 300, None, {}),
+            ("t_217", "provider_started", 900, 665, {}),
+            ("t_217", "review_requested", 700, 665, {}),
+            ("t_217", "completed", 600, 666, {}),
+        ]
+        for ago, run, available in ((1900, 638, 605.75), (1300, 640, 811.04)):
+            events.append(("t_207", "host_resource_pressure", ago, run, {
+                "measurements": {"available_mib": available, "unrelated": SENTINEL},
+                "failed_threshold": {"metric": "available_mib", "minimum": 1024},
+            }))
+        db.executemany("INSERT INTO task_events (task_id, kind, created_at, run_id, payload) VALUES (?, ?, ?, ?, ?)",
+                       ((card, kind, now - ago, run, json.dumps(payload)) for card, kind, ago, run, payload in events))
+
+
 def main():
     worker_progress_only = sys.argv[1:] == ["--worker-progress-only"]
-    if sys.argv[1:] and not worker_progress_only:
-        raise SystemExit("usage: dashboard_settings_browser.py [--worker-progress-only]")
+    graphs_only = sys.argv[1:] == ["--graphs-only"]
+    if sys.argv[1:] and not (worker_progress_only or graphs_only):
+        raise SystemExit("usage: dashboard_settings_browser.py [--worker-progress-only | --graphs-only]")
     with tempfile.TemporaryDirectory(prefix="workflow-settings-browser-") as directory:
         root = Path(directory)
         home, project = install(root / "first")
@@ -88,6 +114,8 @@ def main():
         for key in ("HERMES_PROJECT_HEAVY_FIXTURE_ID", "NODE_PATH"):
             if key in os.environ:
                 env[key] = os.environ[key]
+        if browser_tmp := os.environ.get("WORKFLOW_BROWSER_TMPDIR"):
+            env["TMPDIR"] = browser_tmp
         subprocess.run([*hermes, "-p", "default", "kanban", "list", "--json"], cwd=root, env=env, check=True,
                        stdout=subprocess.DEVNULL)
         database = home / "kanban.db"
@@ -103,6 +131,8 @@ def main():
         run_dir = card_dir / "runs" / str(run)
         run_dir.mkdir(parents=True)
         now = int(time.time())
+        if graphs_only:
+            seed_graph_replay(database, now)
         (run_dir / "worker-progress.json").write_text(json.dumps({
             "run_id": run, "agent": "copilot", "started": now - 2500, "warning_seconds": 2400,
             "last_progress": {"kind": "command_active", "at": now - 2, "private": SENTINEL},
@@ -118,7 +148,8 @@ def main():
         fixture = {"home": str(home), "checkout": str(project), "python": sys.executable,
                    "foreignVersion": foreign["routing"]["version"], "secret": SENTINEL,
                    "originalPrompt": DEFAULT_PROMPTS["developer"], "replacement": REPLACEMENT,
-                   "runDir": str(run_dir), "runId": run, "workerProgressOnly": worker_progress_only}
+                   "runDir": str(run_dir), "runId": run, "workerProgressOnly": worker_progress_only,
+                   "graphsOnly": graphs_only, "replayNow": now}
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -183,9 +214,12 @@ def main():
         with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
             assert list(db.iterdump()) == board_before, "Workflow warning or stop changed native board data"
         assert subprocess.check_output(["git", "-C", project, "status", "--porcelain"]) == original_status
-        print("Installed browser verified worker warnings, reconnect, completion, and explicit stop.")
-        if not worker_progress_only:
-            print("Installed browser verified settings edits, runtime resolution, and restoration.")
+        if graphs_only:
+            print("Installed browser verified the #207 replay, graph controls and authenticated read-only access.")
+        else:
+            print("Installed browser verified worker warnings, reconnect, completion, and explicit stop.")
+            if not worker_progress_only:
+                print("Installed browser verified settings edits, runtime resolution, and restoration.")
 
 
 if __name__ == "__main__":

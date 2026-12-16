@@ -25,6 +25,10 @@ def run_helper(script, *args, data=None, timeout=15):
     if script in {"dashboard_model_catalog.py", "dashboard_settings.py", "dashboard_cards.py"}:
         env.update({key: value for key, value in os.environ.items()
                     if key == "COPILOT_GITHUB_TOKEN" or key.startswith(("OPENAI_", "AZURE_"))})
+    if script == "dashboard_graphs.py":
+        for key in ("HERMES_KANBAN_MIN_AVAILABLE_MIB", "HERMES_KANBAN_MAX_MEMORY_PSI_AVG10"):
+            if key in os.environ:
+                env[key] = os.environ[key]
     if script == "dashboard_cron.py" and "HERMES_TIMEZONE" in os.environ:
         env["HERMES_TIMEZONE"] = os.environ["HERMES_TIMEZONE"]
     try:
@@ -89,6 +93,12 @@ async def model_catalog(agent: str, request: Request):
     if agent not in ("codex", "copilot"):
         raise HTTPException(400, "Choose Codex or Copilot.")
     return await run_in_threadpool(run_helper, "dashboard_model_catalog.py", agent, timeout=30)
+
+
+@router.get("/graphs")
+def graphs(request: Request, window: str = "24h", card: str = ""):
+    require_operator(request)
+    return run_helper("dashboard_graphs.py", window, card)
 
 
 @router.get("/cards")
