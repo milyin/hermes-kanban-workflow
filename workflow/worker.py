@@ -2,7 +2,7 @@
 """Run the named worker for a dispatched Hermes card or open its saved session."""
 
 import argparse
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from functools import partial
 from hashlib import sha256
 import json
@@ -417,10 +417,48 @@ def resumable_checkpoint(checkpoint, context, workspace, restarting):
                             "Reconcile the checkout and publication before continuing.")
     if restarting:
         return True
-    if checkpoint["state"] == "cancelled":
-        raise WorkflowError("The continuation was explicitly cancelled. Inspect its saved checkout and session.")
     return (checkpoint["state"] in {"timeout", "running"}
             or checkpoint["state"] == "exhausted" and "expires" in checkpoint and not checkpoint.get("continued"))
+
+
+@contextmanager
+def watchdog_attempt(path, checkpoint, run_id):
+    """Keep an interrupted launch receipt, and roll it back on handled failures."""
+    try:
+        yield
+    except Cancelled:
+        raise
+    except (WorkflowError, OSError, ValueError, KeyError, sqlite3.Error, WebSocketException):
+        saved = load(path, {})
+        if saved.get("state") == "running" and saved.get("run_id") == run_id:
+            if checkpoint is None:
+                path.unlink(missing_ok=True)
+            else:
+                save(path, checkpoint)
+        raise
+
+
+def record_worker_cancellation(directory, role, run_dir, run_id, *, workspace=None, implementation_run_id=None):
+    """Retire replayable results while retaining the cancelled evidence for inspection."""
+    deadline = directory / f"{role}-deadline.json"
+    previous = load(deadline, {})
+    if workspace is not None and "workspace" not in previous:
+        previous["workspace"] = workspace_identity(workspace)
+    save(deadline, {**previous, "state": "cancelled", "run_id": run_id,
+                    "implementation_run_id": implementation_run_id})
+    save(run_dir / "worker-cancelled.json", {"run_id": run_id})
+    correction = directory / f"{role}-correction.json"
+    if correction.exists():
+        correction.replace(run_dir / "worker-cancelled-correction.json")
+
+
+@contextmanager
+def cancel_worker_on_stop(directory, role, run_dir, run_id, **kwargs):
+    try:
+        yield
+    except Cancelled:
+        record_worker_cancellation(directory, role, run_dir, run_id, **kwargs)
+        raise
 
 
 def check_worker_stop(run_dir):
@@ -451,7 +489,6 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
     agent, model, prompt, host_mode = worker_preset(args, role, overrides, settings)
     report_progress = progress_recorder(run_dir, args.run_id, agent)
     check_stop = partial(check_worker_stop, run_dir)
-    check_stop()
     try:
         effort, unsafe = launch_options(home, checkout, args.worker, settings, overrides)
     except ValueError as error:
@@ -466,8 +503,11 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         environment.setdefault("CODEX_HOME", str(home / "codex"))
     if agent == "copilot" and not unsafe:
         environment = isolated_environment(environment, github=False)
-    with (codex_environment(environment, home, require_app=use_app, repository=repository) as env,
+    with (cancel_worker_on_stop(directory, role, run_dir, args.run_id, workspace=workspace,
+                                implementation_run_id=implementation_run_id),
+          codex_environment(environment, home, require_app=use_app, repository=repository) as env,
           ExitStack() as run_context):
+        check_stop()
         reviewed = review_candidates(links, env) if role == "reviewer" else {}
         if any(reviewed.get(url, {}).get(field) != value
                for url, pin in (expected_review or {}).items() for field, value in pin.items() if value is not None):
@@ -480,6 +520,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         report_path = directory / f"{role}-report.json"
         deadline_path = directory / f"{role}-deadline.json"
         continuation = load(correction_path)
+        checkpoint = load(deadline_path)
         prior_report = load(report_path, {})
         prior_scope = prior_report.get("scope", {})
         if role == "reviewer":
@@ -490,6 +531,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                 # Prior publication and conversation remain tied to their delivery.
                 retire_review_checkpoint(directory, correction_path, continuation or {})
                 deadline_path.unlink(missing_ok=True)
+                checkpoint = None
                 continuation = None
                 thread = None
             elif (continuation is not None and type(implementation_run_id) is int
@@ -498,6 +540,12 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                 thread = None
         if role == "reviewer" and thread and thread.get("superseded_for_review"):
             thread = None
+        if (checkpoint or {}).get("state") == "cancelled":
+            if not restarting:
+                raise WorkflowError("The continuation was explicitly cancelled. Inspect its saved checkout and session.")
+            continuation = None
+            report_path.unlink(missing_ok=True)
+            prior_report = {}
         completed = continuation is not None and "response" in continuation
         original_links = links
         if completed:
@@ -521,22 +569,31 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                                    "agent": agent, "host_mode": host_mode})
 
         def save_corrected_response(response):
+            check_stop()
             save_correction({"response": response.decode("utf-8") if isinstance(response, bytes) else response,
                              "links": original_links})
 
         recovery_context = [context, use_app, repository]
-        checkpoint = load(deadline_path)
         if (checkpoint and role == "reviewer" and type(implementation_run_id) is int
                 and type(checkpoint.get("implementation_run_id")) is int
                 and checkpoint["implementation_run_id"] < implementation_run_id):
             deadline_path.unlink()
             checkpoint = None
+        run_context.enter_context(watchdog_attempt(deadline_path, checkpoint, args.run_id))
         check_stop()
+
+        def record_progress(kind):
+            report_progress(kind)
+            if role == "reviewer" and kind in {"provider_started", "result_received"}:
+                saved_report = load(report_path)
+                if not saved_report.get("attempted"):
+                    save(report_path, {**saved_report, "attempted": True})
+
         recovered_review = None
-        saved_state = (checkpoint or {}).get("state")
-        previous_attempt = saved_state in {"running", "timeout", "exhausted"} or prior_report.get("attempted")
+        previous_attempt = ((checkpoint or {}).get("state") in {"running", "timeout", "exhausted"}
+                            or prior_report.get("attempted"))
         if (not completed and role == "reviewer" and not restarting and prior_report.get("report") == report
-                and previous_attempt and saved_state != "cancelled"):
+                and previous_attempt):
             recovered_review = published_review(report, original_links, reviewed, env, stacked=stacked)
             if recovered_review:
                 verdict, _references = recovered_review
@@ -556,7 +613,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                     or checkpoint["state"] == "exhausted" and not recovering):
                 raise WorkflowError("The saved worker has used its one continuation. Inspect the saved checkout and "
                                     "session and reconcile publication before intervening.")
-            budget = WorkerBudget(*worker_limits(), report=report_progress, check_stop=check_stop)
+            budget = WorkerBudget(*worker_limits(), report=record_progress, check_stop=check_stop)
             continuing = bool(checkpoint and not restarting and (recovering or checkpoint.get("continued")))
             history = directory / COPILOT_HISTORY
             session = checkpoint.get("session_id") if recovering and not restarting else None
@@ -626,9 +683,6 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                 else:
                     deadline_path.unlink(missing_ok=True)
                 raise
-            except Cancelled:
-                save_deadline("cancelled")
-                raise
             except WorkerDeadline as error:
                 saved = saved_thread(directory) if agent == "codex" else load(directory / COPILOT_RUN, {})
                 saved_session = None
@@ -649,9 +703,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             if result["status"] == "operator_intervened":
                 deadline_path.unlink(missing_ok=True)
                 return result, {}
-        report_progress("result_received")
-        if role == "reviewer" and result["status"] == "blocked" and not recovered_review:
-            save(report_path, {**load(report_path), "attempted": True})
+        record_progress("result_received")
         write_file(run_dir / "worker-response.json", raw.decode("utf-8") if isinstance(raw, bytes) else raw)
 
         current = result["links"] or links
@@ -659,11 +711,11 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         status = result["status"]
         interim_stack = (role == "reviewer" and stacked and status == "blocked" and reviewed
                          and result["reason"].startswith(STACK_REVIEW_ACCEPTED))
+        check_stop()
         if not completed and (status in {"approved", "changes_requested"} or interim_stack
                               or status == "ready" and not current["pull_requests"]):
             # Retry a readback or a missed transition without repeating publication or making a new verdict.
             save_corrected_response(raw)
-        check_stop()
         if result["status"] == "ready":
             card = card_dir(args)
             work = prepare_reported_workspace(args, workspace, project_manifest(args), load(card / "work.json"))
@@ -695,6 +747,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                 metadata["review_evidence"]["delivery"] = issue_delivery
             if status == "approved":
                 metadata["approved_prs"] = {url: candidate["head"] for url, candidate in reviewed.items()}
+        check_stop()
         deadline_path.unlink(missing_ok=True)
         if not completed and result["status"] in SUCCESSFUL_HANDOFFS:
             finish_admission()
@@ -737,9 +790,10 @@ def pending_candidate(card, show):
     for run in sorted(show["runs"], key=lambda item: item["id"], reverse=True):
         if run.get("outcome") in {"review", "review_requested"}:
             break
-        if run["id"] in superseded:
+        run_dir = card / "runs" / str(run["id"])
+        if run["id"] in superseded or (run_dir / "worker-cancelled.json").exists():
             continue
-        if candidate := load(card / "runs" / str(run["id"]) / "worker-candidate.json"):
+        if candidate := load(run_dir / "worker-candidate.json"):
             return candidate
     return None
 
@@ -1016,6 +1070,8 @@ def run(args):
         signal.signal(signal.SIGTERM, cancel_run)
         signal.signal(signal.SIGINT, cancel_run)
         executed = False
+        workspace = None
+        implementation = {}
         try:
             checkpoint = load(correction_path, {})
             handoff = checkpoint.get("handoff")
@@ -1071,6 +1127,9 @@ def run(args):
                     check_worker_stop(run_dir)
                 except Cancelled as error:
                     result, metadata = {"status": "blocked", "reason": str(error), "cancelled": True}, {}
+                if result.get("cancelled") and not (run_dir / "worker-cancelled.json").exists():
+                    record_worker_cancellation(directory, role, run_dir, args.run_id, workspace=workspace,
+                                               implementation_run_id=implementation.get("id"))
                 if result["status"] in SUCCESSFUL_HANDOFFS:
                     update_links(args, links, result["links"] or links,
                                  verified_pr_urls=[pr["pr_url"] for pr in metadata.get("pull_requests", [])],

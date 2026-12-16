@@ -1,7 +1,12 @@
 """Track new provider work and locally verifiable activity from a running shell tool."""
 
+from datetime import datetime
+import os
 from pathlib import Path
 import time
+
+
+PROC = Path("/proc")
 
 
 class ProcessActivity:
@@ -10,15 +15,28 @@ class ProcessActivity:
     def __init__(self, pid, *, skip_depth=0):
         self.pid = pid
         self.skip_depth = skip_depth
-        self.previous = self.snapshot()
-        self.excluded = set(self.previous)
+        self.excluded = set()
+        self.refresh_baseline()
+
+    def refresh_baseline(self, since=None):
+        current = self.snapshot()
+        # The journal can deliver startup and tool start in a single poll.
+        # Keep command processes born after the user message eligible to count.
+        try:
+            timestamp = datetime.fromisoformat(since).timestamp()
+            started_before = (time.clock_gettime(time.CLOCK_BOOTTIME) - (time.time() - timestamp))
+            tick = started_before * os.sysconf("SC_CLK_TCK")
+        except (AttributeError, OSError, TypeError, ValueError):
+            tick = float("inf")
+        self.excluded.update(key for key in current if key[1] < tick)
+        self.previous = current
         self.next_sample = time.monotonic() + 5
 
     def snapshot(self):
         if type(self.pid) is not int:
             return {}
         children = {}
-        for path in Path("/proc").glob("[0-9]*/stat"):
+        for path in PROC.glob("[0-9]*/stat"):
             try:
                 fields = path.read_text().rpartition(") ")[2].split()
                 if fields[0] in {"X", "Z"}:
@@ -38,7 +56,7 @@ class ProcessActivity:
                     continue
                 try:
                     reads = next(
-                        int(line.split()[1]) for line in Path(f"/proc/{pid}/io").read_text().splitlines()
+                        int(line.split()[1]) for line in (PROC / str(pid) / "io").read_text().splitlines()
                         if line.startswith("read_bytes:"))
                 except (OSError, ValueError, StopIteration, IndexError):
                     reads = 0

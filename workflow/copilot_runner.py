@@ -451,6 +451,7 @@ def copilot_events(path, offset, budget, progress):
                     continue
                 kind, data = event["type"], event["data"]
                 if kind == "user.message" and budget.phase[0] == "startup":
+                    progress.activity.refresh_baseline(event.get("timestamp"))
                     budget.started()
                 elif kind == "assistant.message":
                     content = " ".join((data.get("content") or "").split())
@@ -712,7 +713,8 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                         stderr=subprocess.PIPE, start_new_session=True, pass_fds=(lease.fileno(),),
                     ))
                     running.callback(stop_copilot, process)
-                progress = TurnProgress(budget, ProcessActivity(process.pid))
+                wrapped = launch[0] == "/usr/bin/sudo"
+                progress = TurnProgress(budget, ProcessActivity(process.pid, skip_depth=int(wrapped)))
                 if on_launch is not None:
                     on_launch()
                     on_launch = None

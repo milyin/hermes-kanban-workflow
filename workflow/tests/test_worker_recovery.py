@@ -441,6 +441,64 @@ class DraftBlockDispatchTest(unittest.TestCase):
             self.assertNotIn("completed", [event.kind for event in events])
             self.assertNotIn("assigned", [event.kind for event in events])
 
+    def test_stop_after_verification_prevents_routing_and_later_replay(self):
+        with self.native_board() as (db, home), ExitStack() as stack:
+            body = BODY + f"- Pull request: [Candidate](<{PR}>)\n"
+            card = board.create_task(db, title="Stop a verified review", body=body, assignee="developer",
+                                     workspace_kind="scratch")
+            head, base = "a" * 40, "b" * 40
+            pin = {"head": head, "base": "main", "base_sha": base}
+            implementation = board.claim_task(db, card, expect_assignee="developer").current_run_id
+            pull = {"pr_url": PR, "head_sha": head, "base_branch": "main"}
+            self.assertTrue(board.request_review(db, card, reviewer="reviewer", summary="Synthetic handoff",
+                                                 metadata={"pull_requests": [pull]}, expected_run_id=implementation))
+            scope = SimpleNamespace(card=card, board="default")
+            directory = worker.card_dir(scope)
+            first = board.claim_review_task(db, card, expect_assignee="reviewer").current_run_id
+            run_dir = directory / "runs" / str(first)
+            result = {"status": "approved", "links": None, "reason": None}
+            provider = Mock(return_value=(result, json.dumps(result)))
+            emitted = []
+            for name, value in {
+                "worker_preset": Mock(return_value=("codex", "model", "Independent review", False)),
+                "worker_sandbox_policy": Mock(return_value=None), "configured": Mock(return_value=False),
+                "codex_environment": Mock(side_effect=lambda *_a, **_kw: nullcontext({})),
+                "worker_workspace": Mock(return_value=home / "workspace"),
+                "codex_turn": provider, "review_candidates": Mock(return_value={PR: pin}),
+                "verify_reports": Mock(return_value=[{"url": PR + "#issuecomment-1", "candidate": pin}]),
+                "published_review": Mock(), "emit": emitted.append, "signal": Mock(),
+            }.items():
+                stack.enter_context(patch.object(worker, name, value))
+
+            def dispatch(run):
+                with patch.dict(os.environ, {"HERMES_KANBAN_TASK": card, "HERMES_KANBAN_BOARD": "default",
+                                             "HERMES_KANBAN_RUN_ID": str(run)}):
+                    worker.run(SimpleNamespace(**vars(scope), run_id=run, worker="reviewer"))
+
+            execute = worker.execute
+
+            def stop_before_routing(*args, **kwargs):
+                verified = execute(*args, **kwargs)
+                worker.save(run_dir / "worker-stop.json", {"requested_at": 1})
+                return verified
+
+            with patch.object(worker, "execute", side_effect=stop_before_routing):
+                dispatch(first)
+            self.assertTrue(emitted[-1]["cancelled"])
+            self.assertEqual("blocked", board.get_task(db, card).status)
+            self.assertFalse((run_dir / "worker-routing.json").exists())
+            saved = worker.load(run_dir / "worker-cancelled-correction.json")
+            self.assertEqual(result, json.loads(saved["response"]))
+
+            self.assertTrue(board.unblock_task(db, card))
+            second = board.claim_review_task(db, card, expect_assignee="reviewer").current_run_id
+            dispatch(second)
+            self.assertIn("explicitly cancelled", emitted[-1]["reason"])
+            self.assertFalse(any(event.kind == "completed" for event in board.list_events(db, card)))
+            provider.assert_called_once()
+            worker.verify_reports.assert_called_once()
+            worker.published_review.assert_not_called()
+
     def test_published_review_recovers_without_a_provider_result_and_rechecks_live_base(self):
         for changed in (False, True):
             with self.subTest(changed=changed), self.native_board() as (db, home), ExitStack() as stack:

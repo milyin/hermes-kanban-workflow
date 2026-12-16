@@ -86,7 +86,7 @@ def comment_reports(url, report, stamp, env):
             yield comment_reference(url, comment, digest)
 
 
-def wiki_reports(url, report, stamp, env):
+def wiki_page(url, env):
     repository, _, slug = url.removeprefix("https://github.com/").partition("/wiki")
     page = unquote(slug.removeprefix("/")) or "Home"
     if "/" in page or "\\" in page or any(ord(char) < 32 for char in page) or page in {".", ".."}:
@@ -96,8 +96,17 @@ def wiki_reports(url, report, stamp, env):
                  f"https://github.com/{repository}.wiki.git", directory], env=env)
         revision = command(["git", "rev-parse", "HEAD"], cwd=directory, env=env)
         text = command(["git", "show", f"{revision}:{page}.md"], cwd=directory, env=env)
+    return text, revision
+
+
+def wiki_reference(url, report, revision, digest):
+    return {"url": f"{url}#hermes-handoff-{report}", "sha256": digest, "revision": revision}
+
+
+def wiki_reports(url, report, stamp, env):
+    text, revision = wiki_page(url, env)
     if digest := section(text, report, stamp):
-        yield {"url": f"{url}#hermes-handoff-{report}", "sha256": digest, "revision": revision}
+        yield wiki_reference(url, report, revision, digest)
 
 
 def verify_reports(report, status, links, candidates, env):
@@ -132,27 +141,31 @@ def published_review(report, links, candidates, env, *, stacked):
     found = {}
     for url, candidate in destinations.items():
         stamps = {verdict: marker(report, verdict, candidate) for verdict in verdicts}
-        seen = set()
+        matches = []
         try:
             if url in links["wiki_pages"]:
+                text, revision = wiki_page(url, env)
                 for verdict, stamp in stamps.items():
-                    for reference in wiki_reports(url, report, stamp, env):
-                        found.setdefault(verdict, []).append({"source": url, **reference})
-                continue
-            for comment in comments(url, env):
-                for verdict, stamp in stamps.items():
-                    if digest := section(comment.get("body") or "", report, stamp):
-                        if seen:
-                            raise EvidencePending(f"Multiple published review verdicts on {url} match this handoff")
-                        seen.add(verdict)
-                        found.setdefault(verdict, []).append({
-                            "source": url, **comment_reference(url, comment, digest),
-                            **({"candidate": candidate} if candidate else {}),
-                        })
+                    if digest := section(text, report, stamp):
+                        matches.append((verdict, wiki_reference(url, report, revision, digest)))
+            else:
+                for comment in comments(url, env):
+                    for verdict, stamp in stamps.items():
+                        if digest := section(comment.get("body") or "", report, stamp):
+                            matches.append((verdict, comment_reference(url, comment, digest)))
         except EvidencePending:
             raise
         except (WorkflowError, OSError, ValueError, KeyError) as error:
-            raise EvidencePending(f"Could not read back the report on {url}. {error}") from error
+            if candidate:
+                raise EvidencePending(f"Could not read back the report on {url}. {error}") from error
+            continue
+        if len(matches) > 1:
+            raise EvidencePending(f"Multiple published review verdicts on {url} match this handoff")
+        if matches:
+            verdict, reference = matches[0]
+            found.setdefault(verdict, []).append({
+                "source": url, **reference, **({"candidate": candidate} if candidate else {}),
+            })
     if len(found) > 1:
         raise EvidencePending("Published verdicts disagree across the reviewed candidates")
     if found:

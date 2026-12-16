@@ -204,6 +204,45 @@ class ManagedRunnerDeadlineTest(unittest.TestCase):
         self.assertEqual([], list(self.root.glob("copilot-*")))
 
 
+class ProcessActivityTest(unittest.TestCase):
+    def test_only_new_command_descendants_renew_direct_and_wrapped_turns(self):
+        for wrapped in (False, True):
+            with self.subTest(wrapped=wrapped), TemporaryDirectory() as temporary:
+                proc = Path(temporary)
+                clock = InjectedClock()
+                clock.CLOCK_BOOTTIME = worker_progress.time.CLOCK_BOOTTIME
+                clock.clock_gettime = lambda _: clock.now
+                launcher = 10
+                provider = 11 if wrapped else launcher
+
+                def process(pid, parent, cpu=0, reads=0, started=0):
+                    fields = ["0"] * 20
+                    fields[0], fields[1], fields[11], fields[19] = "S", str(parent), str(cpu), str(started)
+                    path = proc / str(pid)
+                    path.mkdir(exist_ok=True)
+                    (path / "stat").write_text(f"{pid} (synthetic child) " + " ".join(fields))
+                    (path / "io").write_text(f"read_bytes: {reads}\n")
+
+                with patch.multiple(worker_progress, PROC=proc, time=clock):
+                    activity = worker_progress.ProcessActivity(launcher, skip_depth=int(wrapped))
+                    if wrapped:
+                        process(provider, launcher)
+                    process(12, provider)  # Helper started during boot.
+                    clock.now = 2
+                    process(13, provider, started=2 * worker_progress.os.sysconf("SC_CLK_TCK"))
+                    activity.refresh_baseline("2033-05-18T03:33:21+00:00")  # User message one second before polling.
+                    for moment in (7, 12, 17):
+                        clock.now = moment
+                        if wrapped:
+                            process(provider, launcher, cpu=moment, reads=moment)
+                        process(12, provider, cpu=moment, reads=moment)
+                        cpu = 1 if moment >= 12 else 0
+                        reads = 1 if moment >= 17 else 0
+                        process(13, provider, cpu=cpu, reads=reads,
+                                started=2 * worker_progress.os.sysconf("SC_CLK_TCK"))
+                        self.assertEqual((moment == 12, moment == 17), activity.advance())
+
+
 class DeadlineContinuationTest(unittest.TestCase):
     def test_config_uses_bounded_integer_values(self):
         with patch.dict(worker_contract.os.environ, {}, clear=True):
@@ -230,6 +269,84 @@ class DeadlineContinuationTest(unittest.TestCase):
             for stop in ("expired", "legacy_exhausted", "second_timeout", "cancelled"):
                 with self.subTest(provider=provider, stop=stop):
                     self.continue_worker(provider, stop=stop)
+
+    def test_handled_launch_and_verification_failures_allow_a_normal_retry(self):
+        for failure in ("token", "draft", "crash"):
+            with self.subTest(failure=failure), TemporaryDirectory() as temporary, ExitStack() as stack:
+                root = Path(temporary).resolve()
+                args = SimpleNamespace(run_id=1, worker="developer")
+                links = {**card_links(BODY), "pull_requests": [DRAFT]}
+                result = {"status": "ready", "links": None, "reason": None}
+                provider = Mock(return_value=(result, json.dumps(result)))
+                pulls = Mock(return_value=[{"pr_url": DRAFT, "head_sha": "a" * 40}])
+                token = Mock(return_value="synthetic-token")
+                preset = Mock(return_value=("copilot", "first-model", "task", False))
+                stack.enter_context(patch.multiple(
+                    worker, hermes_home=Mock(return_value=root), recorded_repository=Mock(return_value=None),
+                    read_card_settings=Mock(return_value={}), worker_preset=preset,
+                    worker_access=Mock(return_value=(None, False, None)), codex_env=Mock(return_value={}),
+                    codex_environment=Mock(return_value=nullcontext({})), copilot_token=token,
+                    run_copilot=provider, prepare_reported_workspace=Mock(return_value={}), reported_pr_links=pulls,
+                    card_dir=Mock(return_value=root), project_manifest=Mock(return_value={}),
+                ))
+                checkpoint = root / "developer-deadline.json"
+                if failure == "token":
+                    token.side_effect = WorkflowError("Synthetic missing token")
+                elif failure == "draft":
+                    pulls.side_effect = WorkflowError("Synthetic PR must be a draft")
+                else:
+                    provider.side_effect = SystemExit("Synthetic hard crash")
+                with self.assertRaises((WorkflowError, SystemExit)):
+                    worker.execute(args, "developer", root, root, root, links, Mock())
+                if failure == "crash":
+                    self.assertEqual("running", worker.load(checkpoint)["state"])
+                    self.assertEqual(1, worker.load(checkpoint)["run_id"])
+                    continue
+                self.assertFalse(checkpoint.exists())
+                token.side_effect = None
+                pulls.side_effect = None
+                preset.return_value = ("copilot", "corrected-model" if failure == "token" else "first-model", "task", False)
+                args.run_id = 2
+                returned, _ = worker.execute(args, "developer", root, root, root, links, Mock())
+                self.assertEqual(result, returned)
+                self.assertFalse(checkpoint.exists())
+                self.assertNotIn("Continue the timed-out run", provider.call_args.args[1])
+                self.assertFalse(provider.call_args.kwargs["resume_saved"])
+
+    def test_late_stop_during_verification_archives_saved_result(self):
+        with TemporaryDirectory() as temporary, ExitStack() as stack:
+            root = Path(temporary).resolve()
+            first_run = root / "1"
+            args = SimpleNamespace(run_id=1, worker="reviewer")
+            links = {**card_links(BODY), "pull_requests": [DRAFT]}
+            head = {DRAFT: {"head": "a" * 40, "base": "main", "base_sha": "b" * 40}}
+            result = {"status": "approved", "links": None, "reason": None}
+
+            def readback(*_args):
+                worker.save(first_run / "worker-stop.json", {"requested_at": 1})
+                return [{"url": DRAFT + "#issuecomment-1", "candidate": head[DRAFT]}]
+
+            provider = Mock(return_value=(result, json.dumps(result)))
+            remote = Mock(side_effect=readback)
+            stack.enter_context(patch.multiple(
+                worker, hermes_home=Mock(return_value=root), recorded_repository=Mock(return_value=None),
+                read_card_settings=Mock(return_value={}), worker_preset=Mock(return_value=("codex", "model", "task", False)),
+                worker_access=Mock(return_value=(None, False, None)), codex_env=Mock(return_value={}),
+                codex_environment=Mock(return_value=nullcontext({})), codex_turn=provider,
+                review_candidates=Mock(return_value=head), verify_reports=remote, published_review=Mock(),
+            ))
+            with self.assertRaisesRegex(Cancelled, "operator stopped"):
+                worker.execute(args, "reviewer", root, first_run, root, links, Mock())
+            self.assertEqual("cancelled", worker.load(root / "reviewer-deadline.json")["state"])
+            self.assertFalse((root / "reviewer-correction.json").exists())
+            cancelled = worker.load(first_run / "worker-cancelled-correction.json")
+            self.assertEqual(result, json.loads(cancelled["response"]))
+            args.run_id = 2
+            with self.assertRaisesRegex(WorkflowError, "explicitly cancelled"):
+                worker.execute(args, "reviewer", root, root / "2", root, links, Mock())
+            provider.assert_called_once()
+            remote.assert_called_once()
+            worker.published_review.assert_not_called()
 
     def test_explicit_codex_restart_can_get_a_fresh_budget_on_the_same_saved_checkout(self):
         clock = InjectedClock()
