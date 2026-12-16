@@ -61,7 +61,7 @@ def managed_reviewed_card():
     delivered["metadata"]["handoff_evidence"] = {"references": [{"source": URL, "url": URL + "#verification"}]}
     delivered["metadata"]["pull_requests"][0].update(head_sha=HEAD, base_branch="develop")
     reviewed["metadata"]["review_evidence"] = {
-        "verdict": "approved",
+        "verdict": "approve_to_merge",
         "references": [{"source": URL, "url": URL + "#issuecomment-1", "sha256": "e" * 64,
                         "candidate": {"head": HEAD, "base": "develop", "base_sha": OLD_HEAD}}],
     }
@@ -151,6 +151,28 @@ class RolesTest(unittest.TestCase):
             live["baseRefName"] = "main"
             with self.assertRaisesRegex(WorkflowError, "verified review report's head or base"):
                 role_evidence.all_reviewed_prs(card)
+
+    def test_human_review_and_legacy_approval_cannot_authorize_managed_merge(self):
+        args = role_evidence.parser().parse_args(["merge", "t_a", URL, "--method", "squash"])
+        card = managed_reviewed_card()
+        live = {"url": URL, "state": "OPEN", "headRefOid": HEAD, "baseRefName": "develop",
+                "isDraft": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+                "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
+        with patch.object(role_evidence, "policy", return_value=MANIFEST), patch.object(role_evidence, "show", return_value=card), \
+                patch.object(role_evidence, "lock", return_value=nullcontext()), \
+                patch.object(role_evidence, "pull_request", return_value=("example/project", "42", live)), \
+                patch.object(role_evidence, "branch_tip", return_value=OLD_HEAD), \
+                patch.object(role_evidence, "gh_api", return_value=[review()]) as api, \
+                patch.object(role_evidence, "merge_pr") as merge:
+            evidence = card["runs"][0]["metadata"]["review_evidence"]
+            for verdict in ("approve_to_human_review", "approved"):
+                with self.subTest(verdict=verdict):
+                    evidence["verdict"] = verdict
+                    self.assertEqual({URL: (URL, HEAD)}, role_evidence.all_reviewed_prs(card))
+                    with self.assertRaisesRegex(WorkflowError, "approve_to_merge"):
+                        args.handler(args)
+            api.assert_not_called()
+            merge.assert_not_called()
 
     def test_managed_merge_stops_if_the_base_moves_after_the_release_checks(self):
         args = role_evidence.parser().parse_args(["merge", "t_a", URL, "--method", "squash"])
@@ -427,10 +449,13 @@ class RolesTest(unittest.TestCase):
 
     def test_coordinator_merge_passes_the_exact_reviewed_head_to_gh(self):
         args = role_evidence.parser().parse_args(["merge", "t_a", URL, "--method", "squash"])
-        card = reviewed_card()
+        card = managed_reviewed_card()
         landed = {"mergeCommit": {"oid": OLD_HEAD}}
         with patch.object(role_evidence, "policy", return_value=MANIFEST), patch.object(role_evidence, "show", return_value=card), \
                 patch.object(role_evidence, "lock", return_value=nullcontext()), \
+                patch.object(role_evidence, "pull_request", return_value=("example/project", "42", {
+                    "state": "OPEN", "headRefOid": HEAD, "baseRefName": "develop",
+                })), patch.object(role_evidence, "branch_tip", return_value=OLD_HEAD), \
                 patch.object(role_evidence, "inspect_release", side_effect=[
                     ("example/project", "42", {}), ("example/project", "42", landed),
                 ]) as inspect, patch.object(role_evidence, "merge_pr") as gh:

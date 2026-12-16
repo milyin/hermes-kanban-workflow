@@ -24,7 +24,7 @@ from kanban import (board_comment, board_event, board_write, card_dir, emit, her
 from references import add_references
 from repository import PR_PATTERN, branch_tip, command, github_repo
 from roles import MARKER, card_id, implementation_handoff, kanban, last_event, policy, show, workflow_code
-from worker_contract import card_links
+from worker_contract import APPROVE_TO_HUMAN_REVIEW, APPROVE_TO_MERGE, REVIEW_APPROVALS, card_links
 
 
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -323,7 +323,7 @@ def verify_live_handoff_prs(candidates, inputs, description, *, open_base_commit
                                     f"but the review verified {reviewed_base}. Request fresh independent review.")
 
 
-def all_reviewed_prs(card, *, allow_stacked=False, require_done=True, check_open_base=True):
+def all_reviewed_prs(card, *, allow_stacked=False, require_done=True, check_open_base=True, require_merge_verdict=False):
     inputs = latest_review(card, require_done=require_done)
     routing = implementation_handoff(card)
     handoff = delivery_handoff(card, routing)
@@ -335,13 +335,20 @@ def all_reviewed_prs(card, *, allow_stacked=False, require_done=True, check_open
     managed = "handoff_evidence" in metadata
     delivery_pins = recovered_prs(metadata) if managed or handoff is not routing else None
     reviewed_bases = {}
+    if require_merge_verdict and not managed:
+        raise WorkflowError("Managed merge requires a verified Reviewer approve_to_merge verdict")
     if managed:
         review_run = completion_event(card)["run_id"]
         run = next(run for run in card["runs"] if run["id"] == review_run)
         evidence = (run.get("metadata") or {}).get("review_evidence") or {}
+        verdict = evidence.get("verdict")
+        if require_merge_verdict and verdict != APPROVE_TO_MERGE:
+            if verdict == APPROVE_TO_HUMAN_REVIEW:
+                raise WorkflowError("The Reviewer approved for human review. Managed merge requires approve_to_merge")
+            raise WorkflowError("Managed merge requires a verified Reviewer approve_to_merge verdict")
         pins = {item["source"]: item["candidate"] for item in evidence.get("references", [])
                 if item.get("candidate") and item.get("sha256") and item.get("url")}
-        if (evidence.get("verdict") != "approved" or set(pins) != set(inputs)
+        if (verdict not in (*REVIEW_APPROVALS, "approved") or set(pins) != set(inputs)
                 or {url: (pin.get("head"), pin.get("base")) for url, pin in pins.items()} != delivery_pins):
             raise WorkflowError("The managed approval lacks a verified review report for the delivered head and base")
         reviewed_bases = {url: pin.get("base_sha") for url, pin in pins.items()}
@@ -439,7 +446,8 @@ def read_integration_report(evidence, integration):
     url = integration["url"]
     if ref["source"] != url or evidence["prior"] != integration["prior"]:
         raise WorkflowError("The Reviewer report belongs to a different release integration")
-    current = verify_integration_report(evidence["report"], evidence["verdict"], integration, ref["candidate"], None)
+    current = verify_integration_report(evidence["report"], evidence["verdict"], integration, ref["candidate"], None,
+                                        review_verdict=evidence.get("review_verdict"))
     if current != evidence:
         raise WorkflowError("The published release integration report changed. Request fresh review.")
     return ref
@@ -451,8 +459,8 @@ def release_integration(card, url):
         return None
     review_id = completion_event(card)["run_id"]
     metadata = next(run for run in card["runs"] if run["id"] == review_id)["metadata"]
-    candidate = next((ref.get("candidate") for ref in metadata.get("review_evidence", {}).get("references", [])
-                      if ref["source"] == url), None)
+    review = metadata.get("review_evidence") or {}
+    candidate = next((ref.get("candidate") for ref in review.get("references", []) if ref["source"] == url), None)
     if not candidate:
         raise WorkflowError("Release integration needs exact-candidate independent acceptance")
     fresh_after = integration.get("fresh_after")
@@ -463,6 +471,7 @@ def release_integration(card, url):
                 "fresh_after": max(fresh_after, reported_at) if fresh_after else reported_at}
     evidence = metadata.get("integration_evidence") or {}
     if (evidence.get("verdict") != "integration_mechanical" or not integration["prior"].get("base_sha")
+            or evidence.get("review_verdict", "approved") != review.get("verdict")
             or evidence.get("reference", {}).get("candidate") != candidate):
         raise WorkflowError("Release integration needs a mechanical comparison or a resolved hold and fresh review")
     read_integration_report(evidence, integration)
@@ -622,7 +631,7 @@ def merge(args):
         card = show(args.card)
         if pending_rework(card):
             raise WorkflowError("Retry the pending PR rework before release")
-        targets = all_reviewed_prs(card)
+        targets = all_reviewed_prs(card, require_merge_verdict=True)
         target = targets.get(args.url.rstrip("/").lower())
         if target is None:
             raise WorkflowError("The latest reviewer completion did not accept this PR")
@@ -634,11 +643,10 @@ def merge(args):
             require_protected_integration_base(repository, pr["baseRefName"])
             require_integration_base(repository, integration["candidate"])
         latest = show(args.card)
-        if pending_rework(latest) or all_reviewed_prs(latest) != targets:
+        if (pending_rework(latest) or completion_event(latest) != completion_event(card)
+                or all_reviewed_prs(latest, require_merge_verdict=True) != targets):
             raise WorkflowError("The latest review changed during merge verification")
         if integration:
-            if completion_event(latest) != completion_event(card):
-                raise WorkflowError("The integration review changed during merge verification")
             inspect_release(manifest, url, head, merged=False, **extra)
             if branch_tip(repository, pr["baseRefName"]) != integration["candidate"]["base_sha"]:
                 raise WorkflowError("The release integration base changed before merge")

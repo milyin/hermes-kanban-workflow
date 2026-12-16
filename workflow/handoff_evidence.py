@@ -8,6 +8,7 @@ from urllib.parse import unquote
 
 from codex_session import WorkflowError
 from repository import command
+from worker_contract import REVIEW_VERDICTS
 
 
 INTEGRATION_HOLD = {
@@ -39,6 +40,7 @@ def integration_instructions(report, candidates, integration):
     url = integration["url"]
     prior = integration["prior"]
     candidate = {**candidates[url], "prior": prior}
+    mechanical = {**candidate, "review_verdict": "<verdict>"}
     return (
         f"For release integration on {url}, the previous review used head {prior['head']} "
         f"and base {prior['base_sha'] or '(unavailable)'}. "
@@ -47,15 +49,15 @@ def integration_instructions(report, candidates, integration):
         "changes brought in by the new base, and the resulting candidate. Check the effect of base "
         "changes and any conflict resolution on reviewed assumptions. Record the SHAs, what changed, "
         "what you verified, and why the prior review does or does not apply. "
-        "Use the normal heading. If equivalence is demonstrated and the full review passes, return "
-        "`approved` and use this stamp on the integration PR:\n"
-        f"{marker(report, 'integration_mechanical', candidate)}\n"
+        "Use the normal heading. If equivalence is demonstrated and the full review passes, choose "
+        "`approve_to_merge` or `approve_to_human_review` and put that verdict in this stamp on the integration PR.\n"
+        f"{marker(report, 'integration_mechanical', mechanical)}\n"
         "If there is material or risky rework, or the comparison is inconclusive, return "
         "`blocked` with the corresponding reason below and use its stamp on the integration PR. "
         "Use inconclusive if prior exact-base evidence is missing.\n" +
         "\n".join(f"{reason}\n{marker(report, verdict, candidate)}"
                   for verdict, reason in INTEGRATION_HOLD.items())
-        + "\nFor changes needed only on another PR, use the normal changes_requested report and result."
+        + "\nFor changes needed only on another PR, use the normal decline report and result."
     )
 
 
@@ -63,9 +65,10 @@ def report_instructions(report, role, candidates, *, stacked=False):
     heading = f"## Hermes handoff {report}"
     if role == "reviewer":
         destinations = candidates or {"one linked issue or Wiki page": None}
+        choices = ", ".join(f"`{verdict}`" for verdict in REVIEW_VERDICTS)
         requirement = ("Post a signed report with your findings for the exact candidate as a comment on each PR, "
                        "or on one linked issue or Wiki page for work without a PR. "
-                       "Replace `<verdict>` in the stamp with `approved` or `changes_requested`. "
+                       f"Replace `<verdict>` in the stamp with the verdict from your result ({choices}). "
                        "Return `blocked` with the concrete obstacle if review cannot proceed.")
         if candidates:
             requirement += " Review each PR using the exact base and head commits in its stamp."
@@ -155,11 +158,13 @@ def verify_reports(report, status, links, candidates, env):
     return receipts
 
 
-def verify_integration_report(report, verdict, integration, candidate, env):
+def verify_integration_report(report, verdict, integration, candidate, env, *, review_verdict=None):
     url = integration["url"]
     prior = integration["prior"]
-    ref, = verify_reports(report, verdict, {"wiki_pages": []}, {url: {**candidate, "prior": prior}}, env)
+    decision = {"review_verdict": review_verdict} if review_verdict else {}
+    bound = {**candidate, "prior": prior, **decision}
+    ref, = verify_reports(report, verdict, {"wiki_pages": []}, {url: bound}, env)
     if not ref.get("published_at"):
         raise EvidencePending("GitHub did not return the integration report publication time")
-    return {"report": report, "verdict": verdict, "prior": prior,
+    return {"report": report, "verdict": verdict, "prior": prior, **decision,
             "reference": {**ref, "candidate": candidate}}

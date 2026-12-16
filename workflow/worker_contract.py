@@ -22,7 +22,12 @@ LINK_PATTERNS = dict(zip(LINK_NAMES, (
 )))
 LABELS = dict(zip(LINK_NAMES, ("Repository", "Issue", "Pull request", "Wiki page")))
 LINK_ROW = re.compile(r"- (Repository|Issue|Pull request|Wiki page): \[[^\]\n]+\]\((?:<([^<>\s]+)>|([^()<>\s]+))\)")
-STATUSES = {"developer": ("ready", "blocked"), "reviewer": ("approved", "changes_requested", "blocked")}
+APPROVE_TO_MERGE = "approve_to_merge"
+APPROVE_TO_HUMAN_REVIEW = "approve_to_human_review"
+DECLINE = "decline"
+REVIEW_APPROVALS = (APPROVE_TO_MERGE, APPROVE_TO_HUMAN_REVIEW)
+REVIEW_VERDICTS = (*REVIEW_APPROVALS, DECLINE)
+STATUSES = {"developer": ("ready", "blocked"), "reviewer": (*REVIEW_VERDICTS, "blocked")}
 RESULT_CORRECTIONS = 2
 LINK_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": list(LINK_NAMES),
@@ -91,7 +96,7 @@ class WorkerBudget:
 def result_schema(role):
     outcome = {
         "developer": "Use ready for a verified deliverable, including an unchanged draft.",
-        "reviewer": "Use approved or changes_requested for a verdict supported by published review evidence.",
+        "reviewer": "Choose approve_to_merge, approve_to_human_review, or decline and publish the same verdict.",
     }[role]
     return {"type": "object", "additionalProperties": False, "required": ["status", "links", "reason"],
             "properties": {"status": {"type": "string", "enum": list(STATUSES[role]),

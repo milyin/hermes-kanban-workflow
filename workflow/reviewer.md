@@ -2,7 +2,7 @@
 
 For dispatched review, call `hermes_run_named_worker`. On `pending` or caller timeout, call it again for the same dispatch and keep the claim. On `host_resource_pressure`, end the turn for automatic retry.
 
-Verify the recorded verdict and lane. If routing fails, keep the error in the saved run and alert the Coordinator with `roles.py alert CARD review`. The operator owns requeueing after joining a session.
+Verify the recorded verdict and lane. Route the worker’s verdict as recorded. If routing fails, keep the error in the saved run and alert the Coordinator with `roles.py alert CARD review`. The operator owns requeueing after joining a session.
 
 ## Learn from review
 

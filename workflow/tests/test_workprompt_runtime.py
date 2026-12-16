@@ -451,17 +451,26 @@ class KanbanConflictReopenTest(unittest.TestCase):
                 card = board.create_task(conn, title="Fixture release", body=body, assignee="build-local",
                                          workspace_kind="scratch", completion_contract="local-only")
 
-                def review_current(commit):
+                base = "c" * 40
+
+                def review_current(commit, *, explicit=False):
                     impl = board.claim_task(conn, card, expect_assignee="build-local")
                     self.assertIsNotNone(impl)
-                    metadata = {"pull_requests": [{"pr_url": url, "head_sha": commit, "base_branch": "main"}]}
-                    self.assertTrue(board.request_review(conn, card, reviewer="qa-local", metadata=metadata,
+                    delivery = {"pull_requests": [{"pr_url": url, "head_sha": commit, "base_branch": "main"}]}
+                    acceptance = {"approved_prs": {url: commit}}
+                    if explicit:
+                        delivery["handoff_evidence"] = {"references": [{"source": url, "url": url + "#verification"}]}
+                        acceptance["review_evidence"] = {"verdict": "approve_to_merge", "references": [{
+                            "source": url, "url": url + "#issuecomment-1", "sha256": "e" * 64,
+                            "candidate": {"head": commit, "base": "main", "base_sha": base},
+                        }]}
+                    self.assertTrue(board.request_review(conn, card, reviewer="qa-local", metadata=delivery,
                                                          expected_run_id=impl.current_run_id))
                     reviewer = board.claim_review_task(conn, card, expect_assignee="qa-local")
                     self.assertIsNotNone(reviewer)
                     review_id = reviewer.current_run_id
                     self.assertTrue(board.complete_task(conn, card, summary="Fixture checked", expected_run_id=review_id,
-                                                        metadata={"approved_prs": {url: commit}}))
+                                                        metadata=acceptance))
                     return review_id
 
                 original_review = review_current(head)
@@ -526,6 +535,7 @@ class KanbanConflictReopenTest(unittest.TestCase):
                         patch.object(role_evidence, "hermes_home", return_value=Path(area)), \
                         patch.object(role_evidence, "references_db", return_value=path), \
                         patch.object(role_evidence, "pull_request", side_effect=live), \
+                        patch.object(role_evidence, "branch_tip", return_value=base), \
                         patch.object(role_evidence, "gh_api", side_effect=list_reviews), \
                         patch.object(role_evidence, "app_github", return_value=nullcontext({"GH_CONFIG_DIR": area})), \
                         patch.object(role_evidence, "command", side_effect=write), \
@@ -561,7 +571,7 @@ class KanbanConflictReopenTest(unittest.TestCase):
                         role_evidence.latest_review(show(card), require_done=False)
                     verifying_rework = False
                     pr["headRefOid"] = revised
-                    self.assertGreater(review_current(revised), original_review)
+                    self.assertGreater(review_current(revised, explicit=True), original_review)
                     self.assertEqual({url: (url, revised)}, role_evidence.all_reviewed_prs(show(card)))
                     history = {run["id"]: run["metadata"] for run in show(card)["runs"]}
                     self.assertEqual({url: head}, history[original_review]["approved_prs"])

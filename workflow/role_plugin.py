@@ -353,7 +353,7 @@ def register(context):
                        {**handoff_fields, "reason": {"type": "string"}},
                        lambda args: handoff_recovery("supersede", args, args["reason"]))
     register_card_tool("hermes_merge_reviewed_pr",
-                       "Merge a PR on a Done card after verifying its reviewed head, approval, final branch, and checks.",
+                       "Merge a PR on a Done card with a verified Reviewer approve_to_merge verdict, operator approval, and passing release checks.",
                        {"pr_url": url, "method": {"type": "string", "enum": ["merge", "squash", "rebase"]}},
                        merge_reviewed_pr)
     register_card_tool("hermes_return_pr_for_rework",

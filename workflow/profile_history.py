@@ -19,7 +19,8 @@ from profile_report import REPORT, readback
 
 ID = re.compile(r"[0-9a-f]{32}")
 OUTCOMES = {"completed", "interrupted", "failed", "unavailable", "ready", "approved",
-            "changes_requested", "blocked", "operator_intervened", "result_format_failure", "host_resource_pressure"}
+            "changes_requested", "approve_to_merge", "approve_to_human_review", "decline", "blocked",
+            "operator_intervened", "result_format_failure", "host_resource_pressure"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS profiles (name TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS turns (

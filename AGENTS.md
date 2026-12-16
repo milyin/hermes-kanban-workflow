@@ -13,3 +13,14 @@ Write required actions, inputs, and stopping conditions directly in working prom
 ## Kanban
 
 Kanban routes and tracks work. Pass task information between roles through the linked records, which guide implementation and review. Check this separation when designing or reviewing workflow changes.
+
+## Project review authority
+
+The independent Reviewer worker prompt owns the project verdict and must require one of three explicit decisions. The Reviewer and Developer profiles and the managed runner handle administrative routing. They must never choose, infer, or upgrade a project verdict. An approve-to-merge verdict is separate from GitHub release authorization.
+
+## Reviewer checklist
+
+- Check the linked scope, the exact candidate head and base, applicable project rules, and the full diff and test evidence.
+- Check that the Reviewer worker prompt, result schema, and published report distinguish approve to merge, approve to human review, and decline.
+- Verify that the runner routes the exact published verdict, that human review stays on the human path, and that managed merge also checks separate operator approval and repository policy.
+- Confirm that findings and verification are durable in the linked records.

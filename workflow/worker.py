@@ -43,8 +43,9 @@ from references import reference_url, remove_legacy_pr_entries
 from repository import (PR_PATTERN, branch_tip, command, git, github_repo, head_repository, read_pr, verify_draft,
                         verify_worker_checkout)
 from roles import hold_card, implementation_handoff, last_event, review_target
-from worker_contract import (ResultFormatFailure, WorkerBudget, WorkerDeadline, card_links, correct_result,
-                             parse_result, replace_card_links, result_schema, worker_limits)
+from worker_contract import (APPROVE_TO_MERGE, DECLINE, REVIEW_APPROVALS, REVIEW_VERDICTS, ResultFormatFailure,
+                             WorkerBudget, WorkerDeadline, card_links, correct_result, parse_result, replace_card_links,
+                             result_schema, worker_limits)
 from worker_sandbox import DEFAULT_POLICY, PRIVATE_PATHS, launch_configuration
 from worker_settings import approved_unsafe, launch_options, read_worker, worker_launch
 from workprompts import recorded_repository
@@ -53,9 +54,9 @@ from workprompts import recorded_repository
 COPILOT_HISTORY = "copilot-events.jsonl"
 COPILOT_RUN = "copilot-run.json"
 OPERATOR_HOLD = "Operator joined the worker session. Return the card to Ready after updating the linked scope."
-SUCCESSFUL_HANDOFFS = ("ready", "approved", "changes_requested")
-HANDOFF_OUTCOMES = {"ready": "review_requested", "approved": "completed",
-                    "changes_requested": "changes_requested", "blocked": "blocked"}
+SUCCESSFUL_HANDOFFS = ("ready", *REVIEW_VERDICTS)
+HANDOFF_OUTCOMES = {"ready": "review_requested", **dict.fromkeys(REVIEW_APPROVALS, "completed"),
+                    DECLINE: "changes_requested", "blocked": "blocked"}
 
 
 class OperatorIntervened(Exception):
@@ -632,18 +633,20 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         current = result["links"] or links
         metadata = {}
         status = result["status"]
+        if status == APPROVE_TO_MERGE and not reviewed:
+            raise EvidencePending("Approve to merge requires a pull request. Record a verdict for the linked deliverable.")
         interim_stack = (role == "reviewer" and stacked and status == "blocked" and reviewed
                          and result["reason"].startswith(STACK_REVIEW_ACCEPTED))
         comparison = None
         if compare_integration:
-            comparison = ("integration_mechanical" if status == "approved" else
+            comparison = ("integration_mechanical" if status in REVIEW_APPROVALS else
                           next((verdict for verdict, reason in INTEGRATION_HOLD.items()
                                 if status == "blocked" and result["reason"] == reason), None))
-            if status == "changes_requested" and len(reviewed) == 1:
+            if status == DECLINE and len(reviewed) == 1:
                 raise EvidencePending("Record the release integration comparison before routing changes")
             if comparison == "integration_mechanical" and not integration["prior"].get("base_sha"):
                 raise EvidencePending("A mechanical conclusion requires a previously reviewed base commit")
-        if not completed and (status in {"approved", "changes_requested"} or interim_stack or comparison
+        if not completed and (status in REVIEW_VERDICTS or interim_stack or comparison
                               or status == "ready" and not current["pull_requests"]):
             # Retry a readback or a missed transition without repeating publication or making a new verdict.
             save_corrected_response(raw)
@@ -665,7 +668,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                 metadata["handoff_evidence"] = {"report": report, "references": verify_reports(
                     report, "ready", current, {}, env)}
             save(run_dir / "worker-work.json", {**work, "reported_prs": pulls})
-        elif status in {"approved", "changes_requested"} or interim_stack or comparison:
+        elif status in REVIEW_VERDICTS or interim_stack or comparison:
             if current != links:
                 raise EvidencePending("Worker links changed during review. Request a fresh review.")
             verdict = "stack_accepted" if interim_stack else status
@@ -674,10 +677,11 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                 candidate = reviewed[url]
                 metadata["integration_evidence"] = verify_integration_report(
                     report, comparison, integration, candidate, env,
+                    review_verdict=status if status in REVIEW_APPROVALS else None,
                 )
                 references = [metadata["integration_evidence"]["reference"]]
                 siblings = {key: value for key, value in reviewed.items() if key != url}
-                if status == "approved" and siblings:
+                if status in REVIEW_APPROVALS and siblings:
                     references.extend(verify_reports(report, verdict, links, siblings, env))
             else:
                 references = verify_reports(report, verdict, links, reviewed, env)
@@ -688,7 +692,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             metadata["review_evidence"] = {"verdict": verdict, "references": references}
             if issue_delivery:
                 metadata["review_evidence"]["delivery"] = issue_delivery
-            if status == "approved":
+            if status in REVIEW_APPROVALS:
                 metadata["approved_prs"] = {url: candidate["head"] for url, candidate in reviewed.items()}
         if not completed and result["status"] in SUCCESSFUL_HANDOFFS:
             finish_admission()
@@ -900,7 +904,7 @@ def route(args, show, role, result, metadata):
         reviewer = review_target(show, args.worker)
         board_command(args, "request-review", args.card, "--reviewer", reviewer,
                       "--summary", "Developer worker requested review.", "--metadata", json.dumps(metadata))
-    elif status in {"approved", "changes_requested"}:
+    elif status in REVIEW_VERDICTS:
         if role != "reviewer":
             raise WorkflowError("Only the independent Reviewer can record a verdict")
         implementer = implementation_handoff(show).get("profile")
@@ -909,7 +913,7 @@ def route(args, show, role, result, metadata):
         evidence = metadata.get("review_evidence") or {}
         if evidence.get("verdict") != status or not evidence.get("references"):
             raise EvidencePending("A review verdict requires verified external evidence")
-        if status == "approved":
+        if status in REVIEW_APPROVALS:
             board_command(args, "complete", args.card, "--summary", "Reviewer worker approved the handoff.",
                           "--metadata", json.dumps(metadata))
             restore_implementer(args, implementer, completed=True)

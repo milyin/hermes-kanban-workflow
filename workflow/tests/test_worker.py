@@ -49,7 +49,7 @@ class WorkerContractTest(unittest.TestCase):
 
     def test_result_links_require_complete_replacements_for_both_roles(self):
         complete = {"repositories": [], "issues": [ISSUE], "pull_requests": [PR], "wiki_pages": []}
-        for role, status in (("developer", "ready"), ("reviewer", "approved")):
+        for role, status in (("developer", "ready"), ("reviewer", "approve_to_human_review")):
             with self.subTest(role=role):
                 result = {"status": status, "links": None, "reason": None}
                 self.assertEqual(result, parse_result(json.dumps(result), role))
@@ -69,7 +69,7 @@ class WorkerContractTest(unittest.TestCase):
 
     def test_result_fields_and_blocked_rules(self):
         result = {"status": "blocked", "links": None, "reason": "Synthetic blocker"}
-        for role, status in (("developer", "ready"), ("reviewer", "approved")):
+        for role, status in (("developer", "ready"), ("reviewer", "approve_to_human_review")):
             with self.subTest(role=role):
                 self.assertEqual(result, parse_result(json.dumps(result), role))
                 for missing in result:
@@ -83,12 +83,24 @@ class WorkerContractTest(unittest.TestCase):
                     with self.subTest(malformed=malformed), self.assertRaises(WorkflowError):
                         parse_result(json.dumps(malformed), role)
         with self.assertRaises(WorkflowError):
-            parse_result('{"status":"approved","links":null,"reason":null}', "developer")
+            parse_result('{"status":"approve_to_human_review","links":null,"reason":null}', "developer")
+
+    def test_reviewer_schema_requires_an_explicit_project_verdict(self):
+        expected = ["approve_to_merge", "approve_to_human_review", "decline", "blocked"]
+        self.assertEqual(expected, worker_contract.result_schema("reviewer")["properties"]["status"]["enum"])
+        for verdict in expected[:-1]:
+            result = {"status": verdict, "links": None, "reason": None}
+            self.assertEqual(result, parse_result(json.dumps(result), "reviewer"))
+            with self.assertRaisesRegex(WorkflowError, "Invalid developer worker status"):
+                parse_result(json.dumps(result), "developer")
+        for legacy in ("approved", "changes_requested"):
+            with self.assertRaisesRegex(WorkflowError, "Invalid reviewer worker status"):
+                parse_result(json.dumps({"status": legacy, "links": None, "reason": None}), "reviewer")
 
     def test_strict_json_rejects_duplicate_fields_constants_and_invalid_utf8(self):
         for raw in (
-            '{"status":"approved","links":null,"reason":null,"reason":null}',
-            '{"status":"approved","links":null,"reason":NaN}',
+            '{"status":"approve_to_human_review","links":null,"reason":null,"reason":null}',
+            '{"status":"approve_to_human_review","links":null,"reason":NaN}',
             b'{"status":"blocked","links":null,"reason":"\xff"}',
         ):
             with self.subTest(raw=raw), self.assertRaises(WorkflowError):
@@ -165,7 +177,7 @@ class WorkerRunTest(unittest.TestCase):
         corrected = json.dumps({"status": "blocked", "links": None, "reason": blocker})
         secret = "synthetic-secret-in-an-unexpected-key"
         duplicate = f'{{"{secret}":null,"{secret}":null}}'
-        schema_invalid = '{"status":"approved","links":null,"reason":"unexpected reason"}'
+        schema_invalid = '{"status":"approve_to_human_review","links":null,"reason":"unexpected reason"}'
         for responses, status, diagnostic in (
             ([corrected], "blocked", None),
             ([malformed, corrected], "blocked", "Invalid control character"),
@@ -236,7 +248,7 @@ class WorkerRunTest(unittest.TestCase):
                     self.assertNotIn(blocker, prompt)
 
     def test_live_operator_attachment_discards_the_earlier_worker_result(self):
-        approved = json.dumps({"status": "approved", "links": None, "reason": None})
+        approved = json.dumps({"status": "approve_to_human_review", "links": None, "reason": None})
         for responses in ([approved], ["invalid JSON", approved]):
             with self.subTest(turns=len(responses)), TemporaryDirectory() as temporary:
                 root = Path(temporary)

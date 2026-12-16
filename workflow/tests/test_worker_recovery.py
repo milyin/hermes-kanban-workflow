@@ -186,7 +186,7 @@ class DraftBlockDispatchTest(unittest.TestCase):
                     self.assertEqual("<p>BLOCKED: Worker needs attention. Inspect the saved worker result before requeueing.</p>\n", rendered)
 
     def test_review_waits_for_linked_report_then_retries_the_same_verdict(self):
-        for verdict in ("approved", "changes_requested"):
+        for verdict in ("approve_to_merge", "approve_to_human_review", "decline"):
             with self.subTest(verdict=verdict), self.native_board() as (db, home), ExitStack() as stack:
                 body = BODY + f"- Pull request: [Candidate](<{PR}>)\n"
                 card = board.create_task(db, title="Review a synthetic delivery", body=body, assignee="developer",
@@ -203,7 +203,7 @@ class DraftBlockDispatchTest(unittest.TestCase):
                 provider = Mock(return_value=(result, json.dumps(result)))
                 publication = PR + "#issuecomment-123"
                 external = Mock(return_value="[[]]")
-                if verdict == "changes_requested":
+                if verdict == "decline":
                     external.side_effect = WorkflowError("gh api: synthetic readback failure")
                 emitted = []
                 for key, value in {
@@ -227,7 +227,7 @@ class DraftBlockDispatchTest(unittest.TestCase):
                 failed = dispatch()
                 self.assertEqual("blocked", emitted[-1]["status"])
                 self.assertTrue(emitted[-1]["evidence_pending"])
-                if verdict == "changes_requested":
+                if verdict == "decline":
                     self.assertIn("gh api: synthetic readback failure", emitted[-1]["reason"])
                 external.side_effect = None
                 self.assertEqual("blocked", board.get_task(db, card).status)
@@ -242,13 +242,16 @@ class DraftBlockDispatchTest(unittest.TestCase):
                 technical = "Synthetic private rationale and test output"
                 comment = {"id": 123, "html_url": publication}
 
-                def published(candidate):
-                    stamp = handoff_evidence.marker(report, verdict, candidate)
+                def published(candidate, published_verdict=verdict):
+                    stamp = handoff_evidence.marker(report, published_verdict, candidate)
                     comment["body"] = f"## Hermes handoff {report}\n{stamp}\n\n{technical}"
                     external.return_value = json.dumps([[], [comment]])
 
                 # Wrong-head content is present but cannot satisfy verification.
                 published({**pin, "head": "c" * 40})
+                with self.assertRaisesRegex(handoff_evidence.EvidencePending, "reviewed head and base"):
+                    handoff_evidence.verify_reports(report, verdict, card_links(body), {PR: pin}, {})
+                published(pin, "decline" if verdict != "decline" else "approve_to_merge")
                 with self.assertRaisesRegex(handoff_evidence.EvidencePending, "reviewed head and base"):
                     handoff_evidence.verify_reports(report, verdict, card_links(body), {PR: pin}, {})
                 published(pin)
@@ -266,7 +269,7 @@ class DraftBlockDispatchTest(unittest.TestCase):
                 task = board.get_task(db, card)
                 self.assertEqual("developer", task.assignee)
                 run = board.latest_run(db, card)
-                if verdict == "approved":
+                if verdict != "decline":
                     self.assertEqual("done", task.status)
                     self.assertEqual({PR: head}, run.metadata["approved_prs"])
                     evidence = run.metadata["review_evidence"]
@@ -346,7 +349,7 @@ class DraftBlockDispatchTest(unittest.TestCase):
                 kwargs["on_launch"]()
                 report = worker.load(report_path)["report"]
                 if model == "previous-review-model":
-                    verdict = "approved"
+                    verdict = "approve_to_merge"
                     stamp = handoff_evidence.marker(report, verdict)
                 else:
                     self.assertEqual(("current-review-model", "high"), (model, kwargs["effort"]))
@@ -354,7 +357,7 @@ class DraftBlockDispatchTest(unittest.TestCase):
                     self.assertFalse(correction.exists())
                     self.assertIn("findings for the exact candidate", prompt)
                     self.assertIn("The managed runner routes your result", prompt)
-                    verdict = "changes_requested"
+                    verdict = "decline"
                     stamp = handoff_evidence.marker(report, verdict, pin)
                 comment_id = len(comments) + 1
                 comments.append({"id": comment_id, "html_url": f"{PR}#issuecomment-{comment_id}",
@@ -395,7 +398,7 @@ class DraftBlockDispatchTest(unittest.TestCase):
             old_comment, = comments
             old_response = directory / "runs" / str(first_review) / "worker-response.json"
             first_session = review.call_args.kwargs["session_id"]
-            self.assertEqual("approved", json.loads(worker.load(correction)["response"])["status"])
+            self.assertEqual("approve_to_merge", json.loads(worker.load(correction)["response"])["status"])
             preset.write_text("agent: copilot\nmodel: current-review-model\neffort: high\n")
             self.assertTrue(board.unblock_task(db, card))
             stale_review, _ = claim("reviewer", "review")
@@ -415,11 +418,11 @@ class DraftBlockDispatchTest(unittest.TestCase):
             self.assertTrue(correction.exists())
 
             fresh_review, _ = claim("reviewer", "review")
-            self.assertEqual("changes_requested", run("reviewer", fresh_review)["status"])
+            self.assertEqual("decline", run("reviewer", fresh_review)["status"])
             self.assertEqual(2, review.call_count)
             self.assertNotEqual(first_session, review.call_args.kwargs["session_id"])
             self.assertEqual(old_comment, comments[0])
-            self.assertEqual("approved", json.loads(old_response.read_text())["status"])
+            self.assertEqual("approve_to_merge", json.loads(old_response.read_text())["status"])
             task = board.get_task(db, card)
             self.assertEqual(("ready", "developer", body), (task.status, task.assignee, task.body))
             runs = {run.id: run for run in board.list_runs(db, card)}
@@ -929,11 +932,11 @@ class LatePublicationTest(unittest.TestCase):
             self.assertIsNotNone(reviewer)
             self.assertEqual({PR: {"head": head, "base": "main"}}, worker.review_receipt(show(args)))
             review = SimpleNamespace(card=card, run_id=reviewer.current_run_id, board="test", worker="reviewer")
-            client.messages = {"turn": '{"status":"approved","links":null,"reason":null}'}
+            client.messages = {"turn": '{"status":"approve_to_merge","links":null,"reason":null}'}
             with patch.dict(os.environ, {"HERMES_KANBAN_RUN_ID": str(review.run_id)}), \
                     patch.object(worker, "wait_for_handoff", return_value=False):
                 worker.run(review)
-            self.assertEqual("approved", emitted[-1]["status"])
+            self.assertEqual("approve_to_merge", emitted[-1]["status"])
             self.assertEqual("done", board.get_task(db, card).status)
             self.assertEqual({PR: head}, board.latest_run(db, card).metadata["approved_prs"])
             self.assertEqual([publication], publications)

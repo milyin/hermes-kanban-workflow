@@ -196,7 +196,7 @@ class ReleaseIntegrationTest(unittest.TestCase):
                 self.assertTrue(board.complete_task(
                     connection, card, expected_run_id=run, summary="Fixture reviewed",
                     metadata={"approved_prs": {URL: candidate["head"]}, **metadata,
-                              "review_evidence": {"verdict": "approved", "references": [reference]}},
+                              "review_evidence": {"verdict": "approve_to_merge", "references": [reference]}},
                 ))
 
             with patch.multiple(release, policy=lambda: MANIFEST, show=show, hermes_home=lambda: area,
@@ -230,11 +230,17 @@ class ReleaseIntegrationTest(unittest.TestCase):
 
                 def publish_comparison(comment_id, verdict, integration, candidate):
                     report = f"fixture-{comment_id}"
-                    stamp = handoff_evidence.marker(report, verdict, {**candidate, "prior": integration["prior"]})
+                    review_verdict = "approve_to_merge" if verdict == "integration_mechanical" else None
+                    bound = {**candidate, "prior": integration["prior"]}
+                    if review_verdict:
+                        bound["review_verdict"] = review_verdict
+                    stamp = handoff_evidence.marker(report, verdict, bound)
                     comments.append({"id": comment_id, "html_url": f"{URL}#issuecomment-{comment_id}",
                                      "created_at": "2026-01-02T10:00:00Z",
                                      "body": f"## Hermes handoff {report}\n{stamp}\nCompared behavior: {scenario}.\n"})
-                    return handoff_evidence.verify_integration_report(report, verdict, integration, candidate, None)
+                    return handoff_evidence.verify_integration_report(
+                        report, verdict, integration, candidate, None, review_verdict=review_verdict,
+                    )
 
                 evidence = publish_comparison(2, verdict, integration, candidate)
 
