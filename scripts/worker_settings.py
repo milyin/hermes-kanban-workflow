@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import os
 
+from model_choices import identifier, validate_effort
 from profile_names import profile_name
 from project_policy import read_yaml
 from runtime_packages import check_parents, info, read_file, write_atomic
@@ -11,10 +12,6 @@ from workprompts import recorded_repository
 
 
 AGENTS = ("codex", "copilot")
-EFFORTS = {
-    "codex": ("none", "minimal", "low", "medium", "high", "xhigh"),
-    "copilot": ("none", "minimal", "low", "medium", "high", "xhigh", "max"),
-}
 CODEX_MODEL_FILE = "default-codex-model"
 
 
@@ -36,13 +33,17 @@ def validate_worker(settings, label):
         type(settings["host_mode"]) is not bool or settings.get("agent") != "copilot"
     ):
         raise ValueError(f"{label} host_mode must be a boolean and requires agent: copilot")
-    if "effort" in settings and settings["effort"] not in EFFORTS[settings.get("agent", "codex")]:
-        raise ValueError(f"{label} reasoning effort is unavailable for the selected worker")
+    if "effort" in settings:
+        # Keep older presets readable so the settings editor can repair an incompatible pair.
+        validate_effort("codex", None, settings["effort"])
     if "unsafe" in settings and type(settings["unsafe"]) is not bool:
         raise ValueError(f"{label} unsafe must be a boolean")
     model = settings.get("model")
-    if model is not None and (model.startswith("-") or any(char.isspace() or not char.isprintable() for char in model)):
-        raise ValueError(f"{label} model must be a single model ID")
+    if model is not None:
+        try:
+            identifier(model)
+        except ValueError as error:
+            raise ValueError(f"{label} model must be a single model ID of at most 200 characters") from error
     return settings
 
 
@@ -118,7 +119,5 @@ def launch_options(home, checkout, profile, settings, overrides):
     agent = overrides.get("agent", preset)
     inherited = settings if agent == preset else {}
     effort = overrides.get("effort", inherited.get("effort"))
-    if effort is not None and effort not in EFFORTS[agent]:
-        raise ValueError(f"Reasoning effort {effort!r} is unavailable for {agent}")
     unsafe = overrides["unsafe"] if "unsafe" in overrides else approved_unsafe(home, checkout, profile, inherited)
     return effort, unsafe

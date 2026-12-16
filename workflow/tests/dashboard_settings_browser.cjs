@@ -24,7 +24,7 @@ async function main() {
     const page = await browser.newPage();
     page.on("pageerror", (error) => console.error("Page error", error.message));
     page.on("response", async (response) => {
-      if (response.url().includes(endpoint) && response.status() >= 500) {
+      if (response.url().includes("/api/plugins/hermes-kanban-workflow/") && response.status() >= 500) {
         console.error("Settings endpoint failure", response.status(), await response.text());
       }
     });
@@ -32,6 +32,12 @@ async function main() {
     assert.equal((await fetch(fixture.url + endpoint)).status, 401);
     const unauth = await fetch(fixture.url + endpoint, { method: "PUT", body: "{}" });
     assert.equal(unauth.status, 401);
+    if (fixture.launch) {
+      await page.goto(fixture.launch).catch(() => { throw new Error("Native dashboard launch failed"); });
+      await page.waitForURL((url) => url.pathname === "/").catch(() => {
+        throw new Error("Native dashboard did not redeem its launch link");
+      });
+    }
     await page.goto(fixture.url + "/workflow");
     await page.getByRole("table", { name: "Settings inventory" }).waitFor().catch(async (error) => {
       console.error((await page.locator("body").innerText()).slice(0, 2500));
@@ -72,6 +78,34 @@ async function main() {
 
     await page.locator("summary").filter({ hasText: /^developer$/ }).click();
     await page.getByText("Project/developer/prompt.md", { exact: true }).first().waitFor();
+    const settings = page.locator("details").filter({ has: page.locator("summary", { hasText: /^developer$/ }) });
+    const suggestions = settings.getByRole("combobox", { name: "Worker model suggestions", exact: true });
+    const workerModel = settings.getByRole("textbox", { name: "Worker model", exact: true });
+    const workerEffort = settings.getByRole("textbox", { name: "Reasoning effort", exact: true });
+    const saveWorker = settings.getByRole("button", { name: "Save profile worker" });
+    await suggestions.selectOption({ label: "listed-codex (recommended)" });
+    await settings.getByRole("combobox", { name: "Reasoning effort suggestions", exact: true }).selectOption({ label: "high" });
+    await saveWorker.click();
+    await settings.getByText(/Effective worker codex · listed-codex · Requested effort high/).waitFor();
+    const path = join(fixture.checkout, "developer/worker.yaml");
+    const fromPickers = readFileSync(path, "utf8");
+    await workerModel.fill("omitted-model");
+    await workerEffort.fill("omitted-effort");
+    await saveWorker.click();
+    await settings.getByText(/Effective worker codex · omitted-model · Requested effort omitted-effort/).waitFor();
+    await workerModel.fill("listed-codex");
+    await workerEffort.fill("high");
+    await saveWorker.click();
+    await settings.getByText(/Effective worker codex · listed-codex · Requested effort high/).waitFor();
+    assert.equal(readFileSync(path, "utf8"), fromPickers);
+    await workerEffort.fill("unsupported-effort");
+    await saveWorker.click();
+    await settings.getByRole("alert").getByText(/Choose a supported level/).waitFor();
+    assert.equal(readFileSync(path, "utf8"), fromPickers);
+    await workerModel.fill("");
+    await workerEffort.fill("");
+    await saveWorker.click();
+    await settings.getByText(/Effective worker codex · fixture-default · Default effort/).waitFor();
     await page.getByRole("textbox", { name: "Project prompt replacement", exact: true }).fill(fixture.replacement);
     await page.getByRole("button", { name: "Commit project prompt" }).click();
     await page.getByText(/Committed locally at/).waitFor();
@@ -96,6 +130,33 @@ async function main() {
 
     await page.getByRole("tab", { name: "Cards" }).click();
     await page.getByText("Synthetic active turn", { exact: true }).waitFor();
+    const developer = page.getByRole("group", { name: /Developer/ });
+    await developer.getByRole("textbox", { name: "Model", exact: true }).fill("card-manual");
+    await developer.getByRole("textbox", { name: "Reasoning effort", exact: true }).fill("card-effort");
+    await page.getByRole("button", { name: "Save worker settings" }).click();
+    await developer.getByText(/Effective worker codex · card-manual · Requested effort card-effort/).waitFor();
+    await developer.getByRole("textbox", { name: "Model", exact: true }).fill("");
+    await developer.getByRole("textbox", { name: "Reasoning effort", exact: true }).fill("");
+    await page.getByRole("button", { name: "Save worker settings" }).click();
+    await developer.getByText(/Effective worker codex · fixture-default · Default effort/).waitFor();
+
+    await page.getByRole("tab", { name: "Profiles" }).click();
+    await page.getByRole("combobox", { name: "Profile", exact: true }).selectOption("developer");
+    const nativeModel = page.getByRole("textbox", { name: "Hermes model", exact: true });
+    const nativeEffort = page.getByRole("textbox", { name: "Hermes reasoning effort", exact: true });
+    const saveNative = page.getByRole("button", { name: "Save Hermes model and effort" });
+    await nativeModel.fill("native-only-model").catch(async (error) => {
+      console.error((await page.locator("body").innerText()).slice(0, 2500));
+      throw error;
+    });
+    await nativeEffort.fill("manual-provider-tier");
+    await saveNative.click();
+    await page.getByText(/native-only-model · Requested effort manual-provider-tier/).waitFor();
+    assert.doesNotMatch(readFileSync(path, "utf8"), /native-only-model|manual-provider-tier/);
+    await nativeEffort.fill("");
+    await nativeModel.fill("synthetic");
+    await saveNative.click();
+    await page.getByText(/synthetic · Default effort/).waitFor();
   } finally {
     await browser.close();
   }

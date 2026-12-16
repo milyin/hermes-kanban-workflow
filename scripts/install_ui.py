@@ -46,7 +46,7 @@ def progress(message):
     write(message, stream=sys.stderr, flush=True)
 
 
-def ask(label, default="", validate=str):
+def ask(label, default="", validate=str, *, strip=True):
     prompt = f"{label} [{default}]: " if default else f"{label}: "
     console = _console(sys.stdout)
     while True:
@@ -62,7 +62,7 @@ def ask(label, default="", validate=str):
         except UnicodeError:
             error(f"Could not read the answer for {label}. Retype it using a UTF-8 terminal.")
             continue
-        value = answer.strip()
+        value = answer.strip() if strip else answer
         if any(unicodedata.category(char) == "Cc" for char in value):
             error("Remove control characters from the answer and try again.")
             continue

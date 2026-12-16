@@ -8,13 +8,14 @@ import sys
 from types import SimpleNamespace
 
 from board_settings import board_settings
-from card_settings import EFFORTS, ROLES, read_card_settings, settings_path, validate_card_settings
+from card_settings import ROLES, read_card_settings, settings_path, validate_card_settings
 from codex_session import WorkflowError
-from deployment import board_database, configured_board
+from deployment import board_database, configured_board, environment
 from kanban import CARD_PATTERN, board_event, board_write, emit, hermes_home, load, lock, save, workprompt_repository
+from model_choices import validate_effort, worker_catalog
 from roles import MARKER, board_action
 from worker_contract import LINK_NAMES, card_links, normalize_links
-from worker_settings import launch_options, read_worker, worker_launch
+from worker_settings import CODEX_MODEL_FILE, launch_options, read_worker, worker_launch
 
 
 ACTIVE = "t.status NOT IN ('done', 'archived')"
@@ -141,7 +142,11 @@ def list_cards(home, board, database):
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
         db.row_factory = sqlite3.Row
         rows = db.execute(CARD_QUERY + " ORDER BY t.priority DESC, t.created_at DESC, t.id").fetchall()
-    return {"board": board, "efforts": EFFORTS, "cards": [card_data(home, board, row) for row in rows]}
+    try:
+        codex_default = (home / "kanban-workflow" / CODEX_MODEL_FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        codex_default = None
+    return {"board": board, "codex_default": codex_default, "cards": [card_data(home, board, row) for row in rows]}
 
 
 def update_settings(home, scope, database, request):
@@ -154,8 +159,14 @@ def update_settings(home, scope, database, request):
         if read_card_settings(scope) != expected:
             raise WorkflowError("Worker settings changed. Refresh the card before saving.")
         effective = resolved_settings(home, row, settings)
+        catalogs = {}
         for role in ROLES:
             override = settings.get(role, {})
+            agent, model, effort = (effective[role][key] for key in ("agent", "model", "effort"))
+            if override != expected.get(role, {}) and effort is not None:
+                if agent not in catalogs:
+                    catalogs[agent] = worker_catalog(home, agent, environment(home.parent, home=home))
+                validate_effort(agent, model, effort, catalogs[agent])
             if (effective[role]["unsafe"] and override != expected.get(role, {})
                     and request.get("approve_unsafe") is not True):
                 raise ValueError(f"Explicit approval is required for unsafe {role} worker configuration")

@@ -554,7 +554,11 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             try:
                 finish_admission = run_context.enter_context(managed_run(home))
                 if agent == "copilot":
-                    instruction += "\n\n" + signing_instructions(args.worker, model, effort)
+                    if model.lower() == "fusion":
+                        tier = f"requested routing tier {effort}" if effort else "the default routing tier"
+                        instruction += f"\n\nCopilot Fusion uses {tier}. The routed model determines reasoning effort."
+                    instruction += "\n\n" + signing_instructions(
+                        args.worker, model, None if model.lower() == "fusion" else effort)
                     result, raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
                                              private_paths=copilot_private_paths(args, home, sandbox),
                                              environment=env, token=copilot_token(home, os.environ),

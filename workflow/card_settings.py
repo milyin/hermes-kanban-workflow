@@ -1,7 +1,7 @@
 """Per-card worker overrides stored outside the card's editable description."""
 
 from kanban import card_dir, load
-from worker_settings import EFFORTS, validate_worker
+from worker_settings import validate_worker
 
 
 ROLES = ("developer", "reviewer")
@@ -14,12 +14,7 @@ def validate_card_settings(value):
     for role, settings in value.items():
         if not isinstance(settings, dict) or set(settings) - {"agent", "model", "effort", "unsafe"}:
             raise ValueError(f"Invalid {role} worker configuration")
-        worker = {key: settings[key] for key in ("agent", "model") if key in settings}
-        validate_worker(worker, role)
-        if "effort" in settings and (settings["effort"] not in EFFORTS.get(worker.get("agent"), EFFORTS["copilot"])):
-            raise ValueError(f"Invalid {role} reasoning effort")
-        if "unsafe" in settings and type(settings["unsafe"]) is not bool:
-            raise ValueError(f"{role} unsafe must be a boolean")
+        validate_worker(settings, role)
         if settings:
             result[role] = settings
     return result

@@ -183,6 +183,10 @@ main() {
                 [[ $# -ge 2 && -n $2 ]] || fail "$1 requires a value"
                 installer_args+=("$1" "$2")
                 shift 2 ;;
+            --worker-model|--worker-effort)
+                [[ $# -ge 3 && -n $2 ]] || fail "$1 requires a profile and a value"
+                installer_args+=("$1" "$2" "$3")
+                shift 3 ;;
             --enable-field-service-upstream|--enable-field-service-downstream)
                 installer_args+=("$1")
                 shift ;;
@@ -199,7 +203,7 @@ main() {
                 shift 2 ;;
             -h|--help)
                 printf '%s\n' \
-                    "Usage: bootstrap.sh [--non-interactive] [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH] [--enable-field-service-upstream] [--enable-field-service-downstream] [--copilot-worker PROFILE] [--verbose]" \
+                    "Usage: bootstrap.sh [--non-interactive] [--parent DIRECTORY] [--ref BRANCH] [--workflow-repo OWNER/REPO] [--workflow-branch BRANCH] [--enable-field-service-upstream] [--enable-field-service-downstream] [--copilot-worker PROFILE] [--worker-model PROFILE MODEL] [--worker-effort PROFILE EFFORT] [--verbose]" \
                     "Use --parent with --non-interactive. For a fresh project, pass --workflow-repo '' for local Git." \
                     "Use --verbose for sanitized transfer and installation diagnostics."
                 return ;;

@@ -28,6 +28,7 @@ from kanban import (CODEX_MODEL_FILE, SESSION_RESTART, SOURCE, card_dir, cli as 
                     read_card_data, read_intake, read_running_card, reported_pr_links, save, saved_thread,
                     validate_intake, verified_reference_urls, verified_stack_base, workprompt_repository,
                     writeback_references)
+from model_choices import catalog_result, fingerprint, model_entry, stdio_rpc
 from repository import git_evidence, github_repo, prepare_workspace, verify_pr_checkout
 from profile_github import codex_environment
 from worker_sandbox import DEFAULT_POLICY, POLICY_PATH, launch_configuration, validate_policy
@@ -73,6 +74,39 @@ def codex_env(workspace=None, *, managed=False, named_worker=False):
         env = {key: value for key, value in env.items()
                if not key.startswith("HERMES_KANBAN_") and key != "HERMES_DELEGATED_CHILD_CONTEXT"}
     return env
+
+
+def codex_catalog_context(home, environment):
+    env = {**environment, "CODEX_HOME": str(home / "codex")}
+    for key in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+                "COPILOT_GITHUB_TOKEN", "HERMES_GITHUB_APP_CONFIG", "HERMES_GITHUB_APP_KEY"):
+        env.pop(key, None)
+    root = home / "codex"
+    config = [fingerprint(root / name) for name in ("config.toml", "auth.json")]
+    # The key is hashed by the cache before writing. Never read or persist auth file contents here.
+    provider_env = sorted((key, value) for key, value in env.items()
+                          if key.startswith(("OPENAI_", "AZURE_")) or
+                          key.endswith(("_API_KEY", "_TOKEN", "_BASE_URL")))
+    return [str(root), config, provider_env], env
+
+
+def codex_catalog(binary, env, cwd):
+    models = []
+    with stdio_rpc([binary, "app-server", "--listen", "stdio://"], env, cwd) as rpc:
+        rpc("initialize", {"clientInfo": {"name": "hermes_workflow", "version": "1"}})
+        rpc("initialized", {}, notify=True)
+        cursor = None
+        for _ in range(20):
+            page = rpc("model/list", {"limit": 100, "cursor": cursor})
+            for entry in page["data"]:
+                supported = entry.get("supportedReasoningEfforts")
+                models.append(model_entry(entry["model"], efforts=None if supported is None else
+                                          [level.get("reasoningEffort") or level["effort"] for level in supported],
+                                          default=entry.get("defaultReasoningEffort"), recommended=entry.get("isDefault")))
+            cursor = page.get("nextCursor")
+            if not cursor:
+                return catalog_result(models, partial=not models or any("efforts" not in entry for entry in models))
+    raise ValueError("Codex model catalog exceeded the page limit")
 
 
 def worker_sandbox_policy():
