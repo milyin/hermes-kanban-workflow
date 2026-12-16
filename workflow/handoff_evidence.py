@@ -32,6 +32,8 @@ def report_instructions(report, role, candidates, *, stacked=False):
                        "or on one linked issue or Wiki page for work without a PR. "
                        "Replace `<verdict>` in the stamp with `approved` or `changes_requested`. "
                        "Return `blocked` with the concrete obstacle if review cannot proceed.")
+        if candidates:
+            requirement += " Review each PR using the exact base and head commits in its stamp."
         if stacked:
             requirement += (
                 f" For an accepted interim stack, use `stack_accepted` and return `blocked` with reason "

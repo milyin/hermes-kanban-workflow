@@ -211,7 +211,8 @@ class DraftBlockDispatchTest(unittest.TestCase):
                     "worker_sandbox_policy": Mock(return_value=None), "configured": Mock(return_value=False),
                     "codex_environment": Mock(side_effect=lambda *_a, **_kw: nullcontext({})),
                     "worker_workspace": Mock(return_value=home / "workspace"),
-                    "codex_turn": provider, "read_pr": Mock(return_value=pr), "emit": emitted.append, "signal": Mock(),
+                    "codex_turn": provider, "read_pr": Mock(return_value=pr), "branch_tip": Mock(return_value=base_sha),
+                    "emit": emitted.append, "signal": Mock(),
                 }.items():
                     stack.enter_context(patch.object(worker, key, value))
                 stack.enter_context(patch.object(handoff_evidence, "command", external))
@@ -332,7 +333,7 @@ class DraftBlockDispatchTest(unittest.TestCase):
                 "commit", "--allow-empty", "-m", "Synthetic test commit")
             head = git(checkout, "rev-parse", "HEAD")
             pin = {"head": head, "base": "main", "base_sha": "b" * 40}
-            pr = {"url": PR, "state": "OPEN", "headRefOid": head, "baseRefName": "main", "baseRefOid": pin["base_sha"],
+            pr = {"url": PR, "state": "OPEN", "headRefOid": head, "baseRefName": "main", "baseRefOid": "c" * 40,
                   "headRefName": "candidate", "headRepository": {"nameWithOwner": "example/service"},
                   "isDraft": True, "body": f"## Verification\nTested `{head}`. Synthetic tests passed.\n"}
             pull = {"pr_url": PR, "head_sha": head, "base_branch": "main"}
@@ -380,6 +381,7 @@ class DraftBlockDispatchTest(unittest.TestCase):
                 "codex_environment": Mock(side_effect=lambda *_a, **_kw: nullcontext({})),
                 "copilot_token": Mock(return_value="synthetic"),
                 "codex_turn": verify, "run_copilot": review, "read_pr": Mock(return_value=pr),
+                "branch_tip": Mock(return_value=pin["base_sha"]),
                 "emit": emitted.append, "signal": Mock(),
             }.items():
                 stack.enter_context(patch.object(worker, name, value))
@@ -811,7 +813,7 @@ class LatePublicationTest(unittest.TestCase):
                 "codex_environment": lambda *_, **__: nullcontext({}), "project_manifest": lambda *_: None,
                 "wait_for_handoff": wait_for_synthetic_turn, "emit": emitted.append,
                 "app_server": lambda *_, **__: nullcontext((client, home / "socket")),
-                "read_pr": lambda *_, **__: pr, "signal": Mock(),
+                "read_pr": lambda *_, **__: pr, "branch_tip": Mock(return_value="f" * 40), "signal": Mock(),
                 "verify_reports": lambda *_, **__: [{"source": PR, "url": PR + "#issuecomment-1",
                     "sha256": "e" * 64, "candidate": {"head": head, "base": "main", "base_sha": "f" * 40}}],
             }.items():
