@@ -21,7 +21,7 @@ import roles
 import worker
 import workprompts
 from codex_session import WorkflowError
-from repository import git
+from repository import command, git
 from worker_contract import card_links
 
 try:
@@ -129,7 +129,9 @@ class DraftBlockDispatchTest(unittest.TestCase):
         cli = argparse.ArgumentParser()
         build_parser(cli.add_subparsers())
 
-        def native_command(argv, *, env):
+        def native_command(argv, *, env, timeout=None):
+            if argv[0] == "stat":
+                return command(argv, env=env, timeout=timeout)
             self.assertEqual(["hermes", "kanban"], argv[:2])
             output = StringIO()
             with patch.dict(os.environ, env), redirect_stdout(output):
@@ -279,6 +281,160 @@ class DraftBlockDispatchTest(unittest.TestCase):
                 self.assertNotIn(technical, board_text)
                 self.assertNotIn("synthetic readback failure", board_text)
                 self.assertNotIn(PR, board_text)
+
+    def test_unchanged_draft_hands_off_to_fresh_review_after_stale_correction(self):
+        from hermes_cli.kanban_db_dispatch import dispatch_once
+
+        with self.native_board() as (db, home), ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, {"HERMES_KANBAN_WORKSPACES_ROOT": str(home / "kanban/workspaces")}))
+            body = BODY + f"- Pull request: [Candidate](<{PR}>)\n"
+            card = board.create_task(db, title="Verify the existing draft", body=body, assignee="developer",
+                                     workspace_kind="scratch")
+            project = home / "project"
+            for profile in ("developer", "reviewer"):
+                profile_home = home / "profiles" / profile
+                profile_home.mkdir(parents=True)
+                (profile_home / "config.yaml").touch()
+                (project / profile).mkdir(parents=True)
+            (project / "developer/worker.yaml").write_text(
+                "model: implementation-model\nprompt: Verify the synthetic fixture evidence.\n")
+            preset = project / "reviewer/worker.yaml"
+            preset.write_text("agent: copilot\nmodel: previous-review-model\n")
+            scope = SimpleNamespace(card=card, board="default")
+            directory = worker.card_dir(scope)
+            developer = worker.worker_directory(directory, "developer")
+            reviewer = worker.worker_directory(directory, "reviewer")
+            correction = reviewer / "reviewer-correction.json"
+            report_path = reviewer / "reviewer-report.json"
+            emitted, comments = [], []
+
+            def claim(profile, lane):
+                spawn = Mock(return_value=None)
+                tick = dispatch_once(db, board=scope.board, spawn_fn=spawn, max_spawn=1)
+                self.assertEqual([(card, profile)], [(task, owner) for task, owner, _ in tick.spawned], tick)
+                task, workspace = spawn.call_args.args
+                event, = (event for event in board.list_events(db, card)
+                          if event.kind == "claimed" and event.run_id == task.current_run_id)
+                self.assertEqual(lane, (event.payload or {}).get("source_status", "ready"))
+                return task.current_run_id, Path(workspace)
+
+            def run(profile, run_id):
+                with patch.dict(os.environ, {"HERMES_KANBAN_TASK": card, "HERMES_KANBAN_BOARD": scope.board,
+                                             "HERMES_KANBAN_RUN_ID": str(run_id)}):
+                    worker.run(SimpleNamespace(**vars(scope), run_id=run_id, worker=profile))
+                return emitted[-1]
+
+            original, workspace = claim("developer", "ready")
+            checkout = workspace / "checkout"
+            git(workspace, "init", "-b", "candidate", str(checkout))
+            git(checkout, "remote", "add", "origin", "https://github.com/example/service.git")
+            git(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+                "commit", "--allow-empty", "-m", "Synthetic test commit")
+            head = git(checkout, "rev-parse", "HEAD")
+            pin = {"head": head, "base": "main", "base_sha": "b" * 40}
+            pr = {"url": PR, "state": "OPEN", "headRefOid": head, "baseRefName": "main", "baseRefOid": pin["base_sha"],
+                  "headRefName": "candidate", "headRepository": {"nameWithOwner": "example/service"},
+                  "isDraft": True, "body": f"## Verification\nTested `{head}`. Synthetic tests passed.\n"}
+            pull = {"pr_url": PR, "head_sha": head, "base_branch": "main"}
+            old_delivery = {"pull_requests": [pull], "handoff_evidence": worker.pr_evidence([pull])}
+            self.assertTrue(board.request_review(db, card, reviewer="reviewer", summary="Existing verified draft",
+                                                 metadata=old_delivery, expected_run_id=original))
+            worker.save(developer / "thread.json", {"thread_id": "saved-implementation", "run_id": original})
+
+            def review_turn(_workspace, prompt, model, *_args, **kwargs):
+                kwargs["on_launch"]()
+                report = worker.load(report_path)["report"]
+                if model == "previous-review-model":
+                    verdict = "approved"
+                    stamp = handoff_evidence.marker(report, verdict)
+                else:
+                    self.assertEqual(("current-review-model", "high"), (model, kwargs["effort"]))
+                    self.assertIsNone(kwargs["continuation"])
+                    self.assertFalse(correction.exists())
+                    self.assertIn("findings for the exact candidate", prompt)
+                    self.assertIn("The managed runner routes your result", prompt)
+                    verdict = "changes_requested"
+                    stamp = handoff_evidence.marker(report, verdict, pin)
+                comment_id = len(comments) + 1
+                comments.append({"id": comment_id, "html_url": f"{PR}#issuecomment-{comment_id}",
+                                 "body": f"## Hermes handoff {report}\n{stamp}\n\nSynthetic review evidence"})
+                result = {"status": verdict, "links": None, "reason": None}
+                return result, json.dumps(result)
+
+            def verify_existing(_args, _role, _directory, _run_dir, _workspace, _lease, _model, prompt,
+                                _env, _sandbox, thread, *_rest, **_kwargs):
+                self.assertEqual("saved-implementation", thread["thread_id"])
+                self.assertIn(PR, prompt)
+                self.assertIn("Verify the synthetic fixture evidence", prompt)
+                if all(rule in prompt for rule in ("Return `ready` after verifying the deliverable, including an unchanged draft",
+                                                    "Leave prior review recovery to the managed runner")):
+                    result = {"status": "ready", "links": None, "reason": None}
+                else:
+                    result = {"status": "blocked", "links": None, "reason": "Recover the earlier review before handoff"}
+                return result, json.dumps(result)
+
+            review = Mock(side_effect=review_turn)
+            verify = Mock(side_effect=verify_existing)
+            for name, value in {
+                "recorded_repository": Mock(return_value=project), "configured": Mock(return_value=False),
+                "codex_environment": Mock(side_effect=lambda *_a, **_kw: nullcontext({})),
+                "copilot_token": Mock(return_value="synthetic"),
+                "codex_turn": verify, "run_copilot": review, "read_pr": Mock(return_value=pr),
+                "emit": emitted.append, "signal": Mock(),
+            }.items():
+                stack.enter_context(patch.object(worker, name, value))
+            stack.enter_context(patch.object(kanban, "read_pr", return_value=pr))
+            stack.enter_context(patch.object(handoff_evidence, "command",
+                                             side_effect=lambda *_a, **_kw: json.dumps([comments])))
+
+            first_review, _ = claim("reviewer", "review")
+            failed = run("reviewer", first_review)
+            self.assertTrue(failed.get("evidence_pending"), failed)
+            old_comment, = comments
+            old_response = directory / "runs" / str(first_review) / "worker-response.json"
+            first_session = review.call_args.kwargs["session_id"]
+            self.assertEqual("approved", json.loads(worker.load(correction)["response"])["status"])
+            preset.write_text("agent: copilot\nmodel: current-review-model\neffort: high\n")
+            self.assertTrue(board.unblock_task(db, card))
+            stale_review, _ = claim("reviewer", "review")
+            self.assertIn("changed while a result correction was pending", run("reviewer", stale_review)["reason"])
+            self.assertTrue(correction.exists())
+
+            # Model the operator's return to Ready before the run under test.
+            self.assertTrue(board.specify_triage_task(db, card))
+            self.assertTrue(board.reopen_review_task(db, card))
+            implementation, _ = claim("developer", "ready")
+            self.assertEqual({"status": "ready", "links": None, "reason": None}, run("developer", implementation))
+            verify.assert_called_once()
+            self.assertEqual("review", board.get_task(db, card).status)
+            self.assertEqual(body, board.get_task(db, card).body)
+            self.assertEqual(head, git(checkout, "rev-parse", "HEAD"))
+            self.assertEqual("", git(checkout, "status", "--porcelain"))
+            self.assertTrue(correction.exists())
+
+            fresh_review, _ = claim("reviewer", "review")
+            self.assertEqual("changes_requested", run("reviewer", fresh_review)["status"])
+            self.assertEqual(2, review.call_count)
+            self.assertNotEqual(first_session, review.call_args.kwargs["session_id"])
+            self.assertEqual(old_comment, comments[0])
+            self.assertEqual("approved", json.loads(old_response.read_text())["status"])
+            task = board.get_task(db, card)
+            self.assertEqual(("ready", "developer", body), (task.status, task.assignee, task.body))
+            runs = {run.id: run for run in board.list_runs(db, card)}
+            self.assertEqual(old_delivery, runs[original].metadata)
+            new_pull, = runs[implementation].metadata["pull_requests"]
+            self.assertEqual(pull, {key: new_pull[key] for key in pull})
+            self.assertEqual("blocked", runs[first_review].outcome)
+            self.assertEqual("blocked", runs[stale_review].outcome)
+            self.assertEqual("changes_requested", runs[fresh_review].outcome)
+            events = board.list_events(db, card)
+            self.assertEqual([original, implementation], [event.run_id for event in events if event.kind == "review_requested"])
+            receipt, = (event for event in events if event.kind == "review_evidence_verified")
+            self.assertEqual(fresh_review, receipt.run_id)
+            self.assertEqual(pin, receipt.payload["references"][0]["candidate"])
+            self.assertEqual(comments[1]["html_url"], receipt.payload["references"][0]["url"])
+            self.assertNotIn("completed", [event.kind for event in events])
+            self.assertNotIn("assigned", [event.kind for event in events])
 
     def test_not_a_draft_blocks_then_dispatches_same_card_to_same_developer(self):
         from hermes_cli import kanban_db_dispatch as dispatcher
