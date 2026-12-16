@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import github_app
 import deployment
+import repository
 import roles
 import role_evidence
 import workprompts
@@ -116,22 +117,37 @@ class RolesTest(unittest.TestCase):
             role_evidence.all_reviewed_prs(card)
         candidate["base"] = "develop"
         live = {"state": "OPEN", "headRefOid": HEAD, "baseRefName": "main", "baseRefOid": OLD_HEAD}
-        with patch.object(role_evidence, "pull_request", return_value=("example/project", "42", live)):
+        with patch.object(role_evidence, "pull_request", return_value=("example/project", "42", live)), \
+                patch.object(role_evidence, "branch_tip", return_value=OLD_HEAD) as tip:
             with self.assertRaisesRegex(WorkflowError, "verified review report's head or base"):
                 role_evidence.all_reviewed_prs(card)
+            tip.assert_not_called()
             live["baseRefName"] = "develop"
             self.assertEqual({URL: (URL, HEAD)}, role_evidence.all_reviewed_prs(card))
+            tip.assert_called_once_with("example/project", "develop")
         self.assertFalse(role_evidence.exact_approval([], "operator", HEAD))
 
     def test_managed_release_requires_the_reviewed_base_commit_for_open_prs(self):
         card = managed_reviewed_card()
-        live = {"state": "OPEN", "headRefOid": HEAD, "baseRefName": "develop", "baseRefOid": "f" * 40}
-        with patch.object(role_evidence, "pull_request", return_value=("example/project", "42", live)):
+        live = {"state": "OPEN", "headRefOid": HEAD, "baseRefName": "develop", "baseRefOid": OLD_HEAD}
+        with patch.object(role_evidence, "pull_request", return_value=("example/project", "42", live)), \
+                patch.object(repository, "command") as read:
+            read.return_value = json.dumps({"ref": "refs/heads/develop", "object": {"type": "commit", "sha": "f" * 40}})
             with self.assertRaisesRegex(WorkflowError, "Request fresh independent review"):
                 role_evidence.all_reviewed_prs(card)
+            read.assert_called_once_with(["gh", "api", "--hostname", "github.com", "repos/example/project/git/ref/heads/develop"], env=None)
+            read.return_value = json.dumps({"ref": "refs/heads/develop/child",
+                                           "object": {"type": "commit", "sha": OLD_HEAD}})
+            with self.assertRaisesRegex(WorkflowError, "did not return the exact branch commit"):
+                role_evidence.all_reviewed_prs(card)
+            read.side_effect = WorkflowError("gh: Not Found (HTTP 404)")
+            with self.assertRaisesRegex(WorkflowError, r"Cannot verify refs/heads/develop .*HTTP 404"):
+                role_evidence.all_reviewed_prs(card)
+            read.reset_mock()
             self.assertEqual({URL: (URL, HEAD)}, role_evidence.all_reviewed_prs(card, check_open_base=False))
             live["state"] = "MERGED"
             self.assertEqual({URL: (URL, HEAD)}, role_evidence.all_reviewed_prs(card))
+            read.assert_not_called()
             live["baseRefName"] = "main"
             with self.assertRaisesRegex(WorkflowError, "verified review report's head or base"):
                 role_evidence.all_reviewed_prs(card)
@@ -139,18 +155,56 @@ class RolesTest(unittest.TestCase):
     def test_managed_merge_stops_if_the_base_moves_after_the_release_checks(self):
         args = role_evidence.parser().parse_args(["merge", "t_a", URL, "--method", "squash"])
         card = managed_reviewed_card()
-        before = {"state": "OPEN", "headRefOid": HEAD, "baseRefName": "develop", "baseRefOid": OLD_HEAD}
-        after = {**before, "baseRefOid": "f" * 40}
+        live = {"url": URL, "state": "OPEN", "headRefOid": HEAD, "baseRefName": "develop", "baseRefOid": OLD_HEAD,
+                "isDraft": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+                "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
+        approved = [review()]
+        advanced = "f" * 40
+        landing = "c" * 40
+
+        def finish_merge(*args):
+            live.update(state="MERGED", mergedAt="2026-01-03T10:00:00Z", mergeCommit={"oid": landing})
+
         with patch.object(role_evidence, "policy", return_value=MANIFEST), patch.object(role_evidence, "show", return_value=card), \
                 patch.object(role_evidence, "lock", return_value=nullcontext()), \
-                patch.object(role_evidence, "pull_request", side_effect=[
-                    ("example/project", "42", before), ("example/project", "42", after),
-                ]), patch.object(role_evidence, "inspect_release", return_value=("example/project", "42", before)) as inspect, \
-                patch.object(role_evidence, "merge_pr") as merge:
+                patch.object(role_evidence, "pull_request", return_value=("example/project", "42", live)), \
+                patch.object(role_evidence, "branch_tip", side_effect=[OLD_HEAD, advanced]) as tip, \
+                patch.object(role_evidence, "gh_api", return_value=approved) as api, \
+                patch.object(role_evidence, "merge_pr", side_effect=finish_merge) as merge:
             with self.assertRaisesRegex(WorkflowError, "Request fresh independent review"):
                 args.handler(args)
-        inspect.assert_called_once_with(MANIFEST, URL, HEAD, merged=False)
-        merge.assert_not_called()
+            api.assert_called_once_with("repos/example/project/pulls/42/reviews", paginate=True)
+            self.assertEqual(2, tip.call_count)
+            merge.assert_not_called()
+
+            report = card["runs"][0]["metadata"]["review_evidence"]["references"][0]
+            new_review = deepcopy(card["runs"][0])
+            new_review["id"] = 3
+            fresh, = new_review["metadata"]["review_evidence"]["references"]
+            fresh.update(url=URL + "#issuecomment-2", candidate={**fresh["candidate"], "base_sha": advanced})
+            card["runs"].insert(0, new_review)
+            card["events"].extend({**event, "run_id": 3} for event in card["events"][-2:])
+            tip.side_effect = None
+            tip.return_value = advanced
+            api.return_value = [review(sha=OLD_HEAD)]
+            with self.assertRaisesRegex(WorkflowError, "lacks a current formal approval"):
+                args.handler(args)
+            api.return_value = approved
+            live["statusCheckRollup"] = [{"conclusion": "FAILURE"}]
+            with self.assertRaisesRegex(WorkflowError, "incomplete or unsuccessful head checks"):
+                args.handler(args)
+            merge.assert_not_called()
+
+            live["statusCheckRollup"] = [{"conclusion": "SUCCESS"}]
+            api.side_effect = lambda endpoint, **_: {"status": "ahead"} if "/compare/" in endpoint else approved
+            self.assertEqual({"status": "merged", "url": URL, "merge_sha": landing}, args.handler(args))
+            merge.assert_called_once_with("example/project", "42", "squash", HEAD)
+            self.assertEqual(OLD_HEAD, report["candidate"]["base_sha"])
+            tip.reset_mock()
+            tip.return_value = "d" * 40
+            self.assertEqual({URL: (URL, HEAD)}, role_evidence.all_reviewed_prs(card))
+            self.assertEqual(landing, role_evidence.inspect_release(MANIFEST, URL, HEAD, merged=True)[2]["mergeCommit"]["oid"])
+            tip.assert_not_called()
 
     def setUp(self):
         temporary = TemporaryDirectory()

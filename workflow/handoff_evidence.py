@@ -30,6 +30,8 @@ def report_instructions(report, role, candidates, *, stacked=False):
         destinations = candidates or {"one linked issue or Wiki page": None}
         requirement = ("Post a signed review report as a comment on each PR, or on one linked issue or Wiki page "
                        "for work without a PR. Replace `<verdict>` in the stamp with `approved` or `changes_requested`.")
+        if candidates:
+            requirement += " Review each PR using the exact base and head commits in its stamp."
         if stacked:
             requirement += (
                 f" For an accepted interim stack, use `stack_accepted` and return `blocked` with reason "

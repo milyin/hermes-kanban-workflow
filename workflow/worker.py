@@ -39,7 +39,7 @@ from profile_github import codex_environment, repository_for_url, scratch_reposi
 from profile_history import begin, finish
 from profile_names import profile_name
 from references import reference_url, remove_legacy_pr_entries
-from repository import (PR_PATTERN, command, git, github_repo, head_repository, read_pr, verify_draft,
+from repository import (PR_PATTERN, branch_tip, command, git, github_repo, head_repository, read_pr, verify_draft,
                         verify_worker_checkout)
 from roles import hold_card, implementation_handoff, review_target
 from worker_contract import (ResultFormatFailure, WorkerBudget, WorkerDeadline, card_links, correct_result,
@@ -133,11 +133,20 @@ def review_candidates(links, env):
     for url in links["pull_requests"]:
         repository = PR_PATTERN.fullmatch(url)[1]
         pr = read_pr(url, repository, env=env)
+        base = pr.get("baseRefName")
         if (reference_url(pr["url"]) != url or pr["state"] not in ("OPEN", "MERGED")
-                or not COMMIT.fullmatch(pr.get("headRefOid") or "")
-                or not COMMIT.fullmatch(pr.get("baseRefOid") or "") or not pr.get("baseRefName")):
+                or not COMMIT.fullmatch(pr.get("headRefOid") or "") or not base):
             raise WorkflowError(f"Cannot verify a review candidate for {url}")
-        candidates[url] = {"head": pr["headRefOid"], "base": pr["baseRefName"], "base_sha": pr["baseRefOid"]}
+        if pr["state"] == "OPEN":
+            try:
+                base_sha = branch_tip(repository, base, env=env)
+            except WorkflowError as error:
+                raise EvidencePending(f"Cannot verify the review base for {url}. {error}") from error
+        else:
+            base_sha = pr.get("baseRefOid")
+            if not COMMIT.fullmatch(base_sha or ""):
+                raise WorkflowError(f"Cannot verify a review candidate for {url}")
+        candidates[url] = {"head": pr["headRefOid"], "base": base, "base_sha": base_sha}
     return candidates
 
 

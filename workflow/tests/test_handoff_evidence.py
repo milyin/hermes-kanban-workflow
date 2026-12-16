@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import handoff_evidence
+import repository
 import roles
 import worker
 from worker_contract import card_links
@@ -34,37 +35,72 @@ class HandoffEvidenceTest(unittest.TestCase):
             self.assertEqual(handoff_evidence.marker(report, "approved", candidate),
                              template.replace("<verdict>", "approved"))
         self.assertNotIn("stack_accepted", prompt)
+        self.assertIn("using the exact base and head commits in its stamp", prompt)
         stack_prompt = handoff_evidence.report_instructions(report, "reviewer", candidates, stacked=True)
         self.assertIn(handoff_evidence.STACK_REVIEW_ACCEPTED, stack_prompt)
 
     def test_base_commit_movement_restarts_review_without_reusing_its_report(self):
         pr = "https://github.com/example/service/pull/42"
-        head = "a" * 40
-        first = {pr: {"head": head, "base": "main", "base_sha": "b" * 40}}
-        second = {pr: {**first[pr], "base_sha": "c" * 40}}
+        head, starting_tip, advanced_tip = "a" * 40, "b" * 40, "c" * 40
+        base = "kanban/predecessor"
+        snapshot = {"url": pr, "state": "OPEN", "headRefOid": head, "baseRefName": base,
+                    "baseRefOid": "d" * 40, "headRepository": {"nameWithOwner": "fork/service"}}
+        branch_args = ["gh", "api", "--hostname", "github.com", f"repos/example/service/git/ref/heads/{base}"]
         result = {"status": "approved", "links": None, "reason": None}
-        with TemporaryDirectory() as area:
+        tip = starting_tip
+        comments = []
+
+        def branch_ref(args, *, env):
+            self.assertEqual(branch_args, args)
+            self.assertEqual({"synthetic": "review"}, env)
+            if tip is None:
+                raise worker.WorkflowError("gh: Not Found (HTTP 404)")
+            return json.dumps({"ref": f"refs/heads/{base}", "object": {"type": "commit", "sha": tip}})
+
+        with TemporaryDirectory() as area, patch.object(repository, "command", side_effect=branch_ref), \
+                patch.object(handoff_evidence, "command", side_effect=lambda *a, **k: json.dumps([comments])):
             root = Path(area)
-            launch = Mock(return_value=(result, json.dumps(result)))
+
+            def publish_report(*args, **kwargs):
+                nonlocal tip
+                report = worker.load(root / "reviewer-report.json")["report"]
+                pin = {"head": head, "base": base, "base_sha": tip}
+                self.assertIn(handoff_evidence.marker(report, "<verdict>", pin), args[7])
+                number = len(comments) + 1
+                body = f"## Hermes handoff {report}\n{handoff_evidence.marker(report, 'approved', pin)}\n\nReviewed."
+                comments.append({"id": number, "html_url": f"{pr}#issuecomment-{number}", "body": body})
+                tip = advanced_tip
+                return result, json.dumps(result)
+
+            launch = Mock(side_effect=publish_report)
             with patch.multiple(worker, hermes_home=Mock(return_value=root), read_card_settings=Mock(return_value={}),
                                 configured=Mock(return_value=False), worker_sandbox_policy=Mock(return_value=None),
                                 worker_preset=Mock(return_value=("codex", "model", "Review", False)),
                                 codex_env=Mock(return_value={}), codex_turn=launch,
-                                codex_environment=Mock(side_effect=lambda *_a, **_kw: nullcontext({})),
-                                review_candidates=Mock(side_effect=[first, second, second, second]),
-                                verify_reports=Mock(return_value=[{"source": pr}])):
+                                codex_environment=Mock(return_value=nullcontext({"synthetic": "review"})),
+                                read_pr=Mock(return_value=snapshot)):
                 def review(run_id):
                     return worker.execute(SimpleNamespace(run_id=run_id, worker="reviewer"), "reviewer",
                                           root, root, root, {**LINKS, "pull_requests": [pr]}, Mock(),
-                                          expected_review={pr: {"head": head, "base": "main"}},
+                                          expected_review={pr: {"head": head, "base": base}},
                                           implementation_run_id=1)
 
-                with self.assertRaisesRegex(handoff_evidence.EvidencePending, "changed during review"):
+                tip = None
+                with self.assertRaisesRegex(handoff_evidence.EvidencePending, "HTTP 404"):
                     review(2)
-                previous = worker.load(root / "reviewer-report.json")["report"]
-                self.assertEqual(result, review(3)[0])
+                launch.assert_not_called()
+                tip = starting_tip
+                with self.assertRaisesRegex(handoff_evidence.EvidencePending, "changed during review"):
+                    review(3)
+                previous = comments[0].copy()
+                returned, metadata = review(4)
+                self.assertEqual(result, returned)
                 self.assertEqual(2, launch.call_count)
-                self.assertNotEqual(previous, worker.load(root / "reviewer-report.json")["report"])
+                self.assertEqual(previous, comments[0])
+                self.assertNotEqual(previous["body"].splitlines()[0], comments[1]["body"].splitlines()[0])
+                receipt, = metadata["review_evidence"]["references"]
+                self.assertEqual(comments[1]["html_url"], receipt["url"])
+                self.assertEqual({"head": head, "base": base, "base_sha": advanced_tip}, receipt["candidate"])
 
     def test_issue_only_handoff_requires_a_report_and_detects_a_changed_deliverable(self):
         result = {"status": "ready", "links": None, "reason": None}
