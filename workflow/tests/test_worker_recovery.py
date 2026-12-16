@@ -639,6 +639,86 @@ class DraftBlockDispatchTest(unittest.TestCase):
             self.assertNotEqual(run, task.current_run_id)
             self.assertFalse(any(event.kind == "review_requested" for event in board.list_events(db, card)))
 
+    def test_coordinator_rechecks_review_checkout_and_fixture_waits(self):
+        from hermes_cli import kanban_db_dispatch as dispatcher, kanban_db_respawn_guard as guard
+
+        with self.native_board() as (db, home), ExitStack() as stack:
+            project = workprompts.initialize(home / "project")
+            profile = "board-coordinator"
+            fact = "board-checkpoint-default"
+            review = board.create_task(db, title="Recover a review", assignee="implementation")
+            delivery = board.claim_task(db, review, expect_assignee="implementation").current_run_id
+            publication = {"pr_url": PR, "head_sha": "a" * 40, "base_branch": "main"}
+            self.assertTrue(board.request_review(db, review, reviewer="independent", expected_run_id=delivery,
+                                                 metadata={"pull_requests": [publication]}))
+            failed = board.claim_review_task(db, review, expect_assignee="independent").current_run_id
+            self.assertTrue(board.block_task(db, review, reason="Managed version probe failed", expected_run_id=failed))
+
+            checkout_pr = PR.replace("/42", "/43")
+            body = BODY + f"- Pull request: [Existing draft](<{checkout_pr}>)\n"
+            checkout = board.create_task(db, title="Restore a checkout", body=body,
+                                         assignee="implementation", workspace_kind="scratch")
+            prior_run = board.claim_task(db, checkout, expect_assignee="implementation").current_run_id
+            self.assertTrue(board.request_review(db, checkout, reviewer="independent", expected_run_id=prior_run,
+                                                 metadata={"pull_requests": [{**publication, "pr_url": checkout_pr}]}))
+            self.assertTrue(board.reopen_review_task(db, checkout))
+            board.add_comment(db, checkout, profile, f"Historical draft {checkout_pr}")
+            comment_time = board.list_comments(db, checkout)[-1].created_at
+            guard_ends = comment_time + guard._RESPAWN_GUARD_PR_WINDOW
+
+            fixture = board.create_task(db, title="Verify a supervised fixture", assignee="implementation")
+            run = board.claim_task(db, fixture, expect_assignee="implementation").current_run_id
+            self.assertTrue(board.block_task(db, fixture, reason="Supervised fixture not provisioned", expected_run_id=run))
+            stale = "\n".join(f"{card} | Field Service follow-up" for card in (review, checkout, fixture))
+            original = workprompts.edit_memory(project, profile, expected_commit=workprompts.prompt_commit(project),
+                                               facts={fact: stale}, escalations={})
+
+            def tick_at(timestamp):
+                with patch.object(guard.time, "time", return_value=timestamp):
+                    return dispatcher.dispatch_once(db, spawn_fn=spawn, max_spawn=1, board="default")
+
+            # First pass reads the stale checkpoint and records current wake conditions.
+            spawn = Mock(return_value=None)
+            stack.enter_context(patch.object(dispatcher, "_profile_exists_fn", return_value=lambda _: True))
+            stack.enter_context(patch.object(roles, "references_db", return_value=home / "kanban.db"))
+            stack.enter_context(patch.object(roles, "policy", return_value={"board": "default"}))
+            stack.enter_context(patch.object(roles, "board_database", return_value=home / "kanban.db"))
+            self.assertEqual(stale, workprompts.read_memory(project, profile, original)["facts"][fact])
+            self.assertIn((checkout, "active_pr"), tick_at(guard_ends - 1).respawn_guarded)
+            spawn.assert_not_called()
+            self.assertIsNone(board.get_task(db, review).current_run_id)
+            roles.coordinator_attention(SimpleNamespace(action="alert", card=review, profile="independent", text="review"))
+            self.assertFalse(board.get_task(db, review).title.startswith(roles.MARKER))
+            roles.escalate(SimpleNamespace(action="escalate", card=fixture, profile=profile))
+            held = board.get_task(db, fixture)
+            rows = [f"{review} | Coordinator | recheck managed probe and writable paths",
+                    f"{checkout} | Coordinator | recheck native guard after {guard_ends}",
+                    f"{fixture} | Coordinator | verify operator-provisioned fixture preflight"]
+            revised = workprompts.edit_memory(project, profile, expected_commit=original,
+                                              facts={fact: "\n".join(rows)}, escalations={})
+
+            # The next pass supplies a successful managed probe and an expired guard.
+            # The operator's fixture prerequisite is still unmet.
+            self.assertEqual(rows, workprompts.read_memory(project, profile, revised)["facts"][fact].splitlines())
+            self.assertNotIn((checkout, "active_pr"), tick_at(guard_ends + 1).respawn_guarded)
+            self.assertEqual(body, board.get_task(db, checkout).body)
+            self.assertEqual("implementation", board.get_task(db, checkout).assignee)
+            self.assertIsNotNone(board.get_task(db, checkout).current_run_id)
+            self.assertTrue(board.unblock_task(db, review))
+            self.assertEqual("review", board.get_task(db, review).status)
+            resumed = board.claim_review_task(db, review, expect_assignee="independent")
+            self.assertIsNotNone(resumed)
+            self.assertIsNone(board.claim_review_task(db, review, expect_assignee="independent"))
+            tick_at(guard_ends + 2)
+            spawn.assert_called_once()
+            handoff, = [event for event in board.list_events(db, review) if event.kind == "review_requested"]
+            self.assertEqual(delivery, handoff.run_id)
+            self.assertFalse(any(event.kind in {"completed", "changes_requested"}
+                                 for event in board.list_events(db, review)))
+            self.assertEqual(held, board.get_task(db, fixture))
+            self.assertEqual([fixture], [task.id for task in board.list_tasks(db) if task.title.startswith(roles.MARKER)])
+            self.assertEqual(stale, workprompts.read_memory(project, profile, original)["facts"][fact])
+
 
 @unittest.skipIf(board is None, "Install the Hermes Kanban runtime for disposable-board integration")
 class BoardDispositionReplayTest(unittest.TestCase):
@@ -732,16 +812,17 @@ class BoardDispositionReplayTest(unittest.TestCase):
             recovery_rows = []
             for card in overdue:
                 recovery_source = BODY.replace("/issues/1>", "/issues/2>")
-                recovery = board.create_task(db, title="Repair worker registration", body=recovery_source,
-                                             assignee="runtime-maintainer")
+                implementer = board.get_task(db, card).assignee
+                recovery = board.create_task(db, title="Implement the worker registration fix", body=recovery_source,
+                                             assignee=implementer)
                 self.assertTrue(board.link_tasks(db, recovery, card))
                 self.assertEqual("todo", board.get_task(db, card).status)
                 self.assertEqual("ready", board.get_task(db, recovery).status)
-                self.assertEqual("runtime-maintainer", board.get_task(db, recovery).assignee)
+                self.assertEqual(implementer, board.get_task(db, recovery).assignee)
                 self.assertFalse(board.get_task(db, card).title.startswith(roles.MARKER))
                 recovery_rows.extend([
-                    f"{card} | todo | developer | recovery {recovery} | wake after repair is verified",
-                    f"{recovery} | ready | runtime-maintainer | registration diagnosis | await recovery claim",
+                    f"{card} | todo | developer | recovery {recovery} | Coordinator rechecks whether repair is verified",
+                    f"{recovery} | ready | {implementer} | registration diagnosis | Coordinator checks for claim",
                 ])
 
             self.assertLess(second_pass.timestamp(), healthy_task.scheduled_until)
