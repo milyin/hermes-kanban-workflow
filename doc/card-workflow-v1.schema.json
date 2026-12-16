@@ -1,0 +1,854 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Card Workflow API v1",
+  "oneOf": [
+    {"$ref": "#/$defs/request"},
+    {"$ref": "#/$defs/response"}
+  ],
+  "$defs": {
+    "opaque": {"type": "string", "pattern": "^[A-Za-z0-9._~-]{1,256}$"},
+    "sha": {"type": "string", "pattern": "^[a-f0-9]{40}$"},
+    "profile": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"},
+    "source": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "url"],
+          "properties": {
+            "kind": {"const": "repository"},
+            "url": {
+              "type": "string",
+              "pattern": "^https://github\\.com/[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "url"],
+          "properties": {
+            "kind": {"const": "issue"},
+            "url": {
+              "type": "string",
+              "pattern": "^https://github\\.com/[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+/issues/[1-9][0-9]*$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "url"],
+          "properties": {
+            "kind": {"const": "pull_request"},
+            "url": {
+              "type": "string",
+              "pattern": "^https://github\\.com/[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+/pull/[1-9][0-9]*$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "url"],
+          "properties": {
+            "kind": {"const": "wiki_page"},
+            "url": {
+              "type": "string",
+              "pattern": "^https://github\\.com/[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+/wiki(?:/[^\\s/?#<>]+)?$"
+            }
+          }
+        }
+      ]
+    },
+    "evidence": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "url"],
+          "properties": {
+            "kind": {"const": "comment"},
+            "url": {
+              "type": "string",
+              "pattern": "^https://github\\.com/[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+/(?:issues|pull)/[1-9][0-9]*#issuecomment-[1-9][0-9]*$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "url", "revision"],
+          "properties": {
+            "kind": {"const": "wiki_snapshot"},
+            "url": {
+              "type": "string",
+              "pattern": "^https://github\\.com/[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+/wiki/[^\\s/?#<>]+$"
+            },
+            "revision": {"$ref": "#/$defs/sha"}
+          }
+        }
+      ]
+    },
+    "pr_pin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "head", "base", "base_sha"],
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^https://github\\.com/[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+/pull/[1-9][0-9]*$"
+        },
+        "head": {"$ref": "#/$defs/sha"},
+        "base": {"type": "string", "pattern": "^[^\\s~^:?*\\[\\]\\\\]{1,255}$"},
+        "base_sha": {"$ref": "#/$defs/sha"}
+      }
+    },
+    "candidate": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "pull_requests"],
+          "properties": {
+            "kind": {"const": "pull_requests"},
+            "pull_requests": {
+              "type": "array",
+              "items": {"$ref": "#/$defs/pr_pin"},
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "delivery"],
+          "properties": {
+            "kind": {"const": "linked_delivery"},
+            "delivery": {"$ref": "#/$defs/opaque"}
+          }
+        }
+      ]
+    },
+    "state": {
+      "enum": [
+        "pending_assignment",
+        "queued",
+        "implementing",
+        "awaiting_review",
+        "reviewing",
+        "waiting",
+        "operator_action_required",
+        "accepted",
+        "delivered",
+        "archived",
+        "reconciliation_required"
+      ]
+    },
+    "resume_phase": {
+      "enum": ["pending_assignment", "implementation", "review", "accepted"]
+    },
+    "wake": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "card"],
+          "properties": {
+            "kind": {"const": "dependency"},
+            "card": {"$ref": "#/$defs/opaque"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "at"],
+          "properties": {
+            "kind": {"const": "retry_time"},
+            "at": {"type": "string", "format": "date-time"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "source"],
+          "properties": {
+            "kind": {"const": "evidence"},
+            "source": {"$ref": "#/$defs/source"}
+          }
+        }
+      ]
+    },
+    "wait_code": {
+      "enum": [
+        "dependency",
+        "retry",
+        "publication",
+        "review_dispatch",
+        "stack_predecessor",
+        "worker_attention",
+        "fixture_busy",
+        "operator_intervened"
+      ]
+    },
+    "wait": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "resume_phase", "wake"],
+      "properties": {
+        "code": {"$ref": "#/$defs/wait_code"},
+        "resume_phase": {"$ref": "#/$defs/resume_phase"},
+        "wake": {
+          "oneOf": [
+            {"$ref": "#/$defs/wake"},
+            {"type": "null"}
+          ]
+        }
+      }
+    },
+    "attention_code": {
+      "enum": ["routing", "publication", "review"]
+    },
+    "operator_code": {
+      "enum": [
+        "decide_scope",
+        "authorize_access",
+        "approve_release",
+        "restore_service",
+        "provide_evidence",
+        "resolve_conflict"
+      ]
+    },
+    "notice": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "id", "code"],
+          "properties": {
+            "kind": {"const": "coordinator"},
+            "id": {"$ref": "#/$defs/opaque"},
+            "code": {"$ref": "#/$defs/attention_code"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "id", "code", "request"],
+          "properties": {
+            "kind": {"const": "operator"},
+            "id": {"$ref": "#/$defs/opaque"},
+            "code": {"$ref": "#/$defs/operator_code"},
+            "request": {"$ref": "#/$defs/evidence"}
+          }
+        }
+      ]
+    },
+    "receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["card", "revision", "state"],
+      "properties": {
+        "card": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "state": {"$ref": "#/$defs/state"}
+      }
+    },
+    "verdict": {
+      "enum": ["approved", "changes_requested", "stack_accepted"]
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verdict", "reviewer", "candidate", "evidence"],
+      "properties": {
+        "verdict": {"$ref": "#/$defs/verdict"},
+        "reviewer": {"$ref": "#/$defs/profile"},
+        "candidate": {"$ref": "#/$defs/candidate"},
+        "evidence": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/evidence"},
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      }
+    },
+    "status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "revision",
+        "state",
+        "implementer",
+        "assignee",
+        "reviewer",
+        "dependencies",
+        "sources",
+        "wait",
+        "attention",
+        "review"
+      ],
+      "properties": {
+        "id": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "state": {"$ref": "#/$defs/state"},
+        "implementer": {
+          "oneOf": [
+            {"$ref": "#/$defs/profile"},
+            {"type": "null"}
+          ]
+        },
+        "assignee": {
+          "oneOf": [
+            {"$ref": "#/$defs/profile"},
+            {"type": "null"}
+          ]
+        },
+        "reviewer": {
+          "oneOf": [
+            {"$ref": "#/$defs/profile"},
+            {"type": "null"}
+          ]
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/opaque"},
+          "uniqueItems": true
+        },
+        "sources": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/source"},
+          "uniqueItems": true
+        },
+        "wait": {
+          "oneOf": [
+            {"$ref": "#/$defs/wait"},
+            {"type": "null"}
+          ]
+        },
+        "attention": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/notice"},
+          "uniqueItems": true
+        },
+        "review": {
+          "oneOf": [
+            {"$ref": "#/$defs/review"},
+            {"type": "null"}
+          ]
+        }
+      }
+    },
+    "explanation": {"type": "string", "minLength": 1, "maxLength": 4096},
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "enum": [
+            "unsupported_version",
+            "invalid_request",
+            "forbidden",
+            "card_unavailable",
+            "stale_revision",
+            "idempotency_conflict",
+            "invalid_transition",
+            "evidence_required",
+            "reconciliation_required",
+            "temporarily_unavailable"
+          ]
+        },
+        "field": {"$ref": "#/$defs/opaque"}
+      }
+    },
+    "request": {
+      "oneOf": [
+        {"$ref": "#/$defs/get_card_request"},
+        {"$ref": "#/$defs/list_cards_request"},
+        {"$ref": "#/$defs/create_card_request"},
+        {"$ref": "#/$defs/assign_profile_request"},
+        {"$ref": "#/$defs/set_priority_request"},
+        {"$ref": "#/$defs/add_dependency_request"},
+        {"$ref": "#/$defs/request_review_request"},
+        {"$ref": "#/$defs/record_review_request"},
+        {"$ref": "#/$defs/record_wait_request"},
+        {"$ref": "#/$defs/raise_attention_request"},
+        {"$ref": "#/$defs/acknowledge_attention_request"},
+        {"$ref": "#/$defs/resume_wait_request"},
+        {"$ref": "#/$defs/request_operator_action_request"},
+        {"$ref": "#/$defs/resolve_operator_action_request"},
+        {"$ref": "#/$defs/resume_stack_request"},
+        {"$ref": "#/$defs/return_for_rework_request"},
+        {"$ref": "#/$defs/deliver_reviewed_request"},
+        {"$ref": "#/$defs/record_delivery_request"},
+        {"$ref": "#/$defs/archive_delivered_request"},
+        {"$ref": "#/$defs/reconcile_recovery_request"}
+      ]
+    },
+    "response": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["version", "card"],
+          "properties": {
+            "version": {"const": 1},
+            "card": {"$ref": "#/$defs/status"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["version", "cards", "next_cursor"],
+          "properties": {
+            "version": {"const": 1},
+            "cards": {
+              "type": "array",
+              "items": {"$ref": "#/$defs/status"},
+              "uniqueItems": true
+            },
+            "next_cursor": {
+              "oneOf": [
+                {"$ref": "#/$defs/opaque"},
+                {"type": "null"}
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["version", "receipt"],
+          "properties": {
+            "version": {"const": 1},
+            "receipt": {"$ref": "#/$defs/receipt"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["version", "error"],
+          "properties": {
+            "version": {"const": 1},
+            "error": {"$ref": "#/$defs/error"}
+          }
+        }
+      ]
+    },
+    "get_card_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "card"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "get_card"},
+        "card": {"$ref": "#/$defs/opaque"}
+      }
+    },
+    "list_cards_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "list_cards"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "cursor": {"$ref": "#/$defs/opaque"},
+            "state": {"$ref": "#/$defs/state"},
+            "source": {"$ref": "#/$defs/source"},
+            "include_archived": {"type": "boolean"}
+          }
+        }
+      }
+    },
+    "create_card_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "key", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "create_card"},
+        "key": {"$ref": "#/$defs/opaque"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["label", "sources", "intake_key"],
+          "properties": {
+            "label": {"type": "string", "minLength": 1, "maxLength": 160},
+            "sources": {
+              "type": "array",
+              "items": {"$ref": "#/$defs/source"},
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "intake_key": {"$ref": "#/$defs/opaque"},
+            "dependencies": {
+              "type": "array",
+              "items": {"$ref": "#/$defs/opaque"},
+              "minItems": 0,
+              "uniqueItems": true
+            },
+            "priority": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647}
+          }
+        }
+      }
+    },
+    "assign_profile_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "card", "key", "revision", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "assign_profile"},
+        "card": {"$ref": "#/$defs/opaque"},
+        "key": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["profile"],
+          "properties": {
+            "profile": {"$ref": "#/$defs/profile"}
+          }
+        }
+      }
+    },
+    "set_priority_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "card", "key", "revision", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "set_priority"},
+        "card": {"$ref": "#/$defs/opaque"},
+        "key": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["priority"],
+          "properties": {
+            "priority": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647}
+          }
+        }
+      }
+    },
+    "add_dependency_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "card", "key", "revision", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "add_dependency"},
+        "card": {"$ref": "#/$defs/opaque"},
+        "key": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["parent"],
+          "properties": {
+            "parent": {"$ref": "#/$defs/opaque"}
+          }
+        }
+      }
+    },
+    "request_review_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "card", "key", "revision", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "request_review"},
+        "card": {"$ref": "#/$defs/opaque"},
+        "key": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["reviewer", "verification"],
+          "properties": {
+            "reviewer": {"$ref": "#/$defs/profile"},
+            "verification": {"$ref": "#/$defs/opaque"}
+          }
+        }
+      }
+    },
+    "record_review_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "card", "key", "revision", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "record_review"},
+        "card": {"$ref": "#/$defs/opaque"},
+        "key": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["verdict", "verification"],
+          "properties": {
+            "verdict": {"$ref": "#/$defs/verdict"},
+            "verification": {"$ref": "#/$defs/opaque"}
+          }
+        }
+      }
+    },
+    "record_wait_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "card", "key", "revision", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "record_wait"},
+        "card": {"$ref": "#/$defs/opaque"},
+        "key": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["wait"],
+          "properties": {
+            "wait": {"$ref": "#/$defs/wait"},
+            "explanation": {"$ref": "#/$defs/explanation"}
+          }
+        }
+      }
+    },
+    "raise_attention_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "card", "key", "revision", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "raise_attention"},
+        "card": {"$ref": "#/$defs/opaque"},
+        "key": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code"],
+          "properties": {
+            "code": {"$ref": "#/$defs/attention_code"},
+            "explanation": {"$ref": "#/$defs/explanation"}
+          }
+        }
+      }
+    },
+    "acknowledge_attention_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "card", "key", "revision", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "acknowledge_attention"},
+        "card": {"$ref": "#/$defs/opaque"},
+        "key": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["notice"],
+          "properties": {
+            "notice": {"$ref": "#/$defs/opaque"}
+          }
+        }
+      }
+    },
+    "resume_wait_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "card", "key", "revision", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "resume_wait"},
+        "card": {"$ref": "#/$defs/opaque"},
+        "key": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "verification": {"$ref": "#/$defs/opaque"}
+          }
+        }
+      }
+    },
+    "request_operator_action_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "card", "key", "revision", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "request_operator_action"},
+        "card": {"$ref": "#/$defs/opaque"},
+        "key": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "request"],
+          "properties": {
+            "code": {"$ref": "#/$defs/operator_code"},
+            "request": {"$ref": "#/$defs/evidence"},
+            "explanation": {"$ref": "#/$defs/explanation"}
+          }
+        }
+      }
+    },
+    "resolve_operator_action_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "card", "key", "revision", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "resolve_operator_action"},
+        "card": {"$ref": "#/$defs/opaque"},
+        "key": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["notice", "resolution"],
+          "properties": {
+            "notice": {"$ref": "#/$defs/opaque"},
+            "resolution": {"$ref": "#/$defs/evidence"}
+          }
+        }
+      }
+    },
+    "resume_stack_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "card", "key", "revision", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "resume_stack"},
+        "card": {"$ref": "#/$defs/opaque"},
+        "key": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["verification"],
+          "properties": {
+            "verification": {"$ref": "#/$defs/opaque"}
+          }
+        }
+      }
+    },
+    "return_for_rework_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "card", "key", "revision", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "return_for_rework"},
+        "card": {"$ref": "#/$defs/opaque"},
+        "key": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["verification"],
+          "properties": {
+            "verification": {"$ref": "#/$defs/opaque"}
+          }
+        }
+      }
+    },
+    "deliver_reviewed_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "card", "key", "revision", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "deliver_reviewed"},
+        "card": {"$ref": "#/$defs/opaque"},
+        "key": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["verification", "method"],
+          "properties": {
+            "verification": {"$ref": "#/$defs/opaque"},
+            "method": {
+              "enum": ["merge", "squash", "rebase"]
+            }
+          }
+        }
+      }
+    },
+    "record_delivery_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "card", "key", "revision", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "record_delivery"},
+        "card": {"$ref": "#/$defs/opaque"},
+        "key": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["verification"],
+          "properties": {
+            "verification": {"$ref": "#/$defs/opaque"}
+          }
+        }
+      }
+    },
+    "archive_delivered_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "card", "key", "revision", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "archive_delivered"},
+        "card": {"$ref": "#/$defs/opaque"},
+        "key": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["verification"],
+          "properties": {
+            "verification": {"$ref": "#/$defs/opaque"}
+          }
+        }
+      }
+    },
+    "reconcile_recovery_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command", "card", "key", "revision", "input"],
+      "properties": {
+        "version": {"const": 1},
+        "command": {"const": "reconcile_recovery"},
+        "card": {"$ref": "#/$defs/opaque"},
+        "key": {"$ref": "#/$defs/opaque"},
+        "revision": {"$ref": "#/$defs/opaque"},
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["recovery"],
+          "properties": {
+            "recovery": {"$ref": "#/$defs/opaque"}
+          }
+        }
+      }
+    }
+  }
+}
