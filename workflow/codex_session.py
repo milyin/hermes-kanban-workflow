@@ -172,7 +172,7 @@ class CodexClient:
                     self.messages[params["turnId"]] = item["text"]
         return message
 
-    def request(self, method, params, timeout=45):
+    def request(self, method, params, timeout=45, *, on_event=None):
         self.request_id += 1
         request_id = self.request_id
         self.send({"id": request_id, "method": method, "params": params})
@@ -189,6 +189,8 @@ class CodexClient:
                 if "error" in message:
                     raise RpcError(method, message["error"])
                 return message["result"]
+            if on_event is not None:
+                on_event(message)
 
     def open_thread(self, workspace, model, *, permissions=None, sandbox=None,
                     developer_instructions=UNATTENDED_INSTRUCTIONS, timeout=45):
@@ -242,7 +244,14 @@ class CodexClient:
         }
         if effort is not None:
             params["effort"] = effort
-        turn = self.request("turn/start", params, timeout=timeout)["turn"]
+        early_items = []
+        def capture_item(event):
+            if (event.get("method") in ("item/started", "item/completed")
+                    and (event.get("params") or {}).get("threadId") == self.thread_id):
+                early_items.append(event)
+
+        turn = self.request("turn/start", params, timeout=timeout, on_event=capture_item)["turn"]
+        self.turn_start_items = early_items
         if turn["id"] not in self.completed:
             self.active.add(turn["id"])
         return turn["id"]
@@ -407,6 +416,7 @@ def app_server(workspace, environment, log_path, *, lease_fd, network_proxy="inh
                             raise RpcTimeout(f"Codex socket did not become ready. See {log_path}") from exc
                         time.sleep(0.15)
                 client = CodexClient(connection)
+                client.provider_pid = supervisor.pid
                 client.request("initialize", {
                     "clientInfo": {"name": "hermes-kanban-workflow", "version": "1.0.0"},
                     "capabilities": {"experimentalApi": True},

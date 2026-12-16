@@ -14,7 +14,7 @@ Replace the `board-checkpoint-<board>` project memory fact with one line per car
 - Verify resource ownership, claims, and leases before cleanup. Leave live or uncertain resources alone. Queue contention and resume the oldest eligible waiter in its original phase when capacity returns.
 - For launch or publication failures, use the exact error and check the relevant model sign-in, workspace writes, and repository access. Fix or route the cause. Return publication to the recorded implementer. Record recurring causes and verified fixes in project memory.
 - After repeated failures, check settled runs, released claims, saved work, and existing handoffs. Record a verifiable checkpoint and stop condition in the linked source before resuming. Recover a verified publication through the managed handoff. Avoid blind retries, bypassing guards, and competing dispatch.
-- For a managed deadline, use the receipt to requeue an eligible stop on the same card with the same worker before the original absolute deadline. Otherwise reconcile the saved session, checkout, and publication first.
+- For a managed watchdog stop, use the receipt to requeue an eligible continuation on the same card with the same worker. Reconcile saved publication before retrying an exhausted or cancelled continuation.
 - When the operator asks to continue after disconnecting, verify the prior run settled and attachment is the only hold. Unblock the same card and verify the gateway claim.
 
 ## Records and handoff

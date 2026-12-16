@@ -65,17 +65,25 @@ def section(text, report, stamp):
     return None
 
 
-def comment_reports(url, report, stamp, env):
+def comments(url, env):
     repository, _kind, number = url.removeprefix("https://github.com/").rsplit("/", 2)
     result = command(["gh", "api", "--paginate", "--slurp",
                       f"repos/{repository}/issues/{number}/comments"], env=env)
     for page in json.loads(result):
-        for comment in page:
-            if digest := section(comment.get("body") or "", report, stamp):
-                expected = f"{url}#issuecomment-{comment['id']}"
-                if comment["html_url"].casefold() != expected.casefold():
-                    raise EvidencePending("GitHub returned a comment on a different linked source")
-                yield {"url": expected, "sha256": digest}
+        yield from page
+
+
+def comment_reference(url, comment, digest):
+    expected = f"{url}#issuecomment-{comment['id']}"
+    if comment["html_url"].casefold() != expected.casefold():
+        raise EvidencePending("GitHub returned a comment on a different linked source")
+    return {"url": expected, "sha256": digest}
+
+
+def comment_reports(url, report, stamp, env):
+    for comment in comments(url, env):
+        if digest := section(comment.get("body") or "", report, stamp):
+            yield comment_reference(url, comment, digest)
 
 
 def wiki_reports(url, report, stamp, env):
@@ -115,3 +123,40 @@ def verify_reports(report, status, links, candidates, env):
     if not receipts:
         raise EvidencePending("\n".join(errors) or "No published handoff report was verified on a linked issue or Wiki page")
     return receipts
+
+
+def published_review(report, links, candidates, env, *, stacked):
+    """Recover a complete, unambiguous verdict published before a worker result."""
+    destinations = candidates or dict.fromkeys([*links["issues"], *links["wiki_pages"]])
+    verdicts = ("approved", "changes_requested", "stack_accepted") if stacked else ("approved", "changes_requested")
+    found = {}
+    for url, candidate in destinations.items():
+        stamps = {verdict: marker(report, verdict, candidate) for verdict in verdicts}
+        seen = set()
+        try:
+            if url in links["wiki_pages"]:
+                for verdict, stamp in stamps.items():
+                    for reference in wiki_reports(url, report, stamp, env):
+                        found.setdefault(verdict, []).append({"source": url, **reference})
+                continue
+            for comment in comments(url, env):
+                for verdict, stamp in stamps.items():
+                    if digest := section(comment.get("body") or "", report, stamp):
+                        if seen:
+                            raise EvidencePending(f"Multiple published review verdicts on {url} match this handoff")
+                        seen.add(verdict)
+                        found.setdefault(verdict, []).append({
+                            "source": url, **comment_reference(url, comment, digest),
+                            **({"candidate": candidate} if candidate else {}),
+                        })
+        except EvidencePending:
+            raise
+        except (WorkflowError, OSError, ValueError, KeyError) as error:
+            raise EvidencePending(f"Could not read back the report on {url}. {error}") from error
+    if len(found) > 1:
+        raise EvidencePending("Published verdicts disagree across the reviewed candidates")
+    if found:
+        verdict, references = next(iter(found.items()))
+        if not candidates or len(references) == len(candidates):
+            return verdict, references
+    return None

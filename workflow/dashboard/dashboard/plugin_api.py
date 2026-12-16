@@ -109,6 +109,12 @@ def relaunch_card(card: str, data: dict, request: Request):
     return run_helper("dashboard_cards.py", "relaunch", card, data=data)
 
 
+@router.post("/cards/{card}/stop")
+def stop_worker(card: str, data: dict, request: Request):
+    require_operator(request)
+    return run_helper("dashboard_cards.py", "stop", card, data=data)
+
+
 @router.get("/cron")
 def cron(request: Request):
     require_operator(request)

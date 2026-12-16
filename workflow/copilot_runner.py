@@ -23,6 +23,7 @@ from kanban import save, write_file
 from model_choices import (COPILOT_EFFORTS, FUSION_ROUTING, FUSION_TIERS, catalog_result, fingerprint,
                            identifier, model_entry, stdio_rpc, validate_effort)
 from profile_github import INSTALLATION_TOKENS
+from worker_progress import ProcessActivity, TurnProgress
 from worker_contract import (WorkerBudget, WorkerDeadline, correct_result, reject_non_json_constant,
                              result_schema, unique_fields, worker_limits)
 from worker_sandbox import validate_policy
@@ -423,7 +424,10 @@ def retain_history(config, session_id, destination, env):
         write_history(destination, redact_json_values(history, credential_values(env)))
 
 
-def copilot_events(path, offset, budget):
+COPILOT_SHELL_TOOLS = {"shell", "bash", "powershell", "local_shell"}
+
+
+def copilot_events(path, offset, budget, progress):
     """Observe complete session records. CLI stdout varies with sandbox mode."""
     try:
         if path.resolve(strict=True) != path:
@@ -443,12 +447,27 @@ def copilot_events(path, offset, budget):
             offset = file.tell()
             try:
                 event = json.loads(line)
+                if event.get("checkpoint") is True or event.get("agentId"):
+                    continue
                 kind, data = event["type"], event["data"]
                 if kind == "user.message" and budget.phase[0] == "startup":
                     budget.started()
-                elif (kind == "assistant.message" and isinstance(data.get("content"), str) and data["content"].strip()
-                      or kind == "tool.execution_complete" and data.get("success") is True):
-                    budget.progress()
+                elif kind == "assistant.message":
+                    content = " ".join((data.get("content") or "").split())
+                    progress.complete(event.get("id") or data.get("messageId"), "assistant_message", content)
+                elif kind == "tool.execution_start":
+                    evidence = [data.get("toolName"), data.get("arguments")]
+                    if data.get("toolName") in COPILOT_SHELL_TOOLS:
+                        progress.start_command(data.get("toolCallId"), evidence)
+                    elif isinstance(data.get("toolCallId"), str):
+                        progress.tool_calls.setdefault(data["toolCallId"], evidence)
+                elif kind == "tool.execution_complete":
+                    item_id = data.get("toolCallId")
+                    evidence = progress.tool_calls.pop(item_id, None)
+                    category = None
+                    if data.get("success") is True:
+                        category = "tool_completed" if evidence else "command_completed"
+                    progress.complete(item_id, category, evidence)
             except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
                 continue
         return offset
@@ -693,6 +712,7 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                         stderr=subprocess.PIPE, start_new_session=True, pass_fds=(lease.fileno(),),
                     ))
                     running.callback(stop_copilot, process)
+                progress = TurnProgress(budget, ProcessActivity(process.pid))
                 if on_launch is not None:
                     on_launch()
                     on_launch = None
@@ -703,7 +723,8 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                             raw, errors = process.communicate(timeout=budget.remaining(1))
                         except subprocess.TimeoutExpired as pending:
                             errors = pending.stderr or b""
-                            offset = copilot_events(events, offset, budget)
+                            offset = copilot_events(events, offset, budget, progress)
+                            progress.sample()
                         else:
                             budget.remaining()
                             break
@@ -865,7 +886,7 @@ def preflight_copilot(model, *, policy, private_paths, environment, token, host_
             try:
                 raw = _run_copilot(workspace, instruction, model, run_dir, lease, policy=policy,
                                    private_paths=private_paths, environment=isolated_environment(environment, github=False),
-                                   token=token, schema=schema, budget=WorkerBudget(90, 90, 90),
+                                   token=token, schema=schema, budget=WorkerBudget(90, 90),
                                    host_mode=host_mode, effort=effort, wait_for_startup=True, policy_home=Path(home) if home else None,
                                    require_policy_binding=require_policy_binding, verify_selection=effort is not None)
             except WorkflowError as error:

@@ -1,5 +1,6 @@
 """Install a disposable native dashboard and exercise the Workflow Settings browser journey."""
 
+import fcntl
 import hashlib
 import json
 import os
@@ -41,6 +42,8 @@ def install(root):
     (home / "config.yaml").write_text(f"""
 kanban:
   dispatch_in_gateway: false
+dashboard:
+  sessions: legacy
 plugins:
   enabled: [hermes-kanban-workflow]
 custom_private: {SENTINEL}
@@ -62,6 +65,9 @@ def run_code(home, code):
 
 
 def main():
+    worker_progress_only = sys.argv[1:] == ["--worker-progress-only"]
+    if sys.argv[1:] and not worker_progress_only:
+        raise SystemExit("usage: dashboard_settings_browser.py [--worker-progress-only]")
     with tempfile.TemporaryDirectory(prefix="workflow-settings-browser-") as directory:
         root = Path(directory)
         home, project = install(root / "first")
@@ -93,14 +99,26 @@ def main():
             run = db.execute("INSERT INTO task_runs (task_id, profile, status, claim_lock, started_at) "
                              "VALUES ('t_142', 'developer', 'running', 'fixture-lease', 0)").lastrowid
             db.execute("UPDATE tasks SET current_run_id = ? WHERE id = 't_142'", (run,))
-        watched = [database, home / ".env", home / "config.yaml", home / "kanban-workflow/code/board.yaml",
+        card_dir = home / "kanban-workflow/cards/default/t_142"
+        run_dir = card_dir / "runs" / str(run)
+        run_dir.mkdir(parents=True)
+        now = int(time.time())
+        (run_dir / "worker-progress.json").write_text(json.dumps({
+            "run_id": run, "agent": "copilot", "started": now - 2500, "warning_seconds": 2400,
+            "last_progress": {"kind": "command_active", "at": now - 2, "private": SENTINEL},
+            "command": SENTINEL,
+        }))
+        watched = [home / ".env", home / "config.yaml", home / "kanban-workflow/code/board.yaml",
                    project / "developer/worker.yaml", project / "reviewer/prompt.md"]
         baseline = {path: hashlib.sha256(path.read_bytes()).digest() for path in watched}
+        with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
+            board_before = list(db.iterdump())
         original_status = subprocess.check_output(["git", "-C", project, "status", "--porcelain"])
         foreign = run_code(other, "import dashboard_settings as s,json; print(json.dumps(s.workflow_settings(s.hermes_home())))")
         fixture = {"home": str(home), "checkout": str(project), "python": sys.executable,
                    "foreignVersion": foreign["routing"]["version"], "secret": SENTINEL,
-                   "originalPrompt": DEFAULT_PROMPTS["developer"], "replacement": REPLACEMENT}
+                   "originalPrompt": DEFAULT_PROMPTS["developer"], "replacement": REPLACEMENT,
+                   "runDir": str(run_dir), "runId": run, "workerProgressOnly": worker_progress_only}
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -144,8 +162,10 @@ def main():
                         break
                     time.sleep(.1)
                 (root / "fixture.json").write_text(json.dumps(fixture))
-                subprocess.run(["node", str(Path(__file__).with_suffix(".cjs")), str(root / "fixture.json"),
-                                os.environ["WORKFLOW_CHROMIUM"]], check=True, env=env, timeout=100)
+                with (card_dir / "run.lock").open("a") as lease:
+                    fcntl.flock(lease, fcntl.LOCK_EX)
+                    subprocess.run(["node", str(Path(__file__).with_suffix(".cjs")), str(root / "fixture.json"),
+                                    os.environ["WORKFLOW_CHROMIUM"]], check=True, env=env, timeout=100)
             except Exception:
                 log.seek(0)
                 print(log.read(), file=sys.stderr)
@@ -158,9 +178,14 @@ def main():
                 except subprocess.TimeoutExpired:
                     server.kill()
                     server.wait()
-        assert {path: hashlib.sha256(path.read_bytes()).digest() for path in watched} == baseline
+        changed = [path.relative_to(root) for path in watched if hashlib.sha256(path.read_bytes()).digest() != baseline[path]]
+        assert not changed, f"Unexpected changes in {changed}"
+        with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
+            assert list(db.iterdump()) == board_before, "Workflow warning or stop changed native board data"
         assert subprocess.check_output(["git", "-C", project, "status", "--porcelain"]) == original_status
-        print("Installed browser verified settings edits, runtime resolution, restoration, and unchanged unrelated files and Cards.")
+        print("Installed browser verified worker warnings, reconnect, completion, and explicit stop.")
+        if not worker_progress_only:
+            print("Installed browser verified settings edits, runtime resolution, and restoration.")
 
 
 if __name__ == "__main__":

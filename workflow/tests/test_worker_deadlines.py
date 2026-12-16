@@ -13,6 +13,7 @@ from uuid import uuid4
 import copilot_runner
 import worker
 import worker_contract
+import worker_progress
 from codex_session import Cancelled, WorkflowError
 from repository import git
 from worker_contract import WorkerBudget, WorkerDeadline, card_links
@@ -40,6 +41,9 @@ class ManagedRunnerDeadlineTest(unittest.TestCase):
         self.stack = self.enterContext(ExitStack())
         self.clock = InjectedClock()
         self.stack.enter_context(patch.object(worker_contract, "time", self.clock))
+        self.stack.enter_context(patch.object(worker_progress, "time", self.clock))
+        self.activity = self.stack.enter_context(patch.object(worker_progress.ProcessActivity, "advance",
+                                                            return_value=(False, False)))
         self.root = Path(self.stack.enter_context(TemporaryDirectory())).resolve()
         self.stack.enter_context(patch.object(worker, "admit_startup", return_value=nullcontext(lambda: None)))
         self.stack.enter_context(patch.object(copilot_runner, "admit_startup", return_value=nullcontext()))
@@ -58,11 +62,12 @@ class ManagedRunnerDeadlineTest(unittest.TestCase):
                 client.active.clear()
                 client.completed["turn"] = {"status": "completed"}
                 client.messages["turn"] = RESPONSE
-            if kind in ("tool", "replay", "other_turn"):
-                return {"method": "item/completed", "params": {
+            if kind in {"tool", "replay", "repeat", "other_turn", "quiet_start"}:
+                return {"method": "item/started" if kind == "quiet_start" else "item/completed", "params": {
                     "threadId": "synthetic-thread", "turnId": "other" if kind == "other_turn" else "turn",
                     "item": {"type": "commandExecution", "status": "completed",
-                             "id": "replayed" if kind == "replay" else str(at)},
+                             "id": "replayed" if kind == "replay" else str(at),
+                             "command": "synthetic" if kind in {"replay", "repeat"} else f"synthetic-{at}"},
                 }}
             return {"method": "heartbeat"}
 
@@ -92,9 +97,15 @@ class ManagedRunnerDeadlineTest(unittest.TestCase):
             event = {
                 "start": {"type": "session.start", "data": {"sessionId": str(session_id)}},
                 "user": {"type": "user.message", "data": {"content": "synthetic input"}},
-                "tool": {"type": "tool.execution_complete", "data": {"success": True}},
+                "quiet_start": {"type": "tool.execution_start", "data": {"toolName": "bash", "toolCallId": "quiet",
+                                                                       "arguments": {"command": "synthetic-test"}}},
             }.get(kind, {"type": "heartbeat", "data": {}})
             with session.open("a", encoding="utf-8") as file:
+                if kind in {"tool", "repeat"}:
+                    start = {"type": "tool.execution_start", "data": {"toolName": "bash", "toolCallId": str(at),
+                             "arguments": {"command": "repeat" if kind == "repeat" else f"synthetic-{at}"}}}
+                    file.write(json.dumps(start) + "\n")
+                    event = {"type": "tool.execution_complete", "data": {"toolCallId": str(at), "success": True}}
                 file.write(json.dumps(event) + "\n")
             raise subprocess.TimeoutExpired("synthetic-copilot", timeout)
 
@@ -112,59 +123,81 @@ class ManagedRunnerDeadlineTest(unittest.TestCase):
             finally:
                 stop.assert_called_once_with(process)
 
-    def test_both_runners_can_finish_past_the_former_780_second_cutoff(self):
+    def test_both_runners_can_finish_past_the_former_absolute_cutoff(self):
         for run in (self.codex, self.copilot):
             with self.subTest(runner=run.__name__):
                 self.clock.now = 0
-                events = [(1, "start"), (2, "user"), (350, "tool"), (700, "tool"), (1000, "done")]
-                result, _ = run(WorkerBudget(1200, 100, 400), events)
+                events = [(1, "start"), (2, "user"), *((at, "tool") for at in range(350, 2801, 350)), (3000, "done")]
+                recorded = Mock()
+                result, _ = run(WorkerBudget(100, 400, report=recorded), events)
                 self.assertEqual("Synthetic result", result["reason"])
-                self.assertEqual(1000, self.clock.now)
+                self.assertEqual(3000, self.clock.now)
+                self.assertEqual(8, sum(call.args == ("command_completed",) for call in recorded.call_args_list))
 
     def test_heartbeats_do_not_delay_idle_or_startup_deadlines(self):
         for run in (self.codex, self.copilot):
             with self.subTest(runner=run.__name__):
                 self.clock.now = 0
                 with self.assertRaisesRegex(WorkerDeadline, "idle deadline"):
-                    run(WorkerBudget(1200, 100, 400), [(1, "start"), (2, "user"), (200, "ping"), (405, "ping")])
+                    run(WorkerBudget(100, 400), [(1, "start"), (2, "user"), (200, "ping"), (405, "ping")])
         self.clock.now = 0
         with self.assertRaisesRegex(WorkerDeadline, "startup deadline"):
-            self.copilot(WorkerBudget(1200, 100, 400), [(1, "start"), (101, "ping")])
+            self.copilot(WorkerBudget(100, 400), [(1, "start"), (101, "ping")])
         self.clock.now = 0
         with patch.object(worker, "app_server", side_effect=self.stalled_codex_startup):
             args = SimpleNamespace(worker="developer", run_id=1)
             with self.assertRaisesRegex(WorkerDeadline, "startup deadline"):
                 worker.codex_turn(args, "developer", self.root, self.root, self.root, Mock(), "model", "synthetic",
-                                  {}, None, None, False, False, budget=WorkerBudget(1200, 100, 400))
+                                  {}, None, None, False, False, budget=WorkerBudget(100, 400))
 
     def stalled_codex_startup(self, *_args, startup_timeout, **_kwargs):
         self.clock.now = 101
         startup_timeout(45)
 
-    def test_progress_and_restarts_cannot_delay_absolute_deadline(self):
+    def test_tracked_quiet_test_advances_only_with_observed_work(self):
+        for run in (self.codex, self.copilot):
+            for active in (False, True):
+                with self.subTest(runner=run.__name__, active=active):
+                    self.clock.now = 0
+                    self.activity.return_value = (active, False)
+                    events = [(1, "start"), (2, "user"), (10, "quiet_start"), (300, "ping"),
+                              (600, "ping"), (900, "ping"), (1000, "done")]
+                    recorded = Mock()
+                    budget = WorkerBudget(100, 400, report=recorded)
+                    if active:
+                        result, _ = run(budget, events)
+                        self.assertEqual("blocked", result["status"])
+                        self.assertIn(unittest.mock.call("command_active"), recorded.call_args_list)
+                    else:
+                        with self.assertRaisesRegex(WorkerDeadline, "idle deadline"):
+                            run(budget, events)
+                        self.assertNotIn(unittest.mock.call("command_active"), recorded.call_args_list)
+
+    def test_cpu_spin_eventually_loses_its_active_command_allowance(self):
         for run in (self.codex, self.copilot):
             with self.subTest(runner=run.__name__):
                 self.clock.now = 0
-                events = [(1, "start"), (2, "user"), (350, "tool"), (700, "tool"), (901, "done")]
-                with self.assertRaisesRegex(WorkerDeadline, "absolute deadline"):
-                    run(WorkerBudget(900, 100, 400), events)
-        self.clock.now = 0
-        budget = WorkerBudget(900, 100, 400)
-        for moment in (0, 300, 600, 899):
-            self.clock.now = moment
-            budget.starting()
-            budget.started()
-        self.clock.now = 900
-        with self.assertRaisesRegex(WorkerDeadline, "absolute deadline"):
-            budget.starting()
+                self.activity.return_value = (True, False)
+                events = [(1, "start"), (2, "user"), (10, "quiet_start"),
+                          *((at, "ping") for at in range(350, 4201, 350))]
+                with self.assertRaisesRegex(WorkerDeadline, "idle deadline"):
+                    run(WorkerBudget(100, 400), events)
+
+    def test_unique_ids_do_not_make_repeated_commands_progress(self):
+        for run in (self.codex, self.copilot):
+            with self.subTest(runner=run.__name__):
+                self.clock.now = 0
+                events = [(1, "start"), (2, "user"), (10, "repeat"), (300, "repeat"), (411, "ping")]
+                with self.assertRaisesRegex(WorkerDeadline, "idle deadline"):
+                    run(WorkerBudget(100, 400), events)
 
     def test_codex_ignores_replayed_items_and_progress_from_other_turns(self):
         with self.assertRaisesRegex(WorkerDeadline, "idle deadline"):
-            self.codex(WorkerBudget(1200, 100, 400), [(100, "replay"), (300, "replay"), (400, "other_turn"), (501, "ping")])
+            self.codex(WorkerBudget(100, 400), [(100, "replay"), (300, "replay"), (400, "other_turn"), (501, "ping")])
 
     def test_copilot_cancellation_keeps_redacted_history(self):
         with self.assertRaisesRegex(Cancelled, "Synthetic cancellation"):
-            self.copilot(WorkerBudget(1200, 100, 400), [(1, "start"), (2, "user"), (3, "cancel")])
+            self.copilot(WorkerBudget(100, 400), [(1, "start"), (2, "user"), (3, "cancel")])
         saved = (self.root / "history.jsonl").read_text()
         self.assertIn("synthetic input", saved)
         self.assertNotIn("synthetic-token", saved)
@@ -174,8 +207,13 @@ class ManagedRunnerDeadlineTest(unittest.TestCase):
 class DeadlineContinuationTest(unittest.TestCase):
     def test_config_uses_bounded_integer_values(self):
         with patch.dict(worker_contract.os.environ, {}, clear=True):
-            self.assertEqual((2400, 120, 600), worker_contract.worker_limits())
-            for key, value in (("ABSOLUTE", "7201"), ("IDLE", "0"), ("STARTUP", "inf"), ("IDLE", "1.5")):
+            self.assertEqual((120, 600), worker_contract.worker_limits())
+            self.assertEqual(2400, worker_contract.long_running_threshold())
+            with patch.dict(worker_contract.os.environ, {"HERMES_KANBAN_WORKER_ABSOLUTE_SECONDS": "ignored",
+                                                         "HERMES_KANBAN_WORKER_LONG_RUNNING_SECONDS": "0"}):
+                self.assertEqual((120, 600), worker_contract.worker_limits())
+                self.assertEqual(0, worker_contract.long_running_threshold())
+            for key, value in (("IDLE", "0"), ("STARTUP", "inf"), ("IDLE", "1.5")):
                 suffix = f"HERMES_KANBAN_WORKER_{key}_SECONDS"
                 with self.subTest(key=key, value=value), patch.dict(worker_contract.os.environ, {suffix: value}):
                     with self.assertRaisesRegex(WorkflowError, suffix):
@@ -187,9 +225,9 @@ class DeadlineContinuationTest(unittest.TestCase):
                 with self.subTest(provider=provider, published_before_timeout=published_before_timeout):
                     self.continue_worker(provider, published_before_timeout=published_before_timeout)
 
-    def test_requeue_cannot_restart_an_expired_or_used_budget_for_either_runner(self):
+    def test_requeue_migrates_an_expired_receipt_and_respects_cancellation_and_used_continuations(self):
         for provider in ("codex", "copilot"):
-            for stop in ("expired", "second_timeout", "cancelled"):
+            for stop in ("expired", "legacy_exhausted", "second_timeout", "cancelled"):
                 with self.subTest(provider=provider, stop=stop):
                     self.continue_worker(provider, stop=stop)
 
@@ -200,8 +238,7 @@ class DeadlineContinuationTest(unittest.TestCase):
         checkpoint = {"context": ["old"], "workspace": [str(workspace)], "state": "exhausted", "expires": clock.time() - 10}
         with patch.object(worker, "time", clock), patch.object(worker_contract, "time", clock), \
                 patch.object(worker, "workspace_identity", return_value=[str(workspace)]):
-            budget, _ = worker.deadline_budget(checkpoint, ["new"], workspace, restarting=True)
-            self.assertEqual(2400, budget.remaining())
+            self.assertTrue(worker.resumable_checkpoint(checkpoint, ["new"], workspace, restarting=True))
 
     def continue_worker(self, provider, stop=None, published_before_timeout=True):
         with TemporaryDirectory() as temporary, ExitStack() as stack:
@@ -218,11 +255,9 @@ class DeadlineContinuationTest(unittest.TestCase):
             result = {"status": "ready", "links": replacement, "reason": None}
             clock = InjectedClock()
             pushed = []
-            budget_end = []
             pull_receipt = [{"pr_url": DRAFT, "head_sha": "a" * 40}]
 
             def provider_turn(*positional, budget, **options):
-                budget_end.append(budget.absolute)
                 if args.run_id == 1:
                     saved_edit.write_text("unfinished edits")
                     if provider == "codex":
@@ -279,29 +314,29 @@ class DeadlineContinuationTest(unittest.TestCase):
             self.assertEqual("idle", first["deadline"])
             self.assertIn("saved session retained", first["reason"])
             args.run_id = 2
-            if stop == "expired":
-                clock.now = 2401
-                with self.assertRaisesRegex(WorkerDeadline, "absolute deadline"):
-                    execute()
-                launch.assert_called_once()
-                worker.command.assert_not_called()
-                return
+            if stop in {"expired", "legacy_exhausted"}:
+                path = root / "developer-deadline.json"
+                saved = worker.load(path)
+                saved["expires"] = clock.time() + 1800
+                if stop == "legacy_exhausted":
+                    saved["state"] = "exhausted"
+                worker.save(path, saved)
+                clock.now = 2500
             if stop == "cancelled":
                 with self.assertRaisesRegex(Cancelled, "Explicit cancellation"):
                     execute()
             else:
                 second, metadata = execute()
-                if stop:
+                if stop == "second_timeout":
                     self.assertFalse(second["continuation_available"])
                 else:
                     self.assertEqual(result, second)
                     self.assertEqual(pull_receipt, metadata["pull_requests"])
                     self.assertEqual(pull_receipt, worker.load(root / "worker-candidate.json")["pull_requests"])
             self.assertEqual([DRAFT], pushed)
-            self.assertEqual([2400, 2400], budget_end)
             worker.command.assert_called_once()
             self.assertIn("head=example:topic", worker.command.call_args.args[0])
-            if stop:
+            if stop in {"second_timeout", "cancelled"}:
                 args.run_id = 3
                 with self.assertRaisesRegex(WorkflowError, "used its one continuation|explicitly cancelled"):
                     execute()

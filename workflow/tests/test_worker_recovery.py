@@ -123,6 +123,7 @@ class DraftBlockDispatchTest(unittest.TestCase):
         from contextlib import redirect_stdout
         from io import StringIO
 
+        from hermes_cli import kanban_db_dispatch
         from hermes_cli.kanban import kanban_command
         from hermes_cli.kanban_parser import build_parser
 
@@ -148,6 +149,8 @@ class DraftBlockDispatchTest(unittest.TestCase):
                 "HERMES_KANBAN_WORKSPACES_ROOT": str(home / "workspaces"),
             }))
             db = stack.enter_context(kanban_db_connect.connect_closing(db_path=database))
+            if hasattr(kanban_db_dispatch, "_memory_pressure_level"):
+                stack.enter_context(patch.object(kanban_db_dispatch, "_memory_pressure_level", return_value="normal"))
             stack.enter_context(patch.object(kanban, "command", side_effect=native_command))
             stack.enter_context(patch.object(worker, "command", side_effect=native_command))
             yield db, home
@@ -437,6 +440,101 @@ class DraftBlockDispatchTest(unittest.TestCase):
             self.assertEqual(comments[1]["html_url"], receipt.payload["references"][0]["url"])
             self.assertNotIn("completed", [event.kind for event in events])
             self.assertNotIn("assigned", [event.kind for event in events])
+
+    def test_published_review_recovers_without_a_provider_result_and_rechecks_live_base(self):
+        for changed in (False, True):
+            with self.subTest(changed=changed), self.native_board() as (db, home), ExitStack() as stack:
+                body = BODY + f"- Pull request: [Candidate](<{PR}>)\n"
+                card = board.create_task(db, title="Recover a synthetic review", body=body, assignee="developer",
+                                         workspace_kind="scratch")
+                head, base_sha = "a" * 40, "b" * 40
+                pr = {"url": PR, "state": "OPEN", "headRefOid": head, "baseRefName": "main", "baseRefOid": base_sha}
+                implementation = board.claim_task(db, card, expect_assignee="developer").current_run_id
+                pull = {"pr_url": PR, "head_sha": head, "base_branch": "main"}
+                self.assertTrue(board.request_review(db, card, reviewer="reviewer", summary="Synthetic handoff",
+                                                     metadata={"pull_requests": [pull]},
+                                                     expected_run_id=implementation))
+                remote, emitted = [], []
+                directory = worker.worker_directory(worker.card_dir(SimpleNamespace(card=card, board="default")),
+                                                    "reviewer")
+                first_report = None
+
+                def provider(*_args, **_kwargs):
+                    nonlocal first_report
+                    report = worker.load(directory / "reviewer-report.json")["report"]
+                    pin = {"head": head, "base": "main", "base_sha": branch.return_value}
+                    if first_report is None:
+                        first_report = report
+                        verdict = "approved"
+                    else:
+                        self.assertTrue(changed)
+                        self.assertNotEqual(first_report, report)
+                        self.assertIsNone(_args[10])  # The old review thread is retired.
+                        verdict = "changes_requested"
+                    stamp = handoff_evidence.marker(report, verdict, pin)
+                    ident = len(remote) + 1
+                    remote.append({"id": ident, "html_url": f"{PR}#issuecomment-{ident}",
+                                   "body": f"## Hermes handoff {report}\n{stamp}\n\nSynthetic verification"})
+                    if verdict == "approved":
+                        worker.save(directory / "thread.json", {"thread_id": "old-thread", "run_id": first_run})
+                        raise worker.WorkerDeadline("idle")
+                    result = {"status": verdict, "links": None, "reason": None}
+                    return result, json.dumps(result)
+
+                branch = Mock(return_value=base_sha)
+                external = Mock(side_effect=lambda *_a, **_kw: json.dumps([remote]))
+                launch = Mock(side_effect=provider)
+                for key, value in {
+                    "worker_preset": Mock(return_value=("codex", "model", "Independent review", False)),
+                    "worker_sandbox_policy": Mock(return_value=None), "configured": Mock(return_value=False),
+                    "codex_environment": Mock(side_effect=lambda *_a, **_kw: nullcontext({})),
+                    "worker_workspace": Mock(return_value=home / "workspace"),
+                    "codex_turn": launch, "read_pr": Mock(return_value=pr), "branch_tip": branch,
+                    "emit": emitted.append, "signal": Mock(),
+                }.items():
+                    stack.enter_context(patch.object(worker, key, value))
+                stack.enter_context(patch.object(handoff_evidence, "command", external))
+
+                def dispatch(run):
+                    with patch.dict(os.environ, {"HERMES_KANBAN_TASK": card, "HERMES_KANBAN_BOARD": "default",
+                                                 "HERMES_KANBAN_RUN_ID": str(run)}):
+                        worker.run(SimpleNamespace(card=card, run_id=run, board="default", worker="reviewer"))
+
+                first_run = board.claim_review_task(db, card, expect_assignee="reviewer").current_run_id
+                dispatch(first_run)
+                self.assertEqual("blocked", emitted[-1]["status"])
+                self.assertFalse((directory / "reviewer-correction.json").exists())
+                checkpoint = directory / "reviewer-deadline.json"
+                worker.save(checkpoint, {**worker.load(checkpoint), "state": "exhausted", "expires": 1})
+                branch.return_value = "c" * 40 if changed else base_sha
+                self.assertTrue(board.unblock_task(db, card))
+                second_run = board.claim_review_task(db, card, expect_assignee="reviewer").current_run_id
+                native_route = worker.route
+
+                def interrupted(*args):
+                    native_route(*args)
+                    if changed:
+                        raise SystemExit("Synthetic interruption after routing")
+                    raise WorkflowError("Synthetic lost acknowledgment after routing")
+
+                with patch.object(worker, "route", side_effect=interrupted):
+                    if changed:
+                        with self.assertRaisesRegex(SystemExit, "interruption after routing"):
+                            dispatch(second_run)
+                    else:
+                        dispatch(second_run)
+                dispatch(second_run)
+                if changed:
+                    dispatch(second_run)
+                expected = "changes_requested" if changed else "approved"
+                self.assertEqual([expected, expected], [result["status"] for result in emitted[1:]])
+                self.assertEqual(2 if changed else 1, launch.call_count)
+                self.assertEqual(2 if changed else 1, len(remote))
+                self.assertEqual("developer", board.get_task(db, card).assignee)
+                self.assertEqual("ready" if changed else "done", board.get_task(db, card).status)
+                kind = "changes_requested" if changed else "completed"
+                self.assertEqual([second_run], [event.run_id for event in board.list_events(db, card)
+                                                if event.kind == kind])
 
     def test_not_a_draft_blocks_then_dispatches_same_card_to_same_developer(self):
         from hermes_cli import kanban_db_dispatch as dispatcher
@@ -819,6 +917,8 @@ class LatePublicationTest(unittest.TestCase):
             }.items():
                 stack.enter_context(patch.object(worker, name, value))
             stack.enter_context(patch("kanban.read_pr", return_value=pr))
+            identity = worker.workspace_identity(workspace)
+            stack.enter_context(patch.object(worker, "workspace_identity", return_value=identity))
             branch_read = stack.enter_context(patch.object(worker, "command", return_value=head))
             launcher = Launcher(card, original, launch)
             launcher.install(stack, home)
