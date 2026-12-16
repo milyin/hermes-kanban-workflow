@@ -13,6 +13,8 @@ import tempfile
 
 import yaml
 
+import install_ui as ui
+
 from deployment import deployment_home, environment, installation_lock
 from model_choices import effort_summary, identifier, validate_effort, worker_catalog
 from profile_names import installed_profile_names, profile_name
@@ -74,16 +76,10 @@ class WorkerPreflightError(ValueError):
 
 def pick_identifier(label, default, options, validate):
     if options:
-        print("  " + "  ".join(f"#{index} {value}{note}" for index, (value, note) in enumerate(options, 1)))
-        print("  Type #N for a choice or enter a value manually (=# for a literal #).")
-    prompt = f"{label} [{default}]" if default else label
-    while True:
-        answer = input(prompt + ": ")
-        try:
-            answer.encode("utf-8")
-        except UnicodeError as error:
-            raise ValueError(f"Could not read the answer for {label}. "
-                             "Set your terminal to UTF-8, then resume setup and retype the answer.") from error
+        ui.write("  " + "  ".join(f"#{index} {value}{note}" for index, (value, note) in enumerate(options, 1)))
+        ui.write("  Type #N for a choice or enter a value manually (=# for a literal #).")
+
+    def selection(answer):
         if answer == "-":
             answer = ""
         elif answer.startswith("="):
@@ -91,15 +87,11 @@ def pick_identifier(label, default, options, validate):
         elif options and answer.startswith("#") and answer[1:].isascii() and answer[1:].isdigit():
             index = int(answer[1:]) if len(answer) < 8 else 0
             if not 1 <= index <= len(options):
-                print("Choose a displayed number or enter an identifier.", file=sys.stderr)
-                continue
+                raise ValueError("Choose a displayed number or enter an identifier.")
             answer = options[index - 1][0]
-        elif not answer:
-            answer = default
-        try:
-            return validate(answer)
-        except ValueError as error:
-            print(error, file=sys.stderr)
+        return validate(answer)
+
+    return ui.ask(label, default, selection, strip=False)
 
 
 def describe_catalog(catalog):
@@ -109,7 +101,7 @@ def describe_catalog(catalog):
         "stale": "The tool catalog is stale. You can enter values manually.",
     }
     if catalog["status"] in notes:
-        print("  " + notes[catalog["status"]])
+        ui.write("  " + notes[catalog["status"]])
 
 
 def model_options(catalog):
@@ -121,7 +113,7 @@ def choose_worker_pair(home, profile, agent, default, settings=None):
     catalog = worker_catalog(home, agent, environment(home.parent, home=home))
     describe_catalog(catalog)
     if settings.get("model"):
-        print("Enter - to clear the worker model override.")
+        ui.write("Enter - to clear the worker model override.")
     model = pick_identifier(f"Model for the {profile} card worker (blank inherits {default})",
                             settings.get("model", ""), model_options(catalog),
                             lambda value: identifier(value) if value else "")
@@ -130,21 +122,21 @@ def choose_worker_pair(home, profile, agent, default, settings=None):
     fusion = agent == "copilot" and effective_model.lower() == "fusion"
     auto = agent == "copilot" and effective_model.lower() == "auto"
     if fusion:
-        print("  Fusion effort selects a routing tier, which chooses the model for the request.")
+        ui.write("  Fusion effort selects a routing tier, which chooses the model for the request.")
         options = catalog["fusion_tiers"]
     elif auto:
-        print("  Auto routes to a model. The routed model determines its reasoning effort.")
+        ui.write("  Auto routes to a model. The routed model determines its reasoning effort.")
         if catalog.get("auto_default_route") and catalog["status"] != "stale":
-            print(f"  Copilot advertises {catalog['auto_default_route']} as its default Auto preference.")
+            ui.write(f"  Copilot advertises {catalog['auto_default_route']} as its default Auto preference.")
         options = []
     else:
         options = matching.get("efforts", catalog["effort_syntax"])
         if matching.get("default_effort"):
-            print(f"  {effective_model} advertises {matching['default_effort']} as its default effort.")
+            ui.write(f"  {effective_model} advertises {matching['default_effort']} as its default effort.")
         elif "efforts" not in matching and options:
-            print("  These are CLI levels. Model-specific support is unavailable.")
+            ui.write("  These are CLI levels. Model-specific support is unavailable.")
     if settings.get("effort"):
-        print("Enter - to clear the effort override.")
+        ui.write("Enter - to clear the effort override.")
     label = "Fusion routing tier" if fusion else "Reasoning effort"
 
     def check(value):

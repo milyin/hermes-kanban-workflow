@@ -6,7 +6,8 @@ import stat
 import subprocess
 import tempfile
 
-from install_progress import progress, run_stage
+from install_progress import run_stage
+from install_ui import progress
 from project import github_repo, run_git, validate_git_checkout
 
 

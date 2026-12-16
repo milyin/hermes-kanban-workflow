@@ -828,7 +828,9 @@ def verify_copilot_selection(history, model, effort):
     """Check the CLI's session-start receipt for an explicitly requested effort or tier."""
     data = history[0]["data"] if history else {}
     if model.lower() == "fusion":
-        if data.get("autoTier") != FUSION_ROUTING[effort]:
+        expected = FUSION_ROUTING[effort]
+        selected = data.get("autoTier", data.get("autoTierIdCompat"))
+        if selected != expected or data.get("autoTierIdCompat", expected) != expected:
             raise WorkflowError("Copilot preflight could not verify the selected Fusion routing tier. "
                                 "Check that the CLI and account support this tier.")
     elif data.get("selectedModel") != model or data.get("reasoningEffort") != effort:

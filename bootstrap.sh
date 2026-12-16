@@ -122,14 +122,20 @@ resolve_parent() {
     python3 -c '
 from pathlib import Path
 import sys
+import unicodedata
 
 value = sys.argv[1]
 try:
+    value.encode("utf-8")
+    if any(unicodedata.category(char) == "Cc" for char in value):
+        print("Remove control characters from the installation directory and try again.", file=sys.stderr)
+        sys.exit(2)
     home = Path.home().resolve()
     if value == "~" or value.startswith("~/"):
         candidate = (home / value[2:].lstrip("/")).resolve()
     elif value.startswith("~"):
-        sys.exit("Use ~/ for your home directory or give the full path.")
+        print("Use ~/ for your home directory or give the full path.", file=sys.stderr)
+        sys.exit(2)
     else:
         candidate = Path(value).resolve()
     if candidate == home or (candidate.exists() and home.exists() and candidate.samefile(home)):
@@ -137,13 +143,34 @@ try:
               file=sys.stderr)
         sys.exit(2)
     print(candidate)
+except UnicodeError:
+    print("Could not read the installation directory. Retype it using a UTF-8 terminal.", file=sys.stderr)
+    sys.exit(2)
 except (OSError, RuntimeError) as error:
-    sys.exit(f"Could not resolve the installation directory: {error}")
+    print(f"Could not resolve the installation directory: {error}", file=sys.stderr)
+    sys.exit(2)
 ' "$1"
 }
 
+prepare_parent() {
+    local directory=$1 runtime=$1/.hermes-local
+    if [[ -L $runtime || -L $runtime/kanban-workflow ]]; then
+        printf 'The Hermes runtime must use regular directories.\n' >&2
+        return 1
+    fi
+    if ! mkdir -p -- "$directory" 2>/dev/null || [[ ! -w $directory || ! -x $directory ]]; then
+        printf 'Could not prepare the installation directory. Choose a writable directory.\n' >&2
+        return 1
+    fi
+    if ! mkdir -p -- "$runtime/kanban-workflow" 2>/dev/null ||
+        [[ ! -w $runtime || ! -x $runtime || ! -w $runtime/kanban-workflow || ! -x $runtime/kanban-workflow ]]; then
+        printf 'Could not prepare the Hermes runtime. Choose a directory with a writable .hermes-local path.\n' >&2
+        return 1
+    fi
+}
+
 main() {
-    local parent= ref=$default_ref template legacy input status
+    local parent= ref=$default_ref template legacy input candidate status
     local non_interactive=false
     local installer_args=()
     while (( $# )); do
@@ -200,8 +227,8 @@ main() {
         if ! { exec 3</dev/tty; } 2>/dev/null; then
             fail "Run setup from an interactive terminal or use --non-interactive with --parent DIRECTORY."
         fi
+        printf '\n%s\n\n' 'Hermes Kanban Workflow setup' >&2
         printf '%s\n' \
-            'Hermes Kanban Workflow setup' \
             'The directory you choose will be the root of this local Hermes instance.' \
             '  The .hermes-local/ directory stores the runtime and state.' \
             '  The shared workflow is installed inside .hermes-local/.' \
@@ -211,28 +238,32 @@ main() {
             '  At the repository prompt, press Enter to start with local Git.' \
             '  The workflow starting branch defaults to main. Setup creates a branch for this installation.' >&2
     fi
-    while [[ -z $parent ]]; do
-        printf 'Choose a dedicated installation directory, for example ~/HERMES_DEV/HERMES_KANBAN_PREBINDGEN.\n' >&2
+    if [[ -n $parent ]]; then
+        prepare_parent "$parent" || exit 1
+    else
+        printf '\nChoose a dedicated installation directory, for example ~/HERMES_DEV/HERMES_KANBAN_PREBINDGEN.\n' >&2
         printf 'Enter an absolute path or a path relative to %s.\n' "$(pwd -P)" >&2
-        printf 'Installation directory > ' >&2
-        IFS= read -r input <&3 || fail "Installation cancelled."
-        [[ -n $input ]] || continue
-        if parent=$(resolve_parent "$input"); then
-            break
-        else
-            status=$?
-            [[ $status == 2 ]] || exit "$status"
-        fi
-    done
-    mkdir -p -- "$parent"
-    parent=$(resolve_parent "$parent") || exit "$?"
+        while [[ -z $parent ]]; do
+            printf 'Installation directory > ' >&2
+            IFS= read -r input <&3 || fail "Installation cancelled."
+            if [[ -z $input ]]; then
+                printf 'Enter an installation directory.\n' >&2
+                continue
+            fi
+            if candidate=$(resolve_parent "$input"); then
+                if prepare_parent "$candidate"; then
+                    parent=$candidate
+                fi
+            else
+                status=$?
+                [[ $status == 2 ]] || exit "$status"
+            fi
+        done
+    fi
     printf 'Using %s as the local Hermes instance root.\n' "$parent" >&2
-    [[ ! -L "$parent/.hermes-local" && ! -L "$parent/.hermes-local/kanban-workflow" ]] ||
-        fail "The Hermes runtime must use regular directories."
     template=$parent/.hermes-local/kanban-workflow/source
     legacy=$parent/.hermes-kanban-workflow
     trap cleanup EXIT
-    mkdir -p -- "${template%/*}"
     if [[ -e $template || -L $template ]]; then
         validate_checkout "$template"
         printf 'Using the existing shared workflow template at %s.\n' "$template" >&2

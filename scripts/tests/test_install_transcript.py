@@ -380,18 +380,22 @@ class InstallationTranscriptTest(unittest.TestCase):
         self.assertEqual(branch, self.git(self.remote, "for-each-ref", "--format=%(refname:short)"))
 
     def test_guided_app_setup_saves_public_identity_without_repository_list(self):
+        pem_prompt = "Local GitHub App PEM path (Enter to defer): "
         status, transcript = self.guided_local([
             *GUIDED_SETUP[:2],
             ("GitHub App for this deployment", "configure"),
             ("GitHub App ID (numeric)", "123"),
             ("GitHub App slug (without [bot])", "fixture-app"),
-            ("Local GitHub App PEM path", ""),
+            (pem_prompt, "~nonexistent-hermes-user-201/key.pem"),
+            (pem_prompt, ""),
             *GUIDED_SETUP[3:], (MODEL_REVIEW, ""),
         ])
         self.assertEqual(0, status, transcript)
         self.assert_in_order(transcript, "copy the numeric App ID", "GitHub App ID (numeric)",
                              "GitHub App slug", "https://github.com/apps/fixture-app/installations/new",
-                             "Local GitHub App PEM path", "GitHub App settings committed")
+                             pem_prompt, "Could not resolve the home directory in that path.", pem_prompt,
+                             "GitHub App settings committed", "Project initialized.")
+        self.assertFalse((self.root / APP_KEY).exists())
         self.assertNotIn("GitHub repositories for App publication", transcript)
         self.assertEqual("app_id: '123'\nslug: fixture-app",
                          self.git(self.root / PROJECT, "show", "HEAD:github-app.yaml"))
@@ -532,60 +536,67 @@ class InstallationTranscriptTest(unittest.TestCase):
         self.assertEqual([["copilot", ["fusion", "max"]]] * 2,
                          [call for call in self.calls() if call[0] == "copilot"])
 
-    def test_invalid_terminal_model_input_reports_the_prompt_and_preserves_saved_setup(self):
-        architect_prompt = CUSTOM_MODELS[-1][0]
+    def test_invalid_terminal_model_input_reprompts_and_preserves_saved_setup(self):
+        codex_prompt = "Default Codex model for named workers [gpt-6.2-sol]: "
+        dashboard_prompt = GUIDED_SETUP[3][0]
         field_service = ".hermes-local/kanban-workflow/field-service.yaml"
+        codex_model = ".hermes-local/kanban-workflow/default-codex-model"
+        model = "gpt-6.3-astra"
         for errors in ("strict", "surrogateescape"):
             with self.subTest(errors=errors):
                 self.root = self.area / f"invalid model input {errors}"
                 self.env["PYTHONIOENCODING"] = f"utf-8:{errors}"
-                status, failed = self.guided_local([
+                self.env["TERM"] = "xterm-256color"
+                if errors == "strict":
+                    self.env["NO_COLOR"] = "1"
+                else:
+                    self.env.pop("NO_COLOR")
+
+                checkout = self.root / PROJECT
+                saved = {}
+
+                def read_saved_setup():
+                    self.assertTrue((self.root / PENDING).is_file())
+                    self.assertFalse((self.root / codex_model).exists())
+                    self.assertEqual("board", self.calls()[-1][0])
+                    for path in (BINDING, field_service, f"{PROJECT}/github-app.yaml"):
+                        saved[path] = (self.root / path).read_bytes()
+                    saved["policy head"] = self.git(checkout, "rev-parse", "HEAD")
+                    return model
+
+                status, transcript = self.guided_local([
                     GUIDED_SETUP[0],
                     ("Install Field Service updates here", "yes"),
                     ("GitHub App for this deployment", "configure"),
                     ("GitHub App ID (numeric)", "123"),
                     ("GitHub App slug (without [bot])", "fixture-app"),
                     ("Local GitHub App PEM path", ""),
-                    *GUIDED_SETUP[3:], *CUSTOM_MODELS[:-1], (architect_prompt, b"gpt-6.3-\xd1astra\n"),
-                    ("Hermes model for the field_service profile", b"\x04"),
-                ])
-                self.assertEqual(1, status, failed)
-                diagnostic = f"Installation failed: Could not read the answer for {architect_prompt}."
-                self.assertIn(diagnostic, failed)
-                self.assert_in_order(
-                    failed, architect_prompt, diagnostic,
-                    "Set your terminal to UTF-8", "Project workflow binding saved", "Field Service settings are saved.",
-                    "Dashboard settings are still unsaved.", "The default Codex model is still unsaved.",
-                )
-                self.assertTrue((self.root / PENDING).is_file())
-                self.assertEqual("board", self.calls()[-1][0])
-                checkout = self.root / PROJECT
-                head = self.git(checkout, "rev-parse", "HEAD")
-                branch = self.git(checkout, "branch", "--show-current")
-                saved = {path: (self.root / path).read_bytes()
-                         for path in (BINDING, field_service, f"{PROJECT}/github-app.yaml")}
-                self.assertIn(b"downstream: true", saved[field_service])
-                self.assertIn(b"slug: fixture-app", saved[f"{PROJECT}/github-app.yaml"])
-
-                model = "fixture-архитектор"
-                status, resumed = run_terminal_command(self.area, self.env, self.recovery_command(failed), (), [
-                    *GUIDED_SETUP[3:], *CUSTOM_MODELS[:-1], (architect_prompt, model),
+                    (dashboard_prompt, "remote"),
+                    *GUIDED_SETUP[3:], *CUSTOM_MODELS[:-1],
+                    ("Hermes model for the architect profile", "fixture-архитектор"),
                     ("Hermes model for the field_service profile", ""),
-                    ("Default Codex model for named workers", "fixture-codex-default"),
+                    (codex_prompt, b"gpt-6.3-\xd1astra\n"),
+                    (codex_prompt, "two words"),
+                    (codex_prompt, read_saved_setup),
                     ("Card worker for developer (codex/copilot)", ""),
                     ("Model for the developer card worker", ""), (DEVELOPER_EFFORT, ""),
                     ("Card worker for reviewer (codex/copilot)", ""),
                     ("Model for the reviewer card worker", ""), (REVIEWER_EFFORT, ""),
                 ])
-                self.assertEqual(0, status, resumed)
-                self.assert_in_order(resumed, f"architect — openai-codex / {model}", "Project initialized.")
-                self.assertEqual("workflow", self.calls()[-1][0])
-                args = self.calls()[-1][1]
-                index = args.index("architect")
-                self.assertEqual(["--profile-model", "architect", model], args[index - 1:index + 2])
+                self.assertEqual(0, status, transcript)
+                self.assertEqual(errors == "surrogateescape", "\x1b[" in transcript, transcript)
+                self.assert_in_order(
+                    transcript, dashboard_prompt, "Enter one of these choices (local, ssh).", dashboard_prompt,
+                    codex_prompt, "Could not read the answer for Default Codex model for named workers.",
+                    codex_prompt, "Enter a single Codex model ID.", codex_prompt,
+                    f"developer — codex / {model}", "Project initialized.",
+                )
+                self.assertNotIn("resume setup", transcript)
                 self.assertFalse((self.root / PENDING).exists())
-                self.assertEqual(head, self.git(checkout, "rev-parse", "HEAD"))
-                self.assertEqual(branch, self.git(checkout, "branch", "--show-current"))
+                self.assertEqual(f"{model}\n", (self.root / codex_model).read_text())
+                self.assertIn(b"downstream: true", saved[field_service])
+                self.assertIn(b"slug: fixture-app", saved[f"{PROJECT}/github-app.yaml"])
+                self.assertEqual(saved.pop("policy head"), self.git(checkout, "rev-parse", "HEAD"))
                 for path, contents in saved.items():
                     self.assertEqual(contents, (self.root / path).read_bytes(), path)
 
@@ -938,12 +949,14 @@ class InstallationTranscriptTest(unittest.TestCase):
         self.assert_recovered(checkout, seed, branch, True, writes)
 
     def test_cancelled_repository_prompt_can_resume_with_local_git(self):
+        branch_prompt = "Policy starting branch [main]: "
         status, failed = run_piped_bootstrap(
             self.area, self.env, ("--parent", self.root),
-            [("Project workflow policy repository (", ""), ("Policy starting branch", b"\x04")],
+            [("Project workflow policy repository (", ""), (branch_prompt, "two words"), (branch_prompt, b"\x04")],
         )
         self.assertEqual(1, status, failed)
-        self.assertIn("Installation cancelled.", failed)
+        self.assert_in_order(failed, branch_prompt, "Enter a valid Git branch name", branch_prompt,
+                             "Installation cancelled.")
         self.assertTrue((self.root / PENDING).is_file())
         self.assertFalse((self.root / PROJECT).exists())
         command = self.recovery_command(failed)

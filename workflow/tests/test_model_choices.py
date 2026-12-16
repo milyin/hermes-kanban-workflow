@@ -136,7 +136,18 @@ class ModelChoicesTest(unittest.TestCase):
             copilot_command("fusion", "medium", False)
         verify_copilot_selection([{"data": {"selectedModel": "custom-model", "reasoningEffort": "max"}}],
                                  "custom-model", "max")
-        verify_copilot_selection([{"data": {"selectedModel": "auto", "autoTier": "hydrafusion-max"}}],
-                                 "fusion", "max")
-        with self.assertRaisesRegex(WorkflowError, "could not verify"):
-            verify_copilot_selection([{"data": {"selectedModel": "auto"}}], "fusion", "max")
+        for receipt in (
+            {"autoTier": "hydrafusion-max"},
+            {"autoTierIdCompat": "hydrafusion-max"},
+            {"autoTier": "hydrafusion-max", "autoTierIdCompat": "hydrafusion-max"},
+        ):
+            with self.subTest(receipt=receipt):
+                verify_copilot_selection([{"data": {"selectedModel": "auto", **receipt}}], "fusion", "max")
+        for receipt in (
+            {},
+            {"autoTierIdCompat": "hydrafusion"},
+            {"autoTier": "hydrafusion-max", "autoTierIdCompat": "hydrafusion"},
+            {"autoTier": "hydrafusion", "autoTierIdCompat": "hydrafusion-max"},
+        ):
+            with self.subTest(receipt=receipt), self.assertRaisesRegex(WorkflowError, "could not verify"):
+                verify_copilot_selection([{"data": {"selectedModel": "auto", **receipt}}], "fusion", "max")
