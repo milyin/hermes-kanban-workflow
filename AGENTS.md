@@ -13,3 +13,5 @@ Write required actions, inputs, and stopping conditions directly in working prom
 ## Kanban
 
 Kanban routes and tracks work. Pass task information between roles through the linked records, which guide implementation and review. Check this separation when designing or reviewing workflow changes.
+
+Keep project-card disposition, recovery, follow-up, and escalation with the Coordinator. Check shared prompts, deployment overrides, schedules, examples, and injected memory for instructions that transfer this ownership. Preserve normal runner transitions, independent Reviewer verdicts, and operator decisions and approvals.
