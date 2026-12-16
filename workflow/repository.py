@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from codex_session import WorkflowError
 
@@ -72,6 +72,21 @@ def read_pr(url, repository, *, env=None):
         raise WorkflowError(f"Provide a GitHub PR URL for {repository}")
     args = ["gh", "pr", "view", url, "--repo", repository, "--json", PR_FIELDS]
     return json.loads(command(args, env=env) if env is not None else command(args))
+
+
+def branch_tip(repository, branch, *, env=None):
+    """Resolve an exact branch ref independently of any pull request."""
+    ref = f"refs/heads/{branch}"
+    endpoint = f"repos/{repository}/git/ref/heads/{quote(branch, safe='/')}"
+    try:
+        response = json.loads(command(["gh", "api", "--hostname", "github.com", endpoint], env=env))
+        commit = response["object"]
+        if (response["ref"] == ref and commit["type"] == "commit"
+                and re.fullmatch(r"[0-9a-f]{40}", commit["sha"])):
+            return commit["sha"]
+    except (WorkflowError, OSError, ValueError, KeyError, TypeError) as error:
+        raise WorkflowError(f"Cannot verify {ref} in {repository}: {error}") from error
+    raise WorkflowError(f"Cannot verify {ref} in {repository}: GitHub did not return the exact branch commit")
 
 
 def head_repository(pr):
