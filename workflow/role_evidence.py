@@ -455,17 +455,23 @@ def release_integration(card, url):
                       if ref["source"] == url), None)
     if not candidate:
         raise WorkflowError("Release integration needs exact-candidate independent acceptance")
+    fresh_after = integration.get("fresh_after")
     resolved = last_event(card, INTEGRATION_RESOLVED)
     if (resolved and resolved["payload"]["integration"] == integration and review_id > resolved["run_id"]):
+        reported_at = resolved["payload"]["reported_at"]
         return {"candidate": candidate, "branch": integration["branch"], "approval": None,
-                "fresh_after": resolved["payload"]["reported_at"]}
+                "fresh_after": max(fresh_after, reported_at) if fresh_after else reported_at}
     evidence = metadata.get("integration_evidence") or {}
     if (evidence.get("verdict") != "integration_mechanical" or not integration["prior"].get("base_sha")
             or evidence.get("reference", {}).get("candidate") != candidate):
         raise WorkflowError("Release integration needs a mechanical comparison or a resolved hold and fresh review")
     read_integration_report(evidence, integration)
     return {"candidate": candidate, "branch": integration["branch"], "approval": integration["approval"],
-            "fresh_after": None}
+            "fresh_after": fresh_after}
+
+
+def after_approval_cutoff(decision, fresh_after):
+    return not fresh_after or decision.get("submitted_at", "") > fresh_after
 
 
 def require_integration_base(repository, candidate):
@@ -536,13 +542,10 @@ def inspect_release(manifest, target, head, *, merged, integration=None):
             raise WorkflowError("GitHub auto-merge is active on the release integration")
         decision = latest_operator_review(reviews, operator)
         original = integration["approval"]
-        fresh_after = integration["fresh_after"]
-        fresh = exact_approval(reviews, operator, head) and (
-            not fresh_after or decision["submitted_at"] > fresh_after
-        )
-        carry = (not fresh_after and original and decision.get("id") == original["id"]
+        exact = decision.get("state") == "APPROVED" and decision.get("commit_id") == head
+        carry = (original and decision.get("id") == original["id"]
                  and pinned_review_state(reviews, original) == "APPROVED")
-        if not (fresh or carry):
+        if not (after_approval_cutoff(decision, integration["fresh_after"]) and (exact or carry)):
             if original and pinned_review_state(reviews, original) == "DISMISSED":
                 raise WorkflowError("GitHub shows the original release approval as dismissed. "
                                     "A fresh operator approval is required.")
@@ -814,17 +817,18 @@ def prepare_rework(args, *, require_conflict=False, integrate=False):
                 operator = manifest.get("operator")
                 reviews = gh_api(endpoint, paginate=True)
                 decision = latest_operator_review(reviews, operator)
-                previous = integration_context(card)
-                previous_approval = previous["approval"] if previous and previous["url"] == key else None
-                if decision.get("commit_id") == head and decision["state"] in {"APPROVED", "DISMISSED"}:
-                    approval = {"id": decision["id"], "head": head, "operator": operator}
-                elif (previous_approval and decision.get("id") == previous_approval["id"]
-                      and release_integration(card, key)["approval"] == previous_approval):
-                    approval = previous_approval
-                else:
-                    approval = None
+                existing = release_integration(card, key) or {}
+                fresh_after = existing.get("fresh_after")
+                previous_approval = existing.get("approval")
+                approval = None
+                if decision.get("state") in {"APPROVED", "DISMISSED"} and after_approval_cutoff(decision, fresh_after):
+                    if decision["commit_id"] == head:
+                        approval = {"id": decision["id"], "head": head, "operator": operator}
+                    elif previous_approval and decision["id"] == previous_approval["id"]:
+                        approval = previous_approval
                 pin["integration"] = {"url": key, "base": pin["base"], "branch": pin["branch"],
-                                      "prior": prior, "approval": approval, "review_run_id": review_run}
+                                      "prior": prior, "approval": approval, "fresh_after": fresh_after,
+                                      "review_run_id": review_run}
             record_rework(database, args.card, card, REWORK_PENDING, pin, actor=args.actor)
         if integration_mode:
             step = "convert the integration PR to draft"
@@ -953,7 +957,7 @@ def resolve_integration(args):
                 timeline = gh_api(f"repos/{repository}/issues/{number}/timeline", paginate=True)
                 done = any(event["event"] == "review_dismissed"
                            and str((event.get("dismissed_review") or {}).get("review_id")) == str(approval["id"])
-                           and (event["dismissed_review"].get("dismissal_message") or "").partition("\n")[0] == message
+                           and (event["dismissed_review"].get("dismissal_message") or "").splitlines()[:1] == [message]
                            for event in timeline)
                 disposition = "workflow_dismissed" if done else "already_dismissed_on_github"
         elif verdict == "integration_material":

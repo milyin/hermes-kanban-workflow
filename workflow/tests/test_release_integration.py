@@ -51,14 +51,26 @@ def git_history(root, scenario):
     git("switch", "feature")
     git("merge", "--no-edit", "release", expected=int(conflict))
     if conflict:
-        commit("mode", "4 # comment" if scenario == "conflict-material" else "3 # comment")
+        commit("mode", "4 # comment" if scenario in {"conflict-material", "github-dismissed-material"} else "3 # comment")
     new_head = git("rev-parse", "HEAD")
     git("merge-base", "--is-ancestor", new_base, new_head)
 
     def behavior(rev):
         return int(git("show", f"{rev}:mode").split("#")[0]) * int(git("show", f"{rev}:multiplier"))
 
-    return old_base, old_head, new_base, new_head, behavior(old_head) == behavior(new_head), conflict
+    equivalent = behavior(old_head) == behavior(new_head)
+    later = None
+    if scenario.startswith("reintegrate-"):
+        git("switch", "release")
+        later_base = commit("notes", "More release notes")
+        git("switch", "feature")
+        git("merge", "--no-edit", "release")
+        later_head = git("rev-parse", "HEAD")
+        if behavior(new_head) != behavior(later_head):
+            raise AssertionError("The second integration must preserve behavior")
+        later = {"head": later_head, "base": "release", "base_sha": later_base}
+
+    return old_base, old_head, new_base, new_head, equivalent, conflict, later
 
 
 class IntegrationProtectionTest(unittest.TestCase):
@@ -100,14 +112,20 @@ class IntegrationProtectionTest(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("TEST_HERMES_PROJECT_CLI") == "1", "requires native Hermes")
 class ReleaseIntegrationTest(unittest.TestCase):
     def test_release_integration_dispositions(self):
-        for scenario in ("mechanical", "conflict-material", "clean-material", "inconclusive", "github-dismissed"):
+        for scenario in ("mechanical", "conflict-material", "clean-material", "inconclusive", "github-dismissed",
+                         "github-dismissed-material"):
+            with self.subTest(scenario=scenario), TemporaryDirectory() as area:
+                self.replay(Path(area), scenario)
+
+    def test_second_mechanical_integration_preserves_the_fresh_approval_requirement(self):
+        for scenario in ("reintegrate-stale", "reintegrate-fresh"):
             with self.subTest(scenario=scenario), TemporaryDirectory() as area:
                 self.replay(Path(area), scenario)
 
     def replay(self, area, scenario):
         from hermes_cli import kanban_db as board, kanban_db_connect
 
-        old_base, old_head, new_base, new_head, equivalent, conflict = git_history(area, scenario)
+        old_base, old_head, new_base, new_head, equivalent, conflict, later = git_history(area, scenario)
         self.assertEqual("material" not in scenario, equivalent)
         path = area / "kanban.db"
         (area / "kanban-workflow").mkdir()
@@ -140,6 +158,7 @@ class ReleaseIntegrationTest(unittest.TestCase):
                 return
             self.assertIn("repos/example/project/pulls/42/reviews/1/dismissals", argv)
             dismissal_message = next(arg.removeprefix("message=") for arg in argv if arg.startswith("message="))
+            dismissal_message = dismissal_message.replace("\n", "\r\n")
             self.assertIn(URL + "#issuecomment-2", dismissal_message)
             self.assertIn(new_base, dismissal_message)
             self.assertIn(new_head, dismissal_message)
@@ -151,8 +170,8 @@ class ReleaseIntegrationTest(unittest.TestCase):
 
         def landing(_repo, _number, _method, head, *, direct):
             self.assertTrue(direct)
-            self.assertEqual(new_head, head)
-            pr.update(state="MERGED", mergedAt="2026-01-03T10:00:00Z", mergeCommit={"oid": new_head})
+            self.assertEqual(later["head"] if later else new_head, head)
+            pr.update(state="MERGED", mergedAt="2026-01-04T10:00:00Z", mergeCommit={"oid": head})
 
         with kanban_db_connect.connect_closing(db_path=path) as connection:
             card = board.create_task(connection, title="Release fixture", workspace_kind="scratch",
@@ -206,16 +225,24 @@ class ReleaseIntegrationTest(unittest.TestCase):
                 run = dispatch(new_head)
                 scope = SimpleNamespace(card=card, run_id=run, worker="review-fixture")
                 candidate = {"head": new_head, "base": "release", "base_sha": new_base}
-                verdict = ("integration_inconclusive" if scenario == "inconclusive" else
+                verdict = ("integration_inconclusive" if scenario == "inconclusive" or later else
                            "integration_mechanical" if equivalent else "integration_material")
-                stamp = handoff_evidence.marker("fixture", verdict, {**candidate, "prior": integration["prior"]})
-                comments.append({"id": 2, "html_url": URL + "#issuecomment-2", "created_at": "2026-01-02T10:00:00Z",
-                                 "body": f"## Hermes handoff fixture\n{stamp}\nCompared behavior: {scenario}.\n"})
-                evidence = handoff_evidence.verify_integration_report("fixture", verdict, integration, candidate, None)
 
-                def add_fresh_approval():
-                    reviews.append({**original, "id": 3, "commit_id": new_head, "state": "APPROVED",
-                                    "submitted_at": "2026-01-02T11:00:00Z"})
+                def publish_comparison(comment_id, verdict, integration, candidate):
+                    report = f"fixture-{comment_id}"
+                    stamp = handoff_evidence.marker(report, verdict, {**candidate, "prior": integration["prior"]})
+                    comments.append({"id": comment_id, "html_url": f"{URL}#issuecomment-{comment_id}",
+                                     "created_at": "2026-01-02T10:00:00Z",
+                                     "body": f"## Hermes handoff {report}\n{stamp}\nCompared behavior: {scenario}.\n"})
+                    return handoff_evidence.verify_integration_report(report, verdict, integration, candidate, None)
+
+                evidence = publish_comparison(2, verdict, integration, candidate)
+
+                def add_approval(head=new_head, submitted_at="2026-01-02T11:00:00Z"):
+                    review = {**original, "id": len(reviews) + 1, "commit_id": head, "state": "APPROVED",
+                              "submitted_at": submitted_at}
+                    reviews.append(review)
+                    return review
 
                 if verdict == "integration_mechanical":
                     accept(run, candidate, evidence["reference"], integration_evidence=evidence)
@@ -244,7 +271,7 @@ class ReleaseIntegrationTest(unittest.TestCase):
                         original["state"] = "DISMISSED"
                         with self.assertRaisesRegex(WorkflowError, "GitHub shows.*dismissed"):
                             release.merge(args)
-                        add_fresh_approval()
+                        add_approval()
                 else:
                     with patch.object(worker, "references_db", return_value=path):
                         worker.record_verified_review(scope, evidence)
@@ -257,11 +284,16 @@ class ReleaseIntegrationTest(unittest.TestCase):
                     self.assertFalse(dismissed)
                     base = new_base
                     if interrupted:
-                        add_fresh_approval()
+                        add_approval()
                         with self.assertRaisesRegex(WorkflowError, "Simulated interruption"):
                             release.resolve_integration(args)
-                    disposition = ("workflow_dismissed" if verdict == "integration_material" else
-                                   "retained_pending_fresh_review")
+                    if scenario == "github-dismissed-material":
+                        original["state"] = "DISMISSED"
+                        dismissal_message = None  # Automatic GitHub dismissal has no workflow audit message.
+                        disposition = "already_dismissed_on_github"
+                    else:
+                        disposition = ("workflow_dismissed" if verdict == "integration_material" else
+                                       "retained_pending_fresh_review")
                     self.assertEqual(disposition, release.resolve_integration(args)["disposition"])
                     self.assertEqual(disposition, release.resolve_integration(args)["disposition"])
                     self.assertTrue(board.unblock_task(connection, card))
@@ -272,17 +304,44 @@ class ReleaseIntegrationTest(unittest.TestCase):
                         release.merge(args)
                     accept(run, candidate, {**evidence["reference"], "url": URL + "#issuecomment-3"})
                     pr["isDraft"] = False
-                    if len(reviews) == 2:
+                    if later:
+                        stale = add_approval(submitted_at="2026-01-02T09:00:00Z")
                         with self.assertRaisesRegex(WorkflowError, "fresh formal operator approval"):
                             release.merge(args)
-                        add_fresh_approval()
+                        if scenario == "reintegrate-fresh":
+                            eligible = add_approval()
+                        base = later["base_sha"]
+                        again = release.prepare_rework(args, integrate=True)
+                        self.assertEqual("ready", role_plugin.reopen_reviewed_card(again)["status"])
+                        pr["headRefOid"] = later["head"]
+                        comparison = publish_comparison(
+                            4, "integration_mechanical", again["pin"]["integration"], later,
+                        )
+                        accept(dispatch(later["head"]), later, comparison["reference"], integration_evidence=comparison)
+                        pr["isDraft"] = False
+                        if scenario == "reintegrate-stale":
+                            with self.assertRaisesRegex(WorkflowError, "fresh formal operator approval"):
+                                release.merge(args)
+                            self.assertIsNone(again["pin"]["integration"]["approval"])
+                            # An exact-head approval from before the finding cannot bypass the cutoff either.
+                            add_approval(head=later["head"], submitted_at="2026-01-02T09:30:00Z")
+                            with self.assertRaisesRegex(WorkflowError, "fresh formal operator approval"):
+                                release.merge(args)
+                            add_approval(head=later["head"])
+                        else:
+                            self.assertEqual(eligible["id"], again["pin"]["integration"]["approval"]["id"])
+                        self.assertEqual("APPROVED", stale["state"])
+                    elif len(reviews) == 2:
+                        with self.assertRaisesRegex(WorkflowError, "fresh formal operator approval"):
+                            release.merge(args)
+                        add_approval()
                     else:
                         self.assertEqual("APPROVED", reviews[2]["state"])
                 merge.assert_not_called()
                 self.assertEqual("merged", release.merge(args)["status"])
                 self.assertEqual("APPROVED", unrelated["state"])
-                self.assertEqual([1] if "material" in scenario else [], dismissed)
-                self.assertEqual("APPROVED" if scenario in {"mechanical", "inconclusive"} else "DISMISSED",
+                self.assertEqual([1] if scenario in {"conflict-material", "clean-material"} else [], dismissed)
+                self.assertEqual("DISMISSED" if "material" in scenario or scenario == "github-dismissed" else "APPROVED",
                                  original["state"])
 
 
