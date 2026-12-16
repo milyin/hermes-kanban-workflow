@@ -18,13 +18,13 @@ WORKFLOW_FILES = (
     "board_settings.py", "profile_github.py", "command_approvals.py", "worker.py", "worker_contract.py",
     "review_contracts.py", "copilot_runner.py", "card_settings.py", "upgrade_configuration.py", "github_signature.py",
     "profile_history.py", "profile_report.py", "host_admission.py", "admission_policy.py", "comment_text.py",
-    "handoff_evidence.py",
+    "handoff_evidence.py", "model_choices.py",
 )
 PROJECT_FILES = (
     "deployment.py", "field_service.py", "field_service_conflicts.py", "field_service_settings.py",
     "hermes_dashboard.py", "profile_names.py", "project_service.py", "service_guard.py",
     "project.py", "project_branches.py", "project_policy.py", "runtime_packages.py", "runtime_sources.py",
-    "template_guard.py", "template_update.py", "workprompts.py", "worker_settings.py", "project_setup.py",
+    "template_guard.py", "template_update.py", "workprompts.py", "worker_settings.py", "project_setup.py", "install_ui.py",
 )
 LAUNCHER_FILES = {name: name for name in ("env.sh", ".hermes-env.sh", "update.sh", "quota.sh", "setup.sh")}
 LAUNCHER_FILES["session.sh"] = "workflow/session.sh"

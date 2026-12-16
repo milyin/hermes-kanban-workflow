@@ -11,12 +11,14 @@ import yaml
 from board_settings import board_defaults_path, board_settings
 from deployment import UNINSTALLED, installation_lock
 from kanban import hermes_home, workprompt_repository
+from model_choices import IncompatibleChoice, NATIVE_EFFORTS, identifier
+from project_setup import validated_worker_choice
 from profile_names import LOCAL_SOUL, installed_profile_names, profile_directory, profile_name
 from project_branches import INSTALLATION_ID, project_branch, require_branch
 from project_policy import read_yaml
 from roles import DEFAULT_IMPLEMENTER
 from runtime_packages import check_parents, info, profile_distributions, read_file, write_atomic
-from worker_settings import (CODEX_MODEL_FILE, EFFORTS, launch_options, read_worker, record_unsafe_grant,
+from worker_settings import (CODEX_MODEL_FILE, launch_options, read_worker, record_unsafe_grant,
                              resolve_worker, unsafe_grant_path, validate_worker, worker_launch, worker_path)
 from workprompts import StalePrompt, binding_lock, edit_lock, prompt_commit, read_prompt, update_prompt_locked
 
@@ -83,6 +85,7 @@ def profile_sources(home, checkout, revision):
             "profile": profile,
             "installed": profile in installed,
             "model": available(lambda: model(home, checkout, profile)),
+            "worker": available(lambda: worker_editor(home, checkout, profile)),
             "prompt": available(lambda: prompt(home, checkout, profile, revision)),
         }
 
@@ -145,6 +148,7 @@ def save_model(home, checkout, profile, value, expected):
     if value is None:
         read_file(home / "kanban-workflow" / CODEX_MODEL_FILE)[0].decode()
     if before != after:
+        validated_worker_choice(home, after)
         write_yaml_override(path, after)
     # Use the same resolver as dispatch. The returned model ID is intentional.
     _, effective, _, _ = resolve_worker(home, profile)
@@ -169,20 +173,34 @@ def native_state(home, profile, setting):
     path = native_setting(home, profile, setting)
     before = file_identity(path)
     text = read_file(path)[0].decode() if before else ""
+    state = {"source": "Runtime/" + path.relative_to(home).as_posix(),
+             "version": version(home, None, setting, profile, before)}
     if setting == "soul":
         value = text
         if len(value) > 65536 or "\0" in value:
             raise ValueError("SOUL is too large to edit in the dashboard")
     else:
-        config = read_yaml(path)
-        model = config.get("model") if config else None
+        config = read_yaml(path) or {}
+        model = config.get("model")
+        agent = config.get("agent") or {}
         value = model.get("default") if isinstance(model, dict) else model
+        if value == "":
+            value = None
         if value is not None:
             model_id(value)
+        effort = agent.get("reasoning_effort") if isinstance(agent, dict) else None
+        if isinstance(effort, dict):
+            effort = "none" if effort.get("enabled") is False else effort.get("effort")
+        if effort == "":
+            effort = None
+        if effort is not None:
+            identifier(effort, "Effort", limit=64)
+        provider = model.get("provider") if isinstance(model, dict) else None
+        state.update(provider=provider, effort=effort, effort_syntax=NATIVE_EFFORTS,
+                     model_overrides=bool(isinstance(agent, dict) and agent.get("reasoning_overrides")))
     if file_identity(path) != before:
         raise Conflict
-    return {"value": value, "source": "Runtime/" + path.relative_to(home).as_posix(),
-            "version": version(home, None, setting, profile, before)}
+    return {**state, "value": value}
 
 
 def save_native(home, profile, setting, value, expected):
@@ -190,17 +208,50 @@ def save_native(home, profile, setting, value, expected):
     before = native_state(home, profile, setting)
     check_version(before, expected)
     if setting == "hermes_model":
-        value = model_id(value)
-        cfg = read_yaml(path)
-        stored = cfg.get("model")
-        cfg["model"] = {**stored, "default": value} if isinstance(stored, dict) else {"default": value}
+        # Older clients submit the model alone and leave the existing effort untouched.
+        if isinstance(value, str):
+            value = {"model": value, "effort": before["effort"]}
+        if not isinstance(value, dict) or set(value) != {"model", "effort"}:
+            raise ValueError("Send both the Hermes model and effort")
+        model, effort = value["model"], value["effort"]
+        if model is not None:
+            model_id(model)
+        if effort is not None:
+            identifier(effort, "Effort", limit=64)
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", effort):
+                raise IncompatibleChoice("Enter a single Hermes effort identifier or clear effort.")
+        changed = model != before["value"] or effort != before["effort"]
+        cfg = read_yaml(path) or {}
+        if model != before["value"]:
+            stored = cfg.get("model")
+            fields = dict(stored) if isinstance(stored, dict) else {}
+            if model is None:
+                fields.pop("default", None)
+            else:
+                fields["default"] = model
+            if fields:
+                cfg["model"] = fields
+            else:
+                cfg.pop("model", None)
+        if effort != before["effort"]:
+            agent = cfg.setdefault("agent", {})
+            if not isinstance(agent, dict):
+                raise ValueError("Hermes agent settings must be a mapping")
+            if effort is None:
+                agent.pop("reasoning_effort", None)
+                if not agent:
+                    cfg.pop("agent")
+            else:
+                agent["reasoning_effort"] = (effort if effort in NATIVE_EFFORTS
+                                             else {"enabled": True, "effort": effort})
         content = yaml.safe_dump(cfg, sort_keys=False).encode()
     else:
         if not isinstance(value, str):
             raise ValueError("Provide SOUL text")
+        changed = before["value"] != value
         content = value.encode()
     check_version(native_state(home, profile, setting), expected)
-    if before["value"] != value:
+    if changed:
         if setting == "soul":
             # Keep operator-entered SOUL text out of Field Service capture and publication.
             marker = path.with_name(LOCAL_SOUL)
@@ -215,7 +266,7 @@ def save_native(home, profile, setting, value, expected):
 
 def worker_editor(home, checkout, profile):
     review_profile = board_settings(checkout).get("review_profile")
-    if profile not in {DEFAULT_IMPLEMENTER, "reviewer", review_profile} or checkout is None:
+    if checkout is None or profile == "default" and profile != review_profile:
         return None
     path = worker_path(checkout, profile)
     grant = unsafe_grant_path(home, profile)
@@ -227,7 +278,7 @@ def worker_editor(home, checkout, profile):
     default_model = available(lambda: read_file(home / "kanban-workflow" / CODEX_MODEL_FILE)[0].decode().strip())
     agent, model, _, host_mode = worker_launch(home, settings)
     effort, unsafe = launch_options(home, checkout, profile, settings, {})
-    return {"version": token, "source": f"Project/{profile}/worker.yaml", "efforts": EFFORTS,
+    return {"version": token, "source": f"Project/{profile}/worker.yaml",
             "codex_default": default_model, "approval_source": "Runtime/" + grant.relative_to(home).as_posix(),
             "value": {key: settings[key] for key in ("agent", "model", "effort", "unsafe") if key in settings},
             "effective": {"agent": agent, "model": model, "effort": effort, "unsafe": unsafe, "host_mode": host_mode}}
@@ -247,23 +298,30 @@ def save_worker(home, checkout, profile, value, expected):
     check_version(state, expected)
     path = worker_path(checkout, profile)
     before = read_worker(checkout, profile)
-    after = {key: before[key] for key in ("prompt", "host_mode") if key in before}
-    after.update(fields)
+    after = dict(before)
+    for key, field in fields.items():
+        if field is None:
+            after.pop(key, None)
+        else:
+            after[key] = field
     if after.get("agent", "codex") != before.get("agent", "codex"):
         after.pop("host_mode", None)
+        if "unsafe" not in fields:
+            after.pop("unsafe", None)
     validate_worker(after, path)
     unsafe_requested = after.get("unsafe", False)
     changed = after != before
     if not changed and (not unsafe_requested or state["effective"]["unsafe"]):
         return state
-    agent, model, _, host_mode = worker_launch(home, after)
+    agent, model, effort, host_mode = validated_worker_choice(home, after)
     if unsafe_requested and value["approve_unsafe"] is not True:
         raise ValueError("Explicit confirmation is required for Unsafe profile defaults")
     if agent == "copilot":
         from project_setup import check_copilot
 
         try:
-            check_copilot(home, checkout, model, host_mode=host_mode)
+            options = {} if effort is None else {"effort": effort}
+            check_copilot(home, checkout, model, host_mode=host_mode, **options)
         except (OSError, ValueError) as error:
             raise PreflightFailed from error
     check_version(worker_editor(home, checkout, profile), expected)
@@ -293,7 +351,7 @@ def save(home, data):
     setting, profile, value, expected = (data[key] for key in ("setting", "profile", "value", "version"))
     if (setting not in ("review", "model", "prompt", "hermes_model", "soul", "worker")
             or not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected)
-            or setting != "worker" and value is not None
+            or setting not in ("worker", "hermes_model") and value is not None
             and (not isinstance(value, str) or len(value) > 65536 or "\0" in value)
             or setting == "model" and value is not None and len(value) > 200):
         raise ValueError("Invalid settings edit")
@@ -346,6 +404,8 @@ def main():
         result = save(home, json.load(sys.stdin)) if sys.argv[1:] == ["save"] else workflow_settings(home)
     except (Conflict, StalePrompt):
         result = {"status_code": 409, "error": "Settings changed or belong to another installation. Reload and retry."}
+    except IncompatibleChoice as error:
+        result = {"status_code": 422, "error": str(error)}
     except PreflightFailed:
         result = {"status_code": 422, "error": "Copilot preflight failed. Check setup and deployment credentials on the host."}
     except (OSError, ValueError, RecursionError):

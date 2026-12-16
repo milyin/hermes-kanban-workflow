@@ -20,6 +20,8 @@ from codex_session import Cancelled, WorkflowError, signal_group
 from github_app import PROJECT_KEY, host_credential_location
 from host_admission import HostResourcePressure, admit_startup
 from kanban import save, write_file
+from model_choices import (COPILOT_EFFORTS, FUSION_ROUTING, FUSION_TIERS, catalog_result, fingerprint,
+                           identifier, model_entry, stdio_rpc, validate_effort)
 from profile_github import INSTALLATION_TOKENS
 from worker_contract import (WorkerBudget, WorkerDeadline, correct_result, reject_non_json_constant,
                              result_schema, unique_fields, worker_limits)
@@ -216,12 +218,16 @@ def sandbox_policy_command(command, env, directory):
             "sh", str(directory), str(MANAGED_SETTINGS.parent), *command]
 
 
-def check_cli(env, token, *, native_sandbox, network_enabled, sandbox_policy_path=None, budget=None):
+def require_copilot_token(token):
     if not token.strip():
         raise WorkflowError(
             f"Configure {LOGIN_TOKEN} for the Hermes gateway or provision {TOKEN_PATH} in the Hermes runtime. "
             "Interactive Copilot login is isolated from managed turns."
         )
+
+
+def check_cli(env, token, *, native_sandbox, network_enabled, sandbox_policy_path=None, budget=None):
+    require_copilot_token(token)
     path = env.get("PATH", os.defpath)
     binary = shutil.which("copilot", path=path)
     if not binary:
@@ -517,6 +523,50 @@ def prepare_copilot_home(private, workspace, policy, private_paths, environment,
     return cwd, config, env, probe_env, sandbox_policy_path
 
 
+def copilot_catalog_context(home, environment):
+    token = copilot_token(home, environment)
+    policy = fingerprint(MANAGED_SETTINGS)
+    return [str(home), token, policy], {**isolated_environment(environment, github=False), LOGIN_TOKEN: token}
+
+
+def copilot_catalog(binary, env, cwd):
+    token = env[LOGIN_TOKEN]
+    if not token:
+        raise ValueError("Managed Copilot credentials are unavailable")
+    command = [binary, "--headless", "--stdio", "--no-auto-update", "--no-auto-login",
+               "--auth-token-env", LOGIN_TOKEN]
+    with stdio_rpc(command, env, cwd, framed=True) as rpc:
+        data = rpc("models.list", {})
+    models = []
+    for entry in data["models"]:
+        model = entry["id"]
+        if model.lower() in ("auto", "fusion"):
+            continue
+        supported = entry.get("supportedReasoningEfforts")
+        if entry.get("capabilities", {}).get("supports", {}).get("reasoningEffort") is False:
+            supported = []
+        models.append(model_entry(model, efforts=supported, default=entry.get("defaultReasoningEffort")))
+    routing = data.get("auto") or {}
+    tiers = routing.get("tiers")
+    result = catalog_result(models, syntax=COPILOT_EFFORTS,
+                            partial=tiers is None or any("efforts" not in entry for entry in models))
+    if routing.get("defaultTier"):
+        result["auto_default_route"] = identifier(routing["defaultTier"], "Auto routing preference")
+    if tiers is not None:
+        result["fusion_tiers"] = []
+        result["disabled_fusion_tiers"] = []
+        for tier in tiers:
+            name = tier.get("fusionTier")
+            if name not in FUSION_TIERS:
+                continue
+            status = tier.get("status", {})
+            if status.get("enabled") is False:
+                result["disabled_fusion_tiers"].append(name)
+            elif status.get("enabled") is True and status.get("pickerVisible") is not False:
+                result["fusion_tiers"].append(name)
+    return result
+
+
 def copilot_command(model, effort, native_sandbox):
     command = ["--model", model, "--no-auto-update", "--no-bash-env", "--no-color",
                "--no-custom-instructions", "--disable-builtin-mcps", "--disable-mcp-server=computer-use",
@@ -524,8 +574,13 @@ def copilot_command(model, effort, native_sandbox):
                f"--secret-env-vars={LOGIN_TOKEN}"]
     if native_sandbox:
         command.extend(("--sandbox", "--disallow-temp-dir"))
+    try:
+        validate_effort("copilot", model, effort)
+    except ValueError as error:
+        raise WorkflowError(str(error)) from error
     if effort is not None:
-        command.extend(("--reasoning-effort", effort))
+        option = "--fusion-tier" if model.lower() == "fusion" else "--reasoning-effort"
+        command.extend((option, effort))
     return command
 
 
@@ -554,7 +609,8 @@ def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, privat
 def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
                  schema, budget, host_mode, role=None, effort=None, on_launch=None, wait_for_startup=False,
                  continuation=None, save_correction=None, save_corrected_response=None, session_root=None,
-                 session_id=None, history=None, resume_saved=False, policy_home=None, require_policy_binding=False):
+                 session_id=None, history=None, resume_saved=False, policy_home=None, require_policy_binding=False,
+                 verify_selection=False):
     unsafe = policy is None
     native_sandbox = not unsafe and not host_mode
     policy_directory = None if unsafe else project_policy_directory(
@@ -613,7 +669,7 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                     **isolated_environment(env, github=False),
                     **{key: env[key] for key in ("HOME", "COPILOT_HOME", "COPILOT_CACHE_HOME", LOGIN_TOKEN) if key in env},
                 }
-            elif role:
+            elif role or verify_selection:
                 options.append(f"--resume={session_id}" if resume_saved else f"--session-id={session_id}")
             if not native_sandbox and not correction:
                 options.extend(("--allow-all-paths", "--allow-all-urls"))
@@ -667,6 +723,8 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                 if re.search(r"authenticat|not logged in|sign.in|401", combined, re.IGNORECASE):
                     raise WorkflowError(f"GitHub Copilot CLI authentication failed. Check {LOGIN_TOKEN}. See {log}")
                 raise WorkflowError(f"GitHub Copilot CLI exited with status {process.returncode}. See {log}")
+            if verify_selection:
+                verify_copilot_selection(read_history(events, session_id), model, effort)
             output = raw if native_sandbox else copilot_host_response(raw)
             return redact_result(output, secrets_to_redact)
 
@@ -766,21 +824,38 @@ def stop_terminal(process):
         process.wait()
 
 
+def verify_copilot_selection(history, model, effort):
+    """Check the CLI's session-start receipt for an explicitly requested effort or tier."""
+    data = history[0]["data"] if history else {}
+    if model.lower() == "fusion":
+        expected = FUSION_ROUTING[effort]
+        selected = data.get("autoTier", data.get("autoTierIdCompat"))
+        if selected != expected or data.get("autoTierIdCompat", expected) != expected:
+            raise WorkflowError("Copilot preflight could not verify the selected Fusion routing tier. "
+                                "Check that the CLI and account support this tier.")
+    elif data.get("selectedModel") != model or data.get("reasoningEffort") != effort:
+        raise WorkflowError("Copilot preflight could not verify the selected model and reasoning effort. "
+                            "Check the account's model access and supported levels.")
+
+
 def preflight_copilot(model, *, policy, private_paths, environment, token, host_mode=False,
-                      require_policy_binding=False):
+                      require_policy_binding=False, effort=None):
     """Check a model request and a shell invocation in the selected managed mode."""
+    require_copilot_token(token)
     home = environment.get("HERMES_KANBAN_HOME")
-    with tempfile.TemporaryDirectory(prefix="hermes-copilot-check-") as directory:
+    # Host mode masks deployment paths, which can include the inherited TMPDIR.
+    with tempfile.TemporaryDirectory(prefix="hermes-copilot-check-", dir="/tmp" if host_mode else None) as directory:
         run_dir = Path(directory).resolve()
         workspace = run_dir / "workspace"
         workspace.mkdir()
         challenge = secrets.token_hex(16)
-        (workspace / "challenge").write_text(challenge, encoding="utf-8")
+        challenge_path = workspace / "challenge"
+        challenge_path.write_text(challenge, encoding="utf-8")
         instruction = (
             'Use the shell tool to run exactly this command: '
             'test -z "${COPILOT_GITHUB_TOKEN+x}" && '
             + ('test "$(id -u)" -ne 0 && test ! -e /proc/self/environ && ' if host_mode else '')
-            + 'cat challenge\n'
+            + f"cat -- {shlex.quote(str(challenge_path))}\n"
             'Return the command output as the value of "challenge" in your JSON response.'
         )
         schema = {"type": "object", "properties": {"challenge": {"type": "string"}},
@@ -791,8 +866,8 @@ def preflight_copilot(model, *, policy, private_paths, environment, token, host_
                 raw = _run_copilot(workspace, instruction, model, run_dir, lease, policy=policy,
                                    private_paths=private_paths, environment=isolated_environment(environment, github=False),
                                    token=token, schema=schema, budget=WorkerBudget(90, 90, 90),
-                                   host_mode=host_mode, wait_for_startup=True, policy_home=Path(home) if home else None,
-                                   require_policy_binding=require_policy_binding)
+                                   host_mode=host_mode, effort=effort, wait_for_startup=True, policy_home=Path(home) if home else None,
+                                   require_policy_binding=require_policy_binding, verify_selection=effort is not None)
             except WorkflowError as error:
                 # Setup removes its temporary diagnostics, so avoid references to that log.
                 message = str(error).removesuffix(f" See {run_dir / 'copilot.log'}")

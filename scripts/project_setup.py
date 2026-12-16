@@ -13,7 +13,10 @@ import tempfile
 
 import yaml
 
+import install_ui as ui
+
 from deployment import deployment_home, environment, installation_lock
+from model_choices import effort_summary, identifier, validate_effort, worker_catalog
 from profile_names import installed_profile_names, profile_name
 from runtime_packages import info, profile_distributions, read_file, write_atomic
 from worker_settings import AGENTS, read_worker, resolve_worker, validate_worker, worker_launch, worker_path
@@ -27,7 +30,7 @@ def project_checkout(home):
     return checkout
 
 
-def check_copilot(home, checkout, model, *, host_mode=False, require_policy_binding=False):
+def check_copilot(home, checkout, model, *, host_mode=False, require_policy_binding=False, effort=None):
     from codex_session import WorkflowError
     from copilot_runner import copilot_token, preflight_copilot
     from host_admission import HostResourcePressure
@@ -40,7 +43,7 @@ def check_copilot(home, checkout, model, *, host_mode=False, require_policy_bind
         preflight_copilot(model, policy=DEFAULT_POLICY if policy is None else policy,
                          private_paths=[home / name for name in PRIVATE_PATHS],
                          environment=env, token=copilot_token(home, env), host_mode=host_mode,
-                         require_policy_binding=require_policy_binding)
+                         require_policy_binding=require_policy_binding, effort=effort)
     except HostResourcePressure as error:
         raise ValueError(json.dumps(error.result)) from error
     except WorkflowError as error:
@@ -71,61 +74,170 @@ class WorkerPreflightError(ValueError):
         self.fingerprints = fingerprints
 
 
+def pick_identifier(label, default, options, validate):
+    if options:
+        ui.write("  " + "  ".join(f"#{index} {value}{note}" for index, (value, note) in enumerate(options, 1)))
+        ui.write("  Type #N for a choice or enter a value manually (=# for a literal #).")
+
+    def selection(answer):
+        if answer == "-":
+            answer = ""
+        elif answer.startswith("="):
+            answer = answer[1:]
+        elif options and answer.startswith("#") and answer[1:].isascii() and answer[1:].isdigit():
+            index = int(answer[1:]) if len(answer) < 8 else 0
+            if not 1 <= index <= len(options):
+                raise ValueError("Choose a displayed number or enter an identifier.")
+            answer = options[index - 1][0]
+        return validate(answer)
+
+    return ui.ask(label, default, selection, strip=False)
+
+
+def describe_catalog(catalog):
+    notes = {
+        "unavailable": "The tool catalog is unavailable. You can enter values manually.",
+        "partial": "The tool did not report all capability data. You can enter values manually.",
+        "stale": "The tool catalog is stale. You can enter values manually.",
+    }
+    if catalog["status"] in notes:
+        ui.write("  " + notes[catalog["status"]])
+
+
+def model_options(catalog):
+    return [(entry["id"], " (recommended)" if entry.get("recommended") else "") for entry in catalog["models"]]
+
+
+def choose_worker_pair(home, profile, agent, default, settings=None):
+    settings = settings or {}
+    catalog = worker_catalog(home, agent, environment(home.parent, home=home))
+    describe_catalog(catalog)
+    if settings.get("model"):
+        ui.write("Enter - to clear the worker model override.")
+    model = pick_identifier(f"Model for the {profile} card worker (blank inherits {default})",
+                            settings.get("model", ""), model_options(catalog),
+                            lambda value: identifier(value) if value else "")
+    effective_model = model or default
+    matching = next((entry for entry in catalog["models"] if entry["id"] == effective_model), {})
+    fusion = agent == "copilot" and effective_model.lower() == "fusion"
+    auto = agent == "copilot" and effective_model.lower() == "auto"
+    if fusion:
+        ui.write("  Fusion effort selects a routing tier, which chooses the model for the request.")
+        options = catalog["fusion_tiers"]
+    elif auto:
+        ui.write("  Auto routes to a model. The routed model determines its reasoning effort.")
+        if catalog.get("auto_default_route") and catalog["status"] != "stale":
+            ui.write(f"  Copilot advertises {catalog['auto_default_route']} as its default Auto preference.")
+        options = []
+    else:
+        options = matching.get("efforts", catalog["effort_syntax"])
+        if matching.get("default_effort"):
+            ui.write(f"  {effective_model} advertises {matching['default_effort']} as its default effort.")
+        elif "efforts" not in matching and options:
+            ui.write("  These are CLI levels. Model-specific support is unavailable.")
+    if settings.get("effort"):
+        ui.write("Enter - to clear the effort override.")
+    label = "Fusion routing tier" if fusion else "Reasoning effort"
+
+    def check(value):
+        validate_effort(agent, effective_model, value or None, catalog)
+        return value
+
+    effort = pick_identifier(f"{label} for the {profile} card worker (blank uses default)",
+                             settings.get("effort", ""), [(value, "") for value in options], check)
+    return model, effort
+
+
+def proposed_worker(before, agent, model, host_mode, effort):
+    after = dict(before)
+    if agent is not None and agent != before.get("agent", "codex"):
+        after["agent"] = agent
+        for key in ("model", "host_mode", "effort", "unsafe"):
+            after.pop(key, None)
+    if host_mode is not None:
+        after["host_mode"] = host_mode
+    for key, value in (("model", model), ("effort", effort)):
+        if value == "":
+            after.pop(key, None)
+        elif value is not None:
+            after[key] = value
+    return after
+
+
+def validated_worker_choice(home, settings, *, codex_default=None):
+    agent, model, _, host_mode = worker_launch(home, settings, codex_default=codex_default)
+    effort = settings.get("effort")
+    validate_effort(agent, model, effort)
+    if effort is not None:
+        validate_effort(agent, model, effort, worker_catalog(home, agent, environment(home.parent, home=home)))
+    return agent, model, effort, host_mode
+
+
 def save_workers(home, checkout, updates, *, check_only=False, new_only=False, expected=None,
-                 explain=True, require_local_host=False):
+                 explain=True, require_local_host=False, codex_default=None):
     with edit_lock(checkout):
         changes = []
-        copilot_models = set()
+        copilot_models = {}
         fingerprints = {}
         eligible = set(installed_profile_names(home)) | profile_distributions(home).keys()
-        for profile, agent, model, host_mode in updates:
+        for profile, agent, model, host_mode, *efforts in updates:
             if profile not in eligible:
                 raise ValueError(f"Unknown Hermes profile {profile!r}")
             path = worker_path(checkout, profile)
-            if new_only and info(path) is not None:
+            details = info(path)
+            if new_only and details is not None:
                 raise ValueError(f"{path} was created during setup. Rerun init to review the saved settings.")
+            original = None if details is None else read_file(path)[0]
             before = read_worker(checkout, profile)
-            after = dict(before)
-            if agent is not None and agent != before.get("agent", "codex"):
-                after["agent"] = agent
-                after.pop("model", None)
-                after.pop("host_mode", None)
-                after.pop("effort", None)
-                after.pop("unsafe", None)
-            if host_mode is not None:
-                after["host_mode"] = host_mode
-            if model == "":
-                after.pop("model", None)
-            elif model is not None:
-                after["model"] = model
+            effort, = efforts or (None,)
+            after = proposed_worker(before, agent, model, host_mode, effort)
             validate_worker(after, path)
             if expected is not None:
-                fingerprint = None if info(path) is None else sha256(read_file(path)[0]).hexdigest()
+                fingerprint = None if original is None else sha256(original).hexdigest()
                 if profile in expected and expected[profile] != fingerprint and before != after:
                     raise ValueError(f"{path} changed since the pending worker choices were entered. "
                                      "Restore the earlier preset or discard the pending choices before rerunning init.")
                 fingerprints[profile] = fingerprint
-            if after.get("agent") == "copilot":
-                _, effective_model, _, use_host = worker_launch(home, after)
-                copilot_models.add((effective_model, use_host, require_local_host and host_mode is True))
-            elif check_only:
+            if after.get("agent") == "copilot" or after.get("effort") is not None:
+                selected_agent, selected_model, selected_effort, use_host = validated_worker_choice(
+                    home, after, codex_default=codex_default)
+                if selected_agent == "copilot":
+                    copilot_models[(selected_model, selected_effort, use_host,
+                                    require_local_host and host_mode is True)] = None
+            if check_only and after.get("agent") != "copilot":
                 raise ValueError(f"{profile} does not use Copilot. Set --agent copilot to enable it.")
             if before != after and not check_only:
-                mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
-                changes.append((path, yaml.safe_dump(after, sort_keys=False).encode(), mode))
+                mode = stat.S_IMODE(details.st_mode) if details else 0o600
+                changes.append((path, original, yaml.safe_dump(after, sort_keys=False).encode(), mode))
         if copilot_models:
             if explain:
                 explain_copilot_check()
-            print("Running the managed Copilot preflight with the selected model and worker policy.", flush=True)
-        for model, use_host, require_policy_binding in sorted(copilot_models):
+            print("Running the managed Copilot preflight with the selected model, effort and worker policy.", flush=True)
+        for model, effort, use_host, require_policy_binding in copilot_models:
             try:
-                check_copilot(home, checkout, model, host_mode=use_host, require_policy_binding=require_policy_binding)
+                options = {} if effort is None else {"effort": effort}
+                check_copilot(home, checkout, model, host_mode=use_host, require_policy_binding=require_policy_binding,
+                              **options)
             except ValueError as error:
                 if check_only:
                     raise
                 raise WorkerPreflightError(error, fingerprints) from error
-        for path, content, mode in changes:
-            write_atomic(path, content, mode)
+        for path, original, _, _ in changes:
+            current = None if info(path) is None else read_file(path)[0]
+            if current != original:
+                raise ValueError(f"{path} changed during setup. Rerun setup to review the current settings.")
+        written = []
+        try:
+            for path, original, content, mode in changes:
+                write_atomic(path, content, mode)
+                written.append((path, original, mode))
+        except (OSError, KeyboardInterrupt):
+            for path, original, mode in reversed(written):
+                if original is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    write_atomic(path, original, mode)
+            raise
     if copilot_models:
         show_copilot_setup()
 
@@ -180,6 +292,10 @@ def main(argv=None):
     models = worker.add_mutually_exclusive_group()
     models.add_argument("--model")
     models.add_argument("--default-model", action="store_true")
+    models.add_argument("--choose", action="store_true", help="choose the model and effort interactively")
+    efforts = worker.add_mutually_exclusive_group()
+    efforts.add_argument("--effort", help="request a reasoning level or a Fusion routing tier")
+    efforts.add_argument("--default-effort", action="store_true", help="clear the worker effort override")
     cron = actions.add_parser("cron", help="show or edit the project cron YAML")
     cron.add_argument("operation", choices=("show", "edit"))
     service = actions.add_parser("service", help="control the project gateway and check native cron readiness")
@@ -204,12 +320,25 @@ def main(argv=None):
         else:
             with installation_lock(args.deployment_root):
                 checkout = project_checkout(home)
+                if args.choose and (args.effort is not None or args.default_effort):
+                    raise ValueError("Use --choose or select effort on the command line")
                 if (args.agent is not None or args.model is not None or args.default_model or args.check
-                        or args.host_mode is not None):
+                        or args.host_mode is not None or args.effort is not None or args.default_effort or args.choose):
                     if args.model == "":
                         raise ValueError("Use --default-model to clear the worker model override")
                     model = "" if args.default_model else args.model
-                    save_workers(home, checkout, [(args.profile, args.agent, model, args.host_mode)],
+                    if args.effort == "":
+                        raise ValueError("Use --default-effort to clear the worker effort override")
+                    effort = "" if args.default_effort else args.effort
+                    if args.choose:
+                        if not sys.stdin.isatty():
+                            raise ValueError("Use --model and --effort for unattended setup")
+                        before = read_worker(checkout, args.profile)
+                        selected = proposed_worker(before, args.agent, None, args.host_mode, None)
+                        agent = selected.get("agent", "codex")
+                        _, default, _, _ = worker_launch(home, {"agent": agent})
+                        model, effort = choose_worker_pair(home, args.profile, agent, default, selected)
+                    save_workers(home, checkout, [(args.profile, args.agent, model, args.host_mode, effort)],
                                  check_only=args.check)
                     if args.check:
                         return 0
@@ -217,8 +346,9 @@ def main(argv=None):
                     raise ValueError(f"Unknown Hermes profile {args.profile!r}")
                 agent, model, _, host_mode = resolve_worker(home, args.profile)
                 mode = " in host mode" if host_mode else ""
-                print(f"{args.profile} uses {agent} with model {model}{mode}.")
-    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt) as error:
+                effort = read_worker(checkout, args.profile).get("effort")
+                print(f"{args.profile} uses {agent} with model {model}{mode} and {effort_summary(agent, model, effort)}.")
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError, EOFError, KeyboardInterrupt) as error:
         print(f"Setup failed: {error or 'cancelled'}", file=sys.stderr)
         return 1
     return 0

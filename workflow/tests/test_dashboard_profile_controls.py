@@ -110,12 +110,47 @@ class ProfileControlsTest(unittest.TestCase):
 
     def test_copilot_failure_preserves_working_preset(self):
         state = dashboard_settings.profile_controls(self.home, "developer")["worker"]
-        config = {"configuration": {"agent": "copilot", "effort": "max"}, "approve_unsafe": False}
+        config = {"configuration": {"agent": "copilot", "model": "fusion", "effort": "max"}, "approve_unsafe": False}
         with patch("project_setup.check_copilot", side_effect=ValueError("private diagnostic")) as check:
             with self.assertRaises(dashboard_settings.PreflightFailed):
                 self.save("worker", config, state)
-        check.assert_called_once_with(self.home, self.project, "auto", host_mode=False)
+        check.assert_called_once_with(self.home, self.project, "fusion", host_mode=False, effort="max")
         self.assertEqual({}, read_worker(self.project, "developer"))
+
+    def test_native_model_and_effort_clear_without_touching_the_worker(self):
+        path = self.project / "developer/worker.yaml"
+        path.write_text("model: managed-model\neffort: high\n")
+        preset = path.read_bytes()
+        self.config.write_text("model: {provider: fixture, default: old, api_mode: test}\n"
+                               "agent: {reasoning_effort: low, max_turns: 23}\n")
+        state = dashboard_settings.profile_controls(self.home, "developer")["model"]
+        self.assertEqual(("old", "low"), (state["value"], state["effort"]))
+        state = self.save("hermes_model", {"model": "new-custom-model", "effort": "custom-effort"}, state)
+        self.assertEqual(("new-custom-model", "custom-effort"), (state["value"], state["effort"]))
+        self.assertIn("effort: custom-effort", self.config.read_text())
+        state = self.save("hermes_model", {"model": None, "effort": None}, state)
+        self.assertIsNone(state["value"])
+        self.assertIsNone(state["effort"])
+        self.assertIn("provider: fixture", self.config.read_text())
+        self.assertIn("api_mode: test", self.config.read_text())
+        self.assertIn("max_turns: 23", self.config.read_text())
+        self.assertEqual(preset, path.read_bytes())
+
+    def test_worker_saves_partial_updates_and_explicit_clear_and_rejects_auto_effort(self):
+        path = self.project / "developer/worker.yaml"
+        path.write_text("model: managed-model\neffort: high\n")
+        state = dashboard_settings.profile_controls(self.home, "developer")["worker"]
+        state = self.save("worker", {"configuration": {"effort": "new-effort"}, "approve_unsafe": False}, state)
+        self.assertEqual({"model": "managed-model", "effort": "new-effort"}, state["value"])
+        before = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "Auto requires the default effort"):
+            self.save("worker", {"configuration": {"agent": "copilot", "model": "auto"},
+                                 "approve_unsafe": False}, state)
+        self.assertEqual(before, path.read_bytes())
+        state = self.save("worker", {"configuration": {"model": None, "effort": None},
+                                     "approve_unsafe": False}, state)
+        self.assertEqual("codex-default", state["effective"]["model"])
+        self.assertIsNone(state["effective"]["effort"])
 
     def test_due_job_replays_both_deferred_and_new_occurrences(self):
         slot = int(datetime(2026, 12, 4, 15, 20, tzinfo=timezone.utc).timestamp())
