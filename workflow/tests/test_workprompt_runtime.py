@@ -653,6 +653,7 @@ class WorkpromptRuntimeTest(unittest.TestCase):
                 self.assertEqual({"hermes_restart_codex_session", "hermes_recover_worker_handoff",
                                   "hermes_supersede_worker_handoff", "hermes_merge_reviewed_pr",
                                   "hermes_return_pr_for_rework", "hermes_return_merge_conflict",
+                                  "hermes_integrate_release_branch", "hermes_resolve_release_integration",
                                   "hermes_archive_delivered_card"},
                                  {name for name, tool in plugin.tools.items()
                                   if tool["toolset"] == role_plugin.DELIVERY_TOOLSET})
@@ -779,6 +780,10 @@ class WorkpromptRuntimeTest(unittest.TestCase):
             ("hermes_return_pr_for_rework", {"pr_url": url, "head_sha": head},
              ["rework", "--actor", "qa-checker", "--head=" + head, "--", "t_a", url]),
             ("hermes_return_merge_conflict", {"pr_url": url}, ["rework-conflict", "--actor", "qa-checker", "--", "t_a", url]),
+            ("hermes_integrate_release_branch", {"pr_url": url},
+             ["integrate", "--actor", "qa-checker", "--", "t_a", url]),
+            ("hermes_resolve_release_integration", {"pr_url": url},
+             ["resolve-integration", "--actor", "qa-checker", "--", "t_a", url]),
             ("hermes_archive_delivered_card", {}, ["archive", "--", "t_a"]),
         ]
         for name, arguments, command in cases:

@@ -10,6 +10,11 @@ from codex_session import WorkflowError
 from repository import command
 
 
+INTEGRATION_HOLD = {
+    "integration_material": "Release integration needs fresh review",
+    "integration_inconclusive": "Release integration needs investigation",
+}
+INTEGRATION_RESOLVED = "release_integration_resolved"
 STACK_REVIEW_ACCEPTED = "Stack accepted for final-base retargeting"
 REPORT_PENDING = "Linked evidence pending. Inspect the saved worker result and retry the same handoff."
 FIXTURE_BUSY = "fixture_busy: shared Hermes test fixture unavailable"
@@ -22,6 +27,36 @@ class EvidencePending(WorkflowError):
 def marker(report, status, candidate=None):
     binding = "" if candidate is None else " " + json.dumps(candidate, sort_keys=True, ensure_ascii=True)
     return f"<!-- hermes-handoff {report} {status}{binding} -->"
+
+
+def integration_context(card):
+    reopened = next((event.get("payload") or {} for event in reversed(card.get("events", []))
+                     if event["kind"] == "review_reopened" and (event.get("payload") or {}).get("review_run_id")), {})
+    return reopened.get("integration")
+
+
+def integration_instructions(report, candidates, integration):
+    url = integration["url"]
+    prior = integration["prior"]
+    candidate = {**candidates[url], "prior": prior}
+    return (
+        f"For release integration on {url}, the previous review used head {prior['head']} "
+        f"and base {prior['base_sha'] or '(unavailable)'}. "
+        + (f"Read the previous review at {prior['report']}. " if prior.get("report") else "")
+        + "Compare the previous PR changes, "
+        "changes brought in by the new base, and the resulting candidate. Check the effect of base "
+        "changes and any conflict resolution on reviewed assumptions. Record the SHAs, what changed, "
+        "what you verified, and why the prior review does or does not apply. "
+        "Use the normal heading. If equivalence is demonstrated and the full review passes, return "
+        "`approved` and use this stamp on the integration PR:\n"
+        f"{marker(report, 'integration_mechanical', candidate)}\n"
+        "If there is material or risky rework, or the comparison is inconclusive, return "
+        "`blocked` with the corresponding reason below and use its stamp on the integration PR. "
+        "Use inconclusive if prior exact-base evidence is missing.\n" +
+        "\n".join(f"{reason}\n{marker(report, verdict, candidate)}"
+                  for verdict, reason in INTEGRATION_HOLD.items())
+        + "\nFor changes needed only on another PR, use the normal changes_requested report and result."
+    )
 
 
 def report_instructions(report, role, candidates, *, stacked=False):
@@ -73,7 +108,8 @@ def comment_reports(url, report, stamp, env):
                 expected = f"{url}#issuecomment-{comment['id']}"
                 if comment["html_url"].casefold() != expected.casefold():
                     raise EvidencePending("GitHub returned a comment on a different linked source")
-                yield {"url": expected, "sha256": digest}
+                yield {"url": expected, "sha256": digest,
+                       "published_at": comment.get("updated_at") or comment.get("created_at")}
 
 
 def wiki_reports(url, report, stamp, env):
@@ -107,9 +143,21 @@ def verify_reports(report, status, links, candidates, env):
         if len(matches) > 1:
             raise EvidencePending(f"Multiple published reports on {url} match this handoff")
         if matches:
+            if not status.startswith("integration_"):
+                matches[0].pop("published_at", None)
             receipts.append({"source": url, **matches[0], **({"candidate": candidate} if candidate else {})})
         elif candidate:
             raise EvidencePending(f"No report for {status} matches the reviewed head and base on {url}")
     if not receipts:
         raise EvidencePending("\n".join(errors) or "No published handoff report was verified on a linked issue or Wiki page")
     return receipts
+
+
+def verify_integration_report(report, verdict, integration, candidate, env):
+    url = integration["url"]
+    prior = integration["prior"]
+    ref, = verify_reports(report, verdict, {"wiki_pages": []}, {url: {**candidate, "prior": prior}}, env)
+    if not ref.get("published_at"):
+        raise EvidencePending("GitHub did not return the integration report publication time")
+    return {"report": report, "verdict": verdict, "prior": prior,
+            "reference": {**ref, "candidate": candidate}}

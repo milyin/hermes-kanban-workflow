@@ -364,6 +364,13 @@ def register(context):
     register_card_tool("hermes_return_merge_conflict",
                        "Prepare a conflicted accepted PR for rework, then return the Done card to its recorded implementer.",
                        {"pr_url": url}, lambda args: return_for_rework(args, "rework-conflict"))
+    register_card_tool("hermes_integrate_release_branch",
+                       "Return a reviewed PR to its implementer to integrate the final branch and compare behavior.",
+                       {"pr_url": url}, lambda args: return_for_rework(args, "integrate"))
+    register_card_tool("hermes_resolve_release_integration",
+                       "Apply a verified material or inconclusive integration verdict before fresh review.",
+                       {"pr_url": url}, lambda args: run_json(
+                           [*delivery, "resolve-integration", "--actor", profile, "--", args["task_id"], args["pr_url"]]))
     register_card_tool("hermes_archive_delivered_card",
                        "Archive a Done card after verifying that all its accepted PRs landed and preserving its evidence.",
                        {}, archive_delivered_card)
