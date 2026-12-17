@@ -201,45 +201,100 @@ Run `./session.sh WORKER CARD_ID` from the installation directory to view a name
 
 ### Configure named workers
 
-The Developer and Reviewer call the worker with their assigned profile name. Add `<profile>/worker.yaml` at the root of the project workflow checkout to set its agent, model, or project prompt. Each key is optional. Codex is the default worker and uses the model selected during installation. Copilot defaults to `auto`. The workflow supplies the Developer or Reviewer prompt for the dispatched lane and appends the configured project prompt.
+The Developer and Reviewer call the worker with their assigned profile name. The optional
+`<profile>/worker.yaml` in the project workflow checkout sets its CLI, model, effort and project
+prompt. A blank worker model inherits the installed Codex model or Copilot Auto, depending on
+the selected CLI. A blank effort lets the CLI resolve its default. Explicit card settings take
+precedence over the named preset for the same CLI.
 
 ```yaml
 agent: codex
 model: gpt-6.2-sol
+effort: high
 prompt: |
   Apply the repository’s integration test requirements before handing off changes.
 ```
 
-From the installation directory, show or update a profile’s worker preset. Changing the worker resets the previous model override unless you specify a new one. Use `--default-model` to restore the selected worker’s default model.
+Choose **customize** during guided setup to set the model and effort together. The **keep** path
+uses the proposed defaults. On an existing installation, use `./setup.sh worker PROFILE --choose`.
+Use the displayed `#` choices or enter exact values manually. Press Enter to accept the shown value
+and use `-` to clear an existing override. In the Workflow page, use either Suggestions or the text
+field for each value. Erase a field or select its default suggestion to clear it.
 
 ```sh
 ./setup.sh worker developer
-./setup.sh worker developer --agent copilot
-./setup.sh worker developer --check
-./setup.sh worker reviewer --agent codex --default-model
+./setup.sh worker developer --choose
+./setup.sh worker developer --model gpt-6.2-sol --effort high
+./setup.sh worker reviewer --agent copilot --model fusion --effort max
+./setup.sh worker reviewer --check
+./setup.sh worker reviewer --default-model --default-effort
 ```
 
-These settings control the named worker. Hermes profile models still come from the Hermes profile configuration. Preset changes take effect on the next dispatch and are synchronized like other project workflow edits.
+For unattended initialization, pass `--worker-model PROFILE MODEL` and
+`--worker-effort PROFILE EFFORT` to bootstrap or `./install.sh init`. Both options can be repeated.
+Pass an empty quoted value to clear the respective override and use `--copilot-worker PROFILE` to
+choose Copilot during initialization. Changing CLI in setup resets the previous CLI-specific
+model and effort unless the command supplies replacement values. Managed Copilot preflight tests
+the selected pair before saving. For explicit effort or tier, it also checks the session-start
+receipt to detect a substituted value.
 
-#### Managed worker deadlines
+**Model and effort discovery.** The Codex adapter uses the app server's `model/list`. The Copilot
+adapter uses the CLI's SDK `models.list` RPC, including account routing metadata when available.
+The cache follows the executable, version and provider/account scope and refreshes after an hour.
+A failed refresh can show stale suggestions for that same scope. Manual entry remains available
+and current model-specific metadata can reject a known incompatible pair. A catalog default is
+an advertised value. Run settings and the provider can affect the value a request actually uses.
+
+**Copilot routing.** Leave Auto effort blank. Auto chooses its model at runtime, so the routed
+model's reasoning effort is determined by the runtime. Choose `fusion` explicitly to request a
+Fusion routing tier. Fusion uses the same `effort` setting and passes the following values to
+`--model fusion`:
+
+| Stored effort | CLI argument |
+| --- | --- |
+| Unset | Omit `--fusion-tier` and let Copilot resolve the default |
+| `standard` | `--fusion-tier standard` |
+| `high` | `--fusion-tier high` |
+| `max` | `--fusion-tier max` |
+
+`none`, `minimal`, `low`, `medium` and `xhigh` have no Fusion equivalent. A Fusion tier controls
+model selection. Concrete Copilot models continue to use their supported `--reasoning-effort`
+values. Copilot makes tier availability account-specific.
+
+Native Hermes profile model and effort settings are edited together under **Workflow → Profiles**.
+They write `model.default` and `agent.reasoning_effort` in the profile's own `config.yaml`. The
+editor uses Hermes model suggestions where available. Hermes may resolve effort through its
+own provider defaults, per-model overrides and session settings. Named workers read their
+project presets on dispatch.
+
+[Codex model protocol](https://learn.chatgpt.com/docs/app-server)
+· [Copilot CLI model and Fusion options](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/choose-a-model)
+· [Copilot SDK model and routing metadata](https://github.com/microsoft/copilot-sdk/blob/main/docs/features/session-persistence.md)
+· [Hermes reasoning configuration](https://hermesagent.com/docs/user-guide/configuration)
+
+#### Managed worker watchdogs and the Long-running warning
 
 Set these integer values in the environment of the gateway that launches the profile. Both managed runners read them on dispatch.
 
-| Environment variable | Default | Range | What it bounds |
+| Environment variable | Default | Range | Behavior |
 | --- | ---: | ---: | --- |
-| `HERMES_KANBAN_WORKER_STARTUP_SECONDS` | 120 | 10–300 | Provider startup and turn launch. Individual socket, RPC and CLI prerequisite checks also have shorter limits. |
-| `HERMES_KANBAN_WORKER_IDLE_SECONDS` | 600 | 30–1,800 | Time since the current turn started or last reported progress. A quiet command or model request can reach this deadline. |
-| `HERMES_KANBAN_WORKER_ABSOLUTE_SECONDS` | 2,400 | 60–7,200 | Wall time from the first provider dispatch, including result corrections, any pause before requeue, and the same-card continuation. |
+| `HERMES_KANBAN_WORKER_STARTUP_SECONDS` | 120 | 10–300 | Time to start the provider and launch each turn. Individual socket, RPC, and CLI prerequisite checks also have shorter limits. |
+| `HERMES_KANBAN_WORKER_IDLE_SECONDS` | 600 | 30–1,800 | Time since the turn started or last verified progress. |
+| `HERMES_KANBAN_WORKER_LONG_RUNNING_SECONDS` | 2,400 | 0–86,400 | Elapsed time before **Workflow → Cards** displays **Long-running**. Use zero to disable the warning. |
 
-Runs 291 and 394 reached the former 780-second limit with unfinished edits. Run 394 still emitted heartbeats, and its saved checkout later led to a draft through a separate dispatch. The 40-minute default gives a progressing turn time for several implementation and verification steps and reserves time to requeue after a 10-minute idle stop. The observed runs do not establish an optimal value. The earliest applicable deadline wins even when a phase is configured longer than the absolute budget.
+The old `HERMES_KANBAN_WORKER_ABSOLUTE_SECONDS` setting can be removed from gateway environments. The launcher ignores it and ignores old `expires` values on saved continuations. An unused legacy continuation can use the current startup and idle watchdogs on ordinary requeue. A used continuation remains subject to manual recovery. A verified publication on the same candidate can still be handed off without reopening an exhausted provider session.
 
-Codex counts completed command, file-change and tool items and completed assistant messages for the managed turn. Copilot uses the new user-message record to mark startup, and counts assistant messages with content and successful tool completions from its private session event stream. Heartbeats, empty notifications, and transport traffic do not renew the idle limit. The caller's wait can return `pending` while the managed worker still holds its lease. Call the same tool again to read that dispatch's result.
+Codex counts completed command, file-change, and tool items for the current thread and turn, plus completed assistant messages with new content. Copilot marks startup on the new user-message record and counts new assistant messages and successful, matched tool completions. The launcher deduplicates replayed IDs and repeated content or tool inputs. Heartbeats, process liveness, model deltas, and command output do not renew the idle watchdog.
 
-The worker stops its owned provider on a deadline and keeps the checkout and any saved conversation. The run receipt identifies a startup, idle or absolute deadline. An eligible startup or idle stop allows one continuation via the normal requeue on the same card with the same worker, inputs, and checkout. Check the original expiry before requeuing. Corrections can resume within the remaining budget without rerunning the task. Explicit cancellation stops that dispatch. If the continuation was cancelled, exhausted, or cannot establish the saved inputs, inspect the checkout and session before intervening.
+For a tracked shell command, the launcher samples the owned provider's Linux process tree every five seconds. Increased CPU or storage reads in a command descendant provide evidence that a quiet operation is active. The CPU-only allowance lasts up to one hour since the operation started or its last storage read or other distinct completion. This bounds a CPU spin loop while allowing quiet CPU-bound tests. A sleeping or deadlocked process with no observed work is subject to the idle watchdog. Activity in detached or remote jobs is visible only through new provider progress.
 
-A saved verified publication uses the existing handoff recovery route. With no verified receipt, the continuation reads the current links and checks the saved branches for matching GitHub PRs, then reconciles linked discussions and durable evidence before making external writes. It reuses any existing publication and requests independent review through the usual handoff.
+The warning shows elapsed time, the last verified progress event and its age. It uses only event categories and timestamps. The card stays in its current lane and the worker keeps its lease. Operators can leave it running, open its saved session from the installation directory, or explicitly choose **Stop worker**. A stop request targets the displayed run and is handled by the launcher at its next watchdog or routing check. The warning clears on completion, accepted stop, or loss of the active claim or launcher lease. Reloading the dashboard reads the active run's progress again.
 
-An explicitly authorized Codex session restart on the same saved checkout starts a new budget after the existing restart workflow checks for a pending publication. It still reconciles the remote evidence before resuming the task.
+A caller can receive `pending` while the managed worker still holds its lease. Call the same tool again to read that dispatch's result. Viewing or reconnecting to a live session keeps the existing watchdogs. Restarting a gateway or launcher does not authorize parallel work. Recovery acquires the card lease and rechecks the native claim before resuming or routing. An eligible startup or idle stop allows one continuation via normal requeue on the same card with the same worker, inputs, and checkout. Explicit cancellation stops that dispatch. If the continuation was cancelled, exhausted, or cannot establish the saved inputs, inspect the saved checkout and session before intervening.
+
+After a publication interruption, the Reviewer launcher first checks the existing report binding and the live candidate. It reuses a complete, unambiguous verdict for the same delivery, PR head, and destination commit. Changed candidates require fresh independent review. The Developer's saved verified PR uses the existing handoff recovery route. Without a verified receipt, a continuation checks the saved branches for matching GitHub PRs and reconciles the linked discussions and durable evidence before external writes.
+
+An explicitly authorized Codex session restart on the same checkout starts new watchdogs after the restart workflow checks for a pending publication. It reconciles remote evidence before resuming the task.
 
 ### Set up managed Copilot
 
@@ -497,7 +552,8 @@ PYTHONPATH=workflow:scripts python3 /path/to/heavy_fixture.py \
 
 The test creates two synthetic installations, starts one native dashboard without a gateway,
 and exercises browser edits, reloads, runtime readback, and restoration. Its synthetic running
-card acts as a marker for active-turn state.
+card verifies the warning and its clearance after a completion receipt or explicit stop.
+Pass `--worker-progress-only` to run just the warning and stop checks.
 
 ## Verify template changes
 

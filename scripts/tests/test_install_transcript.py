@@ -26,6 +26,8 @@ COPILOT_POLICY = "synthetic-managed-settings.json"
 COPILOT_BINDING = ".hermes-local/kanban-workflow/copilot-policy-root"
 COPILOT_ACTION = "Managed Copilot setup (recheck/defer): "
 COPILOT_MODE = "Copilot mode for reviewer (sandboxed/host) [sandboxed]: "
+DEVELOPER_EFFORT = "Reasoning effort for the developer card worker"
+REVIEWER_EFFORT = "Reasoning effort for the reviewer card worker"
 WORKER = "reviewer/worker.yaml"
 GUIDED_SETUP = [
     ("Publish Field Service drafts to shared upstream (yes/no) [no]: ", ""),
@@ -47,6 +49,7 @@ CUSTOM_WORKERS = [
     ("Default Codex model for named workers", "fixture-codex-default"),
     ("Card worker for developer (codex/copilot)", "codex"),
     ("Model for the developer card worker (blank inherits fixture-codex-default)", "fixture-developer-worker"),
+    (DEVELOPER_EFFORT, ""),
     ("Card worker for reviewer (codex/copilot)", "copilot"),
 ]
 CUSTOM_SETTINGS = [*GUIDED_SETUP, *CUSTOM_MODELS, *CUSTOM_WORKERS]
@@ -149,6 +152,7 @@ import sys
 
 import install
 import copilot_runner
+import project_setup
 
 # Substitute the platform operations after the dependency setup. The shipped
 # installer handles acquisition, all prompts, branch setup, and final status.
@@ -162,8 +166,8 @@ def prepare_board(root):
     record("board", [])
     return "default"
 
-def preflight_copilot(model, *, policy, private_paths, environment, token, host_mode, require_policy_binding):
-    record("copilot", [model, "host"] if host_mode else [model])
+def preflight_copilot(model, *, policy, private_paths, environment, token, host_mode, require_policy_binding, effort=None):
+    record("copilot", [model, *(["host"] if host_mode else []), *([effort] if effort else [])])
     print("Synthetic managed Copilot check started.", flush=True)
     failure = os.environ.get("TRANSCRIPT_FAILURE")
     if host_mode:
@@ -192,6 +196,12 @@ install.configure_approvals = lambda *args: None
 install.configure_cron_jobs = lambda root: None
 install.configure_native_dispatch = lambda *args: None
 copilot_runner.preflight_copilot = preflight_copilot
+if os.environ.get("TRANSCRIPT_DISCOVERY"):
+    def fixture_catalog(home, agent, env):
+        return {"status": "current", "models": [{"id": "suggested-model", "efforts": ["high"]}],
+                "effort_syntax": ["high"], "fusion_tiers": ["standard", "high", "max"]}
+    project_setup.worker_catalog = fixture_catalog
+    install.worker_catalog = fixture_catalog
 raise SystemExit(install.main())
 """
 
@@ -370,18 +380,22 @@ class InstallationTranscriptTest(unittest.TestCase):
         self.assertEqual(branch, self.git(self.remote, "for-each-ref", "--format=%(refname:short)"))
 
     def test_guided_app_setup_saves_public_identity_without_repository_list(self):
+        pem_prompt = "Local GitHub App PEM path (Enter to defer): "
         status, transcript = self.guided_local([
             *GUIDED_SETUP[:2],
             ("GitHub App for this deployment", "configure"),
             ("GitHub App ID (numeric)", "123"),
             ("GitHub App slug (without [bot])", "fixture-app"),
-            ("Local GitHub App PEM path", ""),
+            (pem_prompt, "~nonexistent-hermes-user-201/key.pem"),
+            (pem_prompt, ""),
             *GUIDED_SETUP[3:], (MODEL_REVIEW, ""),
         ])
         self.assertEqual(0, status, transcript)
         self.assert_in_order(transcript, "copy the numeric App ID", "GitHub App ID (numeric)",
                              "GitHub App slug", "https://github.com/apps/fixture-app/installations/new",
-                             "Local GitHub App PEM path", "GitHub App settings committed")
+                             pem_prompt, "Could not resolve the home directory in that path.", pem_prompt,
+                             "GitHub App settings committed", "Project initialized.")
+        self.assertFalse((self.root / APP_KEY).exists())
         self.assertNotIn("GitHub repositories for App publication", transcript)
         self.assertEqual("app_id: '123'\nslug: fixture-app",
                          self.git(self.root / PROJECT, "show", "HEAD:github-app.yaml"))
@@ -450,9 +464,9 @@ class InstallationTranscriptTest(unittest.TestCase):
 
     def test_customize_a_codex_developer_and_copilot_reviewer(self):
         status, transcript = self.guided_local(
-            [*CUSTOM_SETTINGS, ("Model for the reviewer card worker", ""), (COPILOT_MODE, "")])
+            [*CUSTOM_SETTINGS, ("Model for the reviewer card worker", ""), (REVIEWER_EFFORT, ""), (COPILOT_MODE, "")])
         self.assertEqual(0, status, transcript)
-        self.assert_concise(transcript, limit=7250)
+        self.assert_concise(transcript, limit=8250)
         self.assert_in_order(
             transcript, "use their own models and sign-ins.", MODEL_REVIEW,
             "blank inherits fixture-codex-default", "blank inherits auto",
@@ -475,60 +489,114 @@ class InstallationTranscriptTest(unittest.TestCase):
         self.assertEqual(["--codex-model", "fixture-codex-default", "--profile-model", "developer",
                           "fixture-hermes-developer"], args[4:9])
 
-    def test_invalid_terminal_model_input_reports_the_prompt_and_preserves_saved_setup(self):
-        architect_prompt = CUSTOM_MODELS[-1][0]
+    def test_guided_model_and_effort_picker_and_manual_entries_match(self):
+        self.env["TRANSCRIPT_DISCOVERY"] = "1"
+        developer = "Model for the developer card worker"
+        reviewer = "Model for the reviewer card worker"
+        status, transcript = self.guided_local([
+            *GUIDED_SETUP, *CUSTOM_MODELS, ("Default Codex model for named workers", ""),
+            ("Card worker for developer", ""), (developer, "#1"), (DEVELOPER_EFFORT, "#1"),
+            ("Card worker for reviewer", ""), (reviewer, "suggested-model"), (REVIEWER_EFFORT, "high"),
+        ])
+        self.assertEqual(0, status, transcript)
+        self.assertIn("#1 suggested-model", transcript)
+        self.assertEqual("model: suggested-model\neffort: high\n",
+                         (self.root / PROJECT / "developer/worker.yaml").read_text())
+        self.assertEqual((self.root / PROJECT / "developer/worker.yaml").read_bytes(),
+                         (self.root / PROJECT / WORKER).read_bytes())
+
+    def test_unattended_settings_forward_a_fusion_tier(self):
+        status, transcript = self.unattended("--workflow-repo", "", "--copilot-worker", "reviewer",
+                                             "--worker-model", "reviewer", "fusion", "--worker-effort", "reviewer", "max",
+                                             "--worker-model", "developer", "manual-model",
+                                             "--worker-effort", "developer", "custom-effort")
+        self.assertEqual(0, status, transcript)
+        self.assertNotIn(DEVELOPER_EFFORT, transcript)
+        self.assertEqual(["copilot", ["fusion", "max"]], self.calls()[-2])
+        self.assertIn("effort: max", (self.root / PROJECT / WORKER).read_text())
+        self.assertIn("effort: custom-effort", (self.root / PROJECT / "developer/worker.yaml").read_text())
+
+    def test_resumes_the_pending_fusion_tier_and_preserves_manual_model(self):
+        status, transcript = self.guided_local([
+            *GUIDED_SETUP, *CUSTOM_MODELS, *CUSTOM_WORKERS[:-2], (DEVELOPER_EFFORT, "custom-effort"),
+            ("Card worker for reviewer", "copilot"), ("Model for the reviewer card worker", "fusion"),
+            ("Fusion routing tier for the reviewer card worker", "max"), (COPILOT_MODE, ""),
+            (COPILOT_ACTION, "defer"),
+        ], failure="copilot")
+        self.assertEqual(0, status, transcript)
+        pending = json.loads((self.root / PENDING_WORKERS).read_text())
+        self.assertEqual("max", pending["reviewer"][-1])
+        self.assertEqual("custom-effort", pending["developer"][-1])
+        self.assertFalse((self.root / PROJECT / WORKER).exists())
+        status, resumed = self.unattended(installer=True)
+        self.assertEqual(0, status, resumed)
+        self.assertIn("Resuming pending worker choices", resumed)
+        self.assertIn("effort: max", (self.root / PROJECT / WORKER).read_text())
+        self.assertIn("effort: custom-effort", (self.root / PROJECT / "developer/worker.yaml").read_text())
+        self.assertEqual([["copilot", ["fusion", "max"]]] * 2,
+                         [call for call in self.calls() if call[0] == "copilot"])
+
+    def test_invalid_terminal_model_input_reprompts_and_preserves_saved_setup(self):
+        codex_prompt = "Default Codex model for named workers [gpt-6.2-sol]: "
+        dashboard_prompt = GUIDED_SETUP[3][0]
         field_service = ".hermes-local/kanban-workflow/field-service.yaml"
+        codex_model = ".hermes-local/kanban-workflow/default-codex-model"
+        model = "gpt-6.3-astra"
         for errors in ("strict", "surrogateescape"):
             with self.subTest(errors=errors):
                 self.root = self.area / f"invalid model input {errors}"
                 self.env["PYTHONIOENCODING"] = f"utf-8:{errors}"
-                status, failed = self.guided_local([
+                self.env["TERM"] = "xterm-256color"
+                if errors == "strict":
+                    self.env["NO_COLOR"] = "1"
+                else:
+                    self.env.pop("NO_COLOR")
+
+                checkout = self.root / PROJECT
+                saved = {}
+
+                def read_saved_setup():
+                    self.assertTrue((self.root / PENDING).is_file())
+                    self.assertFalse((self.root / codex_model).exists())
+                    self.assertEqual("board", self.calls()[-1][0])
+                    for path in (BINDING, field_service, f"{PROJECT}/github-app.yaml"):
+                        saved[path] = (self.root / path).read_bytes()
+                    saved["policy head"] = self.git(checkout, "rev-parse", "HEAD")
+                    return model
+
+                status, transcript = self.guided_local([
                     GUIDED_SETUP[0],
                     ("Install Field Service updates here", "yes"),
                     ("GitHub App for this deployment", "configure"),
                     ("GitHub App ID (numeric)", "123"),
                     ("GitHub App slug (without [bot])", "fixture-app"),
                     ("Local GitHub App PEM path", ""),
-                    *GUIDED_SETUP[3:], *CUSTOM_MODELS[:-1], (architect_prompt, b"gpt-6.3-\xd1astra\n"),
-                    ("Hermes model for the field_service profile", b"\x04"),
+                    (dashboard_prompt, "remote"),
+                    *GUIDED_SETUP[3:], *CUSTOM_MODELS[:-1],
+                    ("Hermes model for the architect profile", "fixture-архитектор"),
+                    ("Hermes model for the field_service profile", ""),
+                    (codex_prompt, b"gpt-6.3-\xd1astra\n"),
+                    (codex_prompt, "two words"),
+                    (codex_prompt, read_saved_setup),
+                    ("Card worker for developer (codex/copilot)", ""),
+                    ("Model for the developer card worker", ""), (DEVELOPER_EFFORT, ""),
+                    ("Card worker for reviewer (codex/copilot)", ""),
+                    ("Model for the reviewer card worker", ""), (REVIEWER_EFFORT, ""),
                 ])
-                self.assertEqual(1, status, failed)
-                diagnostic = f"Installation failed: Could not read the answer for {architect_prompt}."
-                self.assertIn(diagnostic, failed)
+                self.assertEqual(0, status, transcript)
+                self.assertEqual(errors == "surrogateescape", "\x1b[" in transcript, transcript)
                 self.assert_in_order(
-                    failed, architect_prompt, diagnostic,
-                    "Set your terminal to UTF-8", "Project workflow binding saved", "Field Service settings are saved.",
-                    "Dashboard settings are still unsaved.", "The default Codex model is still unsaved.",
+                    transcript, dashboard_prompt, "Enter one of these choices (local, ssh).", dashboard_prompt,
+                    codex_prompt, "Could not read the answer for Default Codex model for named workers.",
+                    codex_prompt, "Enter a single Codex model ID.", codex_prompt,
+                    f"developer — codex / {model}", "Project initialized.",
                 )
-                self.assertTrue((self.root / PENDING).is_file())
-                self.assertEqual("board", self.calls()[-1][0])
-                checkout = self.root / PROJECT
-                head = self.git(checkout, "rev-parse", "HEAD")
-                branch = self.git(checkout, "branch", "--show-current")
-                saved = {path: (self.root / path).read_bytes()
-                         for path in (BINDING, field_service, f"{PROJECT}/github-app.yaml")}
+                self.assertNotIn("resume setup", transcript)
+                self.assertFalse((self.root / PENDING).exists())
+                self.assertEqual(f"{model}\n", (self.root / codex_model).read_text())
                 self.assertIn(b"downstream: true", saved[field_service])
                 self.assertIn(b"slug: fixture-app", saved[f"{PROJECT}/github-app.yaml"])
-
-                model = "fixture-архитектор"
-                status, resumed = run_terminal_command(self.area, self.env, self.recovery_command(failed), (), [
-                    *GUIDED_SETUP[3:], *CUSTOM_MODELS[:-1], (architect_prompt, model),
-                    ("Hermes model for the field_service profile", ""),
-                    ("Default Codex model for named workers", "fixture-codex-default"),
-                    ("Card worker for developer (codex/copilot)", ""),
-                    ("Model for the developer card worker", ""),
-                    ("Card worker for reviewer (codex/copilot)", ""),
-                    ("Model for the reviewer card worker", ""),
-                ])
-                self.assertEqual(0, status, resumed)
-                self.assert_in_order(resumed, f"architect — openai-codex / {model}", "Project initialized.")
-                self.assertEqual("workflow", self.calls()[-1][0])
-                args = self.calls()[-1][1]
-                index = args.index("architect")
-                self.assertEqual(["--profile-model", "architect", model], args[index - 1:index + 2])
-                self.assertFalse((self.root / PENDING).exists())
-                self.assertEqual(head, self.git(checkout, "rev-parse", "HEAD"))
-                self.assertEqual(branch, self.git(checkout, "branch", "--show-current"))
+                self.assertEqual(saved.pop("policy head"), self.git(checkout, "rev-parse", "HEAD"))
                 for path, contents in saved.items():
                     self.assertEqual(contents, (self.root / path).read_bytes(), path)
 
@@ -572,11 +640,11 @@ class InstallationTranscriptTest(unittest.TestCase):
             return "recheck"
 
         answers = [*CUSTOM_SETTINGS, ("Model for the reviewer card worker", "fixture-copilot-model"),
-                   (COPILOT_MODE, "sandboxed"),
+                   (REVIEWER_EFFORT, ""), (COPILOT_MODE, "sandboxed"),
                    (COPILOT_ACTION, recheck_after_credential), (COPILOT_ACTION, recheck_after_policy)]
         status, transcript = self.guided_local(answers, failure="copilot-credential")
         self.assertEqual(0, status, transcript)
-        self.assert_concise(transcript, limit=8500)
+        self.assert_concise(transcript, limit=9500)
         self.assert_in_order(transcript, "Configure COPILOT_GITHUB_TOKEN for the Hermes gateway", COPILOT_ACTION,
                              "Managed Copilot isolation requires an administrator policy", COPILOT_ACTION,
                              "Copilot preflight passed", "Project initialized.")
@@ -590,11 +658,11 @@ class InstallationTranscriptTest(unittest.TestCase):
     def test_guided_copilot_defers_the_mixed_pair_and_resumes_it_after_setup(self):
         self.env.pop("COPILOT_GITHUB_TOKEN")
         answers = [*CUSTOM_SETTINGS, ("Model for the reviewer card worker", "fixture-copilot-model"),
-                   (COPILOT_MODE, ""),
+                   (REVIEWER_EFFORT, ""), (COPILOT_MODE, ""),
                    (COPILOT_ACTION, "defer")]
         status, deferred = self.guided_local(answers, failure="copilot-credential")
         self.assertEqual(0, status, deferred)
-        self.assert_concise(deferred, limit=7750)
+        self.assert_concise(deferred, limit=8750)
         self.assert_in_order(deferred, "Configure COPILOT_GITHUB_TOKEN for the Hermes gateway", COPILOT_ACTION,
                              "Deferred worker preset changes for developer, reviewer", "Project initialized.")
         self.assertNotIn("Copilot preflight passed", deferred)
@@ -654,8 +722,8 @@ class InstallationTranscriptTest(unittest.TestCase):
 
         answers = [*GUIDED_SETUP, *CUSTOM_MODELS,
                    ("Default Codex model for named workers", ""), ("Card worker for developer", ""),
-                   ("Model for the developer card worker", ""), ("Card worker for reviewer", "copilot"),
-                   ("Model for the reviewer card worker", ""), (COPILOT_MODE, "host"),
+                   ("Model for the developer card worker", ""), (DEVELOPER_EFFORT, ""), ("Card worker for reviewer", "copilot"),
+                   ("Model for the reviewer card worker", ""), (REVIEWER_EFFORT, ""), (COPILOT_MODE, "host"),
                    (COPILOT_ACTION, recheck_after_invalid_binding), (COPILOT_ACTION, recheck_after_corrected_binding),
                    (COPILOT_ACTION, "defer")]
         status, deferred = self.guided_local(answers, failure="copilot-host-auth")
@@ -881,12 +949,14 @@ class InstallationTranscriptTest(unittest.TestCase):
         self.assert_recovered(checkout, seed, branch, True, writes)
 
     def test_cancelled_repository_prompt_can_resume_with_local_git(self):
+        branch_prompt = "Policy starting branch [main]: "
         status, failed = run_piped_bootstrap(
             self.area, self.env, ("--parent", self.root),
-            [("Project workflow policy repository (", ""), ("Policy starting branch", b"\x04")],
+            [("Project workflow policy repository (", ""), (branch_prompt, "two words"), (branch_prompt, b"\x04")],
         )
         self.assertEqual(1, status, failed)
-        self.assertIn("Installation cancelled.", failed)
+        self.assert_in_order(failed, branch_prompt, "Enter a valid Git branch name", branch_prompt,
+                             "Installation cancelled.")
         self.assertTrue((self.root / PENDING).is_file())
         self.assertFalse((self.root / PROJECT).exists())
         command = self.recovery_command(failed)
@@ -920,7 +990,7 @@ class InstallationTranscriptTest(unittest.TestCase):
                 remaining = [
                     *GUIDED_SETUP[3:], *CUSTOM_MODELS, ("Hermes model for the field_service profile", ""),
                     *CUSTOM_WORKERS, ("Model for the reviewer card worker (blank inherits auto)", "synthetic-model"),
-                    (COPILOT_MODE, ""),
+                    (REVIEWER_EFFORT, ""), (COPILOT_MODE, ""),
                 ]
                 consent = [(PUBLICATION_PROMPT, "yes")] if remote else []
                 guided = [
@@ -934,7 +1004,7 @@ class InstallationTranscriptTest(unittest.TestCase):
                 failing_env = self.env | {"TRANSCRIPT_FAILURE": "copilot"}
                 status, failed = run_piped_bootstrap(self.area, failing_env, ("--parent", self.root, *flags), guided)
                 self.assertEqual(1, status, failed)
-                self.assert_concise(failed, limit=8000)
+                self.assert_concise(failed, limit=9000)
                 self.assert_in_order(
                     failed, "Installed the GitHub App PEM", "Proposed model and worker settings",
                     "reviewer — copilot / synthetic-model", "Synthetic Copilot preflight failed",

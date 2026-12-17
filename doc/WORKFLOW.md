@@ -36,7 +36,7 @@ Use the source title or summarize the outcome stated in the source for the card 
 
 Worker links in card descriptions use Markdown only. Worker results returned to the launcher still use structured JSON.
 
-The worker receives the configured prompt and current named links. The prompts define the purposes of those links. Use the linked issue or PR for scope and acceptance criteria. The Developer publishes drafts with ordinary Git and `gh`, includes test evidence in `## Verification`, and returns new draft links in its result. For other deliverables, publish the result or a durable reference in the linked issue or Wiki page before requesting review. Hermes can clean up scratch files when the card completes.
+The worker receives the configured prompt and current named links. The prompts define the purposes of those links. Use the linked issue or PR for scope and acceptance criteria. The Developer publishes drafts with ordinary Git and `gh`, includes test evidence in `## Verification`, and returns new draft links in its result. For other deliverables, publish the result or a durable reference in the linked issue or Wiki page before returning `ready`. Hermes can clean up scratch files when the card completes.
 
 Before requeueing an older card, put its current scope in the linked issue or PR and add the Worker links section. The named worker starts its own session on its first dispatch and can reuse the card’s existing checkout.
 
@@ -46,6 +46,12 @@ The launcher validates the worker's JSON. Use `links: null` to keep the current 
 - Reviewers publish signed reports with the supplied handoff heading and stamp. For PR work they leave a conversation comment on each reviewed PR. For other work they report on a linked issue or Wiki page. A stamp binds the verdict to the candidate, including the PR head, base branch and base commit. The launcher checks those values before and after the review and reads back the matching report before routing.
 - Reviewer `approved` records the evidence reference and approved heads in completion metadata and restores the implementer. `changes_requested` verifies publication of the findings, records an evidence event on the reviewer run, and returns the card to the implementer through the native transition. The report remains in the external record. A verified interim stack uses the same evidence event with a distinct verdict and stays blocked until retargeting.
 
+### Worker and routing boundary
+
+Named workers own substantive work in the linked records. The Developer implements or verifies the existing deliverable and returns `ready` with evidence, including for an unchanged draft. A verified Developer handoff proceeds independently of prior review recovery. The Reviewer independently assesses the exact candidate, publishes findings, and returns the supported verdict. A worker returns `blocked` for a concrete task or execution obstacle and gives the specific decision or error.
+
+The Hermes profiles and managed runner own administrative actions. The runner validates the result and linked evidence, then uses the native transition to send a verified `ready` handoff to independent review on the same card and PR. The gateway claims that work from Review. The runner applies verified Reviewer verdicts and returns requested changes to the recorded Developer. Ordinary handoffs proceed automatically. The surrounding profiles handle routing exceptions, recovery, and escalation. When an earlier correction belongs to a superseded delivery, the runner starts fresh review and preserves the published reports and run history. The separate release and merge checks still apply.
+
 ### Enforcement and recovery
 
 The shared constraint applies to role prompts, named worker prompts, project overrides, and maintenance and recovery tools. Workflow design and review must check that every supported write preserves it. Keep routing codes, links, run IDs and candidate receipts in the board. Put project decisions and requests in the linked source, then use the managed transition. Use `roles.py alert CARD routing|publication|review` to flag a routing problem.
@@ -54,7 +60,9 @@ If publication or readback fails, retain the draft in the private worker session
 
 The installed role plugin blocks direct native completion, changes requests, review requests, and free-text board writes through its tool hook. The managed launcher uses native transitions after verification. Direct native CLI, dashboard/API, other profiles without the plugin, automated native lifecycle events, and direct database access bypass that hook. Hermes core would need a board-level policy to cover those surfaces. In particular, privileged operators can still force native state changes.
 
-For managed handoffs with linked evidence, release checks require the verified review report and separate operator approval. An open PR's live base commit must still match the commit in the report. If the branch advances, return the PR for fresh review. For a merged PR, closeout checks the reviewed head, target branch, and confirmed landing.
+For open PRs, the launcher reads the destination branch ref in the target repository before and after review. The reviewer checks the comparison between the pinned base and head commits. If the ref moves, preserve the existing report and request a fresh independent review of the new comparison.
+
+Managed release requires the verified review report and separate operator approval. The destination branch ref must be readable and match the report at release verification and again just before merge. GitHub's merge request pins the head commit. The destination can still advance between the final ref read and GitHub processing the merge request. For a merged PR, closeout checks the reviewed head, target branch, and confirmed landing.
 
 Card acceptance belongs to the independent Reviewer. Workflow cards use the native `local-only` contract even when they deliver a PR. Keep the candidate and reviewed head in the worker handoff. Do not treat repository CI as a second board acceptance gate; the Reviewer still checks explicit task requirements. Release and merge policy is separate.
 
@@ -109,4 +117,4 @@ After review reaches Done, the Coordinator checks the accepted heads and bases a
 
 The named worker owns publication. If publishing fails, keep the failing command and exact error in the saved run. The Coordinator resolves or routes the cause on the same card. The Developer can reuse its checkout and existing draft.
 
-For stacked work, record the approved branch, base, and predecessor in the linked issue or PR. The workflow verifies the internal review and exact predecessor commit. After the predecessor merges, the Developer integrates the final base, retargets the existing draft, and requests fresh review.
+For stacked work, record the approved branch, base, and predecessor in the linked issue or PR. The workflow verifies the internal review and exact predecessor commit. After the predecessor merges, the Developer integrates the final base, retargets the existing draft, and returns `ready` after verifying it. The runner routes the verified handoff for fresh review.

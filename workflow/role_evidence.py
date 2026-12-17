@@ -20,7 +20,7 @@ from handoff_evidence import STACK_REVIEW_ACCEPTED
 from kanban import (board_comment, board_event, board_write, card_dir, emit, hermes_home, load, lock,
                     read_intake, references_db, save, workprompt_repository)
 from references import add_references
-from repository import PR_PATTERN, command, github_repo
+from repository import PR_PATTERN, branch_tip, command, github_repo
 from roles import MARKER, card_id, implementation_handoff, kanban, last_event, policy, show, workflow_code
 from worker_contract import card_links
 
@@ -31,7 +31,7 @@ AUTOMATION_SIGNATURE = re.compile(
     r"(?:Codex|Hermes(?: Agent)?|Automation|Automated Reviewer)(?:\s*\([^\r\n]+\))?",
     re.IGNORECASE,
 )
-PR_FIELDS = ("author,baseRefName,baseRefOid,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,"
+PR_FIELDS = ("author,baseRefName,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,"
              "mergeCommit,mergedAt,reviewDecision,state,statusCheckRollup,url")
 REWORK_PENDING = "pr_rework_pending"
 
@@ -300,15 +300,15 @@ def verify_live_handoff_prs(candidates, inputs, description, *, open_base_commit
     if {key: head for key, (head, _) in candidates.items()} != {key: head for key, (_, head) in inputs.items()}:
         raise WorkflowError(f"The {description} differs from the exact reviewer-approved PR set or head")
     for key, (url, head) in inputs.items():
-        _, _, pr = pull_request(url)
+        repository, _, pr = pull_request(url)
         if (pr["state"] not in {"OPEN", "MERGED"} or pr["headRefOid"] != head
                 or pr["baseRefName"] != candidates[key][1]):
             raise WorkflowError(f"{url} differs from the {description}'s head or base")
         if pr["state"] == "OPEN" and key in open_base_commits:
             reviewed_base = open_base_commits[key]
-            live_base = pr.get("baseRefOid")
+            live_base = branch_tip(repository, pr["baseRefName"])
             if live_base != reviewed_base:
-                raise WorkflowError(f"{url} has base commit {live_base or 'unavailable'}, "
+                raise WorkflowError(f"{url} targets {pr['baseRefName']} at {live_base}, "
                                     f"but the review verified {reviewed_base}. Request fresh independent review.")
 
 

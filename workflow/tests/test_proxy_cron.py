@@ -211,11 +211,9 @@ jobs:
     def test_error_log_intake_leaves_diagnosis_and_pr_decision_to_the_worker(self):
         # #201 arrived as an installer error log. The routing note added a clean-input/resume gate.
         intake = proxy_cron.effective_jobs(self.system, None)["tactical"]["elements"]["cards"]["prompt"]
-        self.assertIn("Route an actionable error log as filed.", intake)
-        self.assertIn("Link to the original report and any explicit decisions by the task author or operator.", intake)
-        self.assertIn("Carry forward only their recorded requirements, acceptance criteria, stopping conditions, "
-                      "and deliverables.", intake)
-        self.assertIn("Leave diagnosis, test scope, and whether the findings call for a PR to the assigned worker", intake)
+        self.assertIn("Route actionable reports as filed, including error logs.", intake)
+        self.assertIn("carry forward only requirements set by the task author or operator", intake)
+        self.assertIn("Leave diagnosis, test scope, and whether to propose a PR to the worker.", intake)
 
     def test_reassigned_planner_receives_merge_acknowledgement_instructions(self):
         (self.project / "cron.yaml").write_text("""jobs:

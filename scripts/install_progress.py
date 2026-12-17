@@ -3,8 +3,9 @@
 
 import re
 import subprocess
-import sys
 import time
+
+from install_ui import progress
 
 
 FAILURES = (
@@ -36,10 +37,6 @@ class InstallStageError(RuntimeError):
     def __init__(self, stage, returncode, cause):
         self.status = 128 - returncode if returncode < 0 else returncode
         super().__init__(f"{stage} failed (exit {self.status}). {cause}")
-
-
-def progress(message):
-    print(message, file=sys.stderr, flush=True)
 
 
 def matching_failures(output):

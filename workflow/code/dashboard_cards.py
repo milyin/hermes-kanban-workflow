@@ -1,20 +1,23 @@
 """Read and update the configured workflow board for the dashboard."""
 
 from contextlib import closing, nullcontext
+import fcntl
 import json
 import re
 import sqlite3
 import sys
+import time
 from types import SimpleNamespace
 
 from board_settings import board_settings
-from card_settings import EFFORTS, ROLES, read_card_settings, settings_path, validate_card_settings
+from card_settings import ROLES, read_card_settings, settings_path, validate_card_settings
 from codex_session import WorkflowError
-from deployment import board_database, configured_board
+from deployment import board_database, configured_board, environment
 from kanban import CARD_PATTERN, board_event, board_write, emit, hermes_home, load, lock, save, workprompt_repository
+from model_choices import validate_effort, worker_catalog
 from roles import MARKER, board_action
-from worker_contract import LINK_NAMES, card_links, normalize_links
-from worker_settings import launch_options, read_worker, worker_launch
+from worker_contract import LINK_NAMES, PROGRESS_KINDS, card_links, normalize_links
+from worker_settings import CODEX_MODEL_FILE, launch_options, read_worker, worker_launch
 
 
 ACTIVE = "t.status NOT IN ('done', 'archived')"
@@ -117,12 +120,65 @@ def resolved_settings(home, row, configuration):
     return result
 
 
+def live_worker(directory, run_id):
+    run_dir = directory / "runs" / str(run_id)
+    try:
+        # Probe the launcher's existing lease without creating a card or a lock.
+        with (directory / "run.lock").open("rb") as lease:
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if not (run_dir / "worker-result.json").exists() and not (run_dir / "worker-stop.json").exists():
+                    return load(run_dir / "worker-progress.json")
+    except (OSError, ValueError):
+        return None
+
+
+def long_running(scope, row):
+    run_id = row["current_run_id"]
+    if row["status"] != "running" or type(run_id) is not int:
+        return None
+    data = live_worker(settings_path(scope).parent, run_id)
+    if not isinstance(data, dict) or data.get("run_id") != run_id or data.get("agent") not in ("codex", "copilot"):
+        return None
+    now = int(time.time())
+    started, threshold = data.get("started"), data.get("warning_seconds")
+    if type(started) is not int or type(threshold) is not int or threshold <= 0 or now - started < threshold:
+        return None
+    progress = data.get("last_progress")
+    last = None
+    if isinstance(progress, dict) and isinstance(progress.get("kind"), str) and progress["kind"] in PROGRESS_KINDS:
+        at = progress.get("at")
+        if type(at) is int and started <= at <= now:
+            last = {"kind": progress["kind"], "at": at, "age_seconds": now - at}
+    return {"run_id": run_id, "agent": data["agent"], "elapsed_seconds": now - started, "last_progress": last}
+
+
+def stop_worker(scope, database, run_id):
+    if type(run_id) is not int or run_id < 1:
+        raise ValueError("Invalid managed worker run ID")
+    directory = settings_path(scope).parent
+    run_dir = directory / "runs" / str(run_id)
+    if not run_dir.is_dir():
+        raise WorkflowError("This managed worker run has already changed. Refresh the card.")
+    with lock(run_dir / "worker-routing.lock", blocking=False) as routing:
+        if routing is None:
+            raise WorkflowError("The managed worker is routing its result. Refresh the card.")
+        with board_write(database) as db:
+            row = db.execute("SELECT status, current_run_id FROM tasks WHERE id = ?", (scope.card,)).fetchone()
+            if not row or tuple(row) != ("running", run_id) or not live_worker(directory, run_id):
+                raise WorkflowError("This managed worker run has already changed. Refresh the card.")
+            save(run_dir / "worker-stop.json", {"requested_at": int(time.time())})
+    return {"stop_requested": True}
+
+
 def card_data(home, board, row):
     scope = SimpleNamespace(board=board, card=row["id"])
     data = {
         "id": row["id"], "title": row["title"], "status": row["status"], "assignee": row["assignee"],
         "needs_you": row["title"].startswith(MARKER), "links": links_from_body(row["body"]),
         "can_relaunch": can_relaunch(row), "reason": block_reason(scope, row),
+        "long_running": long_running(scope, row),
     }
     try:
         data["configuration"] = read_card_settings(scope)
@@ -141,7 +197,11 @@ def list_cards(home, board, database):
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
         db.row_factory = sqlite3.Row
         rows = db.execute(CARD_QUERY + " ORDER BY t.priority DESC, t.created_at DESC, t.id").fetchall()
-    return {"board": board, "efforts": EFFORTS, "cards": [card_data(home, board, row) for row in rows]}
+    try:
+        codex_default = (home / "kanban-workflow" / CODEX_MODEL_FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        codex_default = None
+    return {"board": board, "codex_default": codex_default, "cards": [card_data(home, board, row) for row in rows]}
 
 
 def update_settings(home, scope, database, request):
@@ -154,8 +214,14 @@ def update_settings(home, scope, database, request):
         if read_card_settings(scope) != expected:
             raise WorkflowError("Worker settings changed. Refresh the card before saving.")
         effective = resolved_settings(home, row, settings)
+        catalogs = {}
         for role in ROLES:
             override = settings.get(role, {})
+            agent, model, effort = (effective[role][key] for key in ("agent", "model", "effort"))
+            if override != expected.get(role, {}) and effort is not None:
+                if agent not in catalogs:
+                    catalogs[agent] = worker_catalog(home, agent, environment(home.parent, home=home))
+                validate_effort(agent, model, effort, catalogs[agent])
             if (effective[role]["unsafe"] and override != expected.get(role, {})
                     and request.get("approve_unsafe") is not True):
                 raise ValueError(f"Explicit approval is required for unsafe {role} worker configuration")
@@ -210,6 +276,8 @@ def main():
         return update_settings(home, scope, database, request)
     if action == "relaunch":
         return relaunch(scope, database, request["status"])
+    if action == "stop":
+        return stop_worker(scope, database, request["run_id"])
     raise ValueError("Unknown workflow card action")
 
 

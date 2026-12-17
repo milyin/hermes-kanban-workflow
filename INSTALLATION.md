@@ -2,13 +2,15 @@
 
 The installer creates a local Hermes instance and installs the shared workflow inside `.hermes-local/`. The Git repository in `.hermes-kanban-project-workflow/` holds project prompts, memory, and settings, including the Git repositories and branches used by cards. Hermes creates a scratch directory for each card. [Project deployment guide](doc/PROJECT.md)
 
-For the guided GitHub project setup, start the harness installer in an interactive terminal:
+Install the [prerequisites](#1-prerequisites) first. The workflow installer requires Hermes and Codex to already be available on `PATH`. For guided project setup, run it in an interactive terminal:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/milyin/hermes-kanban-workflow/main/bootstrap.sh | bash
 ```
 
 Enter an absolute path or a path relative to the directory where you started the installer. For example, from `~/HERMES_DEV`, entering `HERMES_KANBAN_PREBINDGEN` installs the local Hermes instance in `~/HERMES_DEV/HERMES_KANBAN_PREBINDGEN/.hermes-local/`. Choose a dedicated directory for each installation. The installer refuses the home directory itself. The project workflow repository sits beside `.hermes-local/`. To reopen the wizard from the installation directory, run `.hermes-local/kanban-workflow/source/install.sh init`.
+
+Type a listed choice, or press Enter to use the default shown in brackets. If an answer is invalid or cannot be decoded, setup explains the problem and asks again at the same prompt. Set `NO_COLOR=1` for plain output.
 
 ## 1. Prerequisites
 
@@ -28,6 +30,10 @@ curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --non-i
 ```
 
 The official Hermes Agent installer's `--non-interactive` option skips its interactive setup. The project bootstrap below uses the already installed Hermes and Codex executables to initialize a project. [Hermes installer source](https://github.com/NousResearch/hermes-agent/blob/main/scripts/install.sh)
+
+Open a new terminal after installing Hermes so the shell loads its updated `PATH`, then run `hermes --version` before retrying the workflow installer. On WSL, install Hermes inside the Linux distribution where you run the workflow.
+
+If setup reports missing Python venv support, install `python3-venv` even if `python3 -m pip --version` succeeds. The workflow creates its own virtual environment, which also needs `ensurepip`. For a non-default Python, use the matching venv package (for example, `python3.10-venv` for Python 3.10) or a Python distribution with `ensurepip`. After fixing the prerequisites, use the printed resume command to keep your selected directory and project workflow repository.
 
 ## Initialize without a terminal
 

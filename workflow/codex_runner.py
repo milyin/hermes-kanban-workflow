@@ -28,6 +28,7 @@ from kanban import (CODEX_MODEL_FILE, SESSION_RESTART, SOURCE, card_dir, cli as 
                     read_card_data, read_intake, read_running_card, reported_pr_links, save, saved_thread,
                     validate_intake, verified_reference_urls, verified_stack_base, workprompt_repository,
                     writeback_references)
+from model_choices import catalog_result, fingerprint, model_entry, stdio_rpc
 from repository import git_evidence, github_repo, prepare_workspace, verify_pr_checkout
 from profile_github import codex_environment
 from worker_sandbox import DEFAULT_POLICY, POLICY_PATH, launch_configuration, validate_policy
@@ -73,6 +74,39 @@ def codex_env(workspace=None, *, managed=False, named_worker=False):
         env = {key: value for key, value in env.items()
                if not key.startswith("HERMES_KANBAN_") and key != "HERMES_DELEGATED_CHILD_CONTEXT"}
     return env
+
+
+def codex_catalog_context(home, environment):
+    env = {**environment, "CODEX_HOME": str(home / "codex")}
+    for key in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+                "COPILOT_GITHUB_TOKEN", "HERMES_GITHUB_APP_CONFIG", "HERMES_GITHUB_APP_KEY"):
+        env.pop(key, None)
+    root = home / "codex"
+    config = [fingerprint(root / name) for name in ("config.toml", "auth.json")]
+    # The key is hashed by the cache before writing. Never read or persist auth file contents here.
+    provider_env = sorted((key, value) for key, value in env.items()
+                          if key.startswith(("OPENAI_", "AZURE_")) or
+                          key.endswith(("_API_KEY", "_TOKEN", "_BASE_URL")))
+    return [str(root), config, provider_env], env
+
+
+def codex_catalog(binary, env, cwd):
+    models = []
+    with stdio_rpc([binary, "app-server", "--listen", "stdio://"], env, cwd) as rpc:
+        rpc("initialize", {"clientInfo": {"name": "hermes_workflow", "version": "1"}})
+        rpc("initialized", {}, notify=True)
+        cursor = None
+        for _ in range(20):
+            page = rpc("model/list", {"limit": 100, "cursor": cursor})
+            for entry in page["data"]:
+                supported = entry.get("supportedReasoningEfforts")
+                models.append(model_entry(entry["model"], efforts=None if supported is None else
+                                          [level.get("reasoningEffort") or level["effort"] for level in supported],
+                                          default=entry.get("defaultReasoningEffort"), recommended=entry.get("isDefault")))
+            cursor = page.get("nextCursor")
+            if not cursor:
+                return catalog_result(models, partial=not models or any("efforts" not in entry for entry in models))
+    raise ValueError("Codex model catalog exceeded the page limit")
 
 
 def worker_sandbox_policy():
@@ -266,9 +300,37 @@ def codex_instruction(card, intake, workspace_context, thread, *, restarting=Fal
     return "\n\n".join(sections)
 
 
-def wait_for_handoff(client, initial, directory, live, *, budget=None):
+def codex_progress(event, progress, thread_id, turn_id):
+    if not isinstance(event, dict):
+        return
+    params = event.get("params") or {}
+    if params.get("threadId") != thread_id or params.get("turnId") != turn_id:
+        return
+    item = params.get("item") or {}
+    item_id, kind = item.get("id"), item.get("type")
+    method = event.get("method")
+    command = [item.get("cwd"), item.get("command")] if item.get("command") else None
+    if method == "item/started" and kind == "commandExecution" and command:
+        progress.start_command(item_id, command)
+    elif method == "item/completed":
+        if kind == "agentMessage":
+            text = " ".join((item.get("text") or "").split())
+            progress.complete(item_id, "assistant_message", text)
+        elif kind == "commandExecution":
+            progress.complete(item_id, "command_completed" if item.get("status") == "completed" else None, command)
+        elif kind == "fileChange" and item.get("status") == "completed":
+            progress.complete(item_id, "file_change", item.get("changes"))
+        elif kind in ("mcpToolCall", "dynamicToolCall") and item.get("status") == "completed":
+            progress.complete(item_id, "tool_completed", [item.get("server"), item.get("tool"), item.get("arguments")])
+        else:
+            progress.complete(item_id)
+
+
+def wait_for_handoff(client, initial, directory, live, *, budget=None, progress=None):
     operator_attached = False
-    seen = set()
+    if progress is not None and isinstance(items := getattr(client, "turn_start_items", None), list):
+        for event in items:
+            codex_progress(event, progress, live["thread_id"], initial)
 
     while True:
         try:
@@ -277,17 +339,9 @@ def wait_for_handoff(client, initial, directory, live, *, budget=None):
             event = None
         if budget:
             budget.remaining()
-            if isinstance(event, dict) and event.get("method") == "item/completed":
-                params = event.get("params") or {}
-                item = params.get("item") or {}
-                item_id = item.get("id")
-                if (params.get("threadId") == live["thread_id"] and params.get("turnId") == initial
-                        and isinstance(item_id, str) and item_id not in seen
-                        and (item.get("type") == "agentMessage" and item.get("text")
-                             or item.get("type") in ("commandExecution", "fileChange", "mcpToolCall",
-                                                     "dynamicToolCall") and item.get("status") == "completed")):
-                    seen.add(item_id)
-                    budget.progress()
+        if progress is not None:
+            codex_progress(event, progress, live["thread_id"], initial)
+            progress.sample()
         if initial not in client.completed or client.active:
             continue
         with lock(directory / "join.lock"):

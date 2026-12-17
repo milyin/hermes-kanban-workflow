@@ -24,7 +24,7 @@
     const [draft, setDraft] = useState(null);
     const [busy, setBusy] = useState(false);
     const [feedback, setFeedback] = useState(null);
-    const local = setting === "hermes_model" || setting === "soul";
+    const local = setting === "soul";
     const prompt = setting === "prompt";
     const soul = setting === "soul";
     const review = setting === "review";
@@ -54,20 +54,19 @@
 
     return h("form", { className: "space-y-2", onSubmit: (event) => {
       event.preventDefault();
-      if (canApply) apply(local && !soul ? value.trim() : value, draft.version);
+      if (canApply) apply(value, draft.version);
     } },
       review ? select(label, value, [["", "Choose an installed profile"], ...naturalOptions(state.choices)], edit, busy) :
         h("label", { className: "flex flex-col gap-1 text-sm" }, label,
           h(multiline ? "textarea" : "input", { className: fieldClass, value, disabled: busy, autoComplete: "off",
             maxLength: multiline ? 65536 : 200, rows: multiline ? 6 : undefined, spellCheck: false,
             onChange: (event) => edit(event.target.value) })),
-      local && h("p", { className: "text-sm" }, h("code", null, state.source), soul ? "" : " · model.default"),
+      local && h("p", { className: "text-sm" }, h("code", null, state.source)),
       h("div", { className: "flex flex-wrap gap-2" },
         h("button", { className: buttonClass, disabled: busy || !canApply },
-          soul ? "Save SOUL" : setting === "hermes_model" ? "Save Hermes model" :
-          prompt ? "Commit project prompt" : review ? "Save default review profile" : "Save Codex model"),
+          soul ? "Save SOUL" : prompt ? "Commit project prompt" : "Save default review profile"),
         !local && !prompt && state.override && h("button", { type: "button", className: buttonClass, disabled: busy,
-          onClick: () => apply(null, state.version) }, review ? "Restore inherited review profile" : "Restore inherited model")),
+          onClick: () => apply(null, state.version) }, "Restore inherited review profile")),
       feedback && h("p", { role: feedback.failed ? "alert" : "status", className: "break-all text-sm" }, feedback.text));
   }
 
@@ -111,14 +110,12 @@
             h(Card, null, h(CardHeader, null, h(CardTitle, null, "Profiles")),
               h(CardContent, { className: "space-y-3" },
                 h("p", { className: "text-sm break-all" }, "Project prompt commit ", data.revision || "Unavailable"),
-                data.profiles.map(({ profile, installed, model, prompt }) => h("details",
+                data.profiles.map(({ profile, installed, worker, prompt }) => h("details",
                   { key: profile, className: "space-y-3 rounded border p-3" },
                   h("summary", { className: "cursor-pointer font-medium" }, profile + (installed ? "" : " · Not installed")),
                   installed && h("a", { href: "/config?profile=" + encodeURIComponent(profile),
                     className: "text-sm underline" }, "Open Hermes profile config"),
-                  h("p", { className: "text-sm" }, h("code", null, "Project/" + profile + "/worker.yaml"),
-                    !model ? " · Model unavailable" : model.override ? " · Model override" : " · Model inherited"),
-                  h(SettingsEdit, { label: "Codex model", profile, setting: "model", state: model, refresh }),
+                  worker && h(ProfileWorker, { profile, state: worker, refresh }),
                   h("p", { className: "text-sm" }, h("code", null, "Project/" + profile + "/prompt.md"),
                     !prompt ? " · Committed state unavailable" : prompt.committed ? " · Committed text redacted" : " · No committed text"),
                   prompt?.version && h("p", { className: "text-sm" },
@@ -167,21 +164,78 @@
     return value.unsafe ?? ((value.agent || defaults.agent) === defaults.agent && defaults.unsafe);
   }
 
-  function workerFields(label, value, defaults, efforts, change, disabled, profilePreset = false) {
+  const unavailableCatalog = { status: "unavailable", models: [], effort_syntax: [] };
+
+  function useWorkerCatalog(agent) {
+    const [result, setResult] = useState(null);
+    useEffect(() => {
+      let active = true;
+      SDK.fetchJSON("/api/plugins/hermes-kanban-workflow/model-catalog/" + encodeURIComponent(agent)).then(
+        (catalog) => { if (active) setResult({ agent, catalog }); },
+        () => { if (active) setResult({ agent, catalog: unavailableCatalog }); },
+      );
+      return () => { active = false; };
+    }, [agent]);
+    return result?.agent === agent ? result.catalog : { ...unavailableCatalog, status: "loading" };
+  }
+
+  function choiceField(label, value, options, placeholder, change, limit) {
+    return h("div", { className: "space-y-1" },
+      select(label + " suggestions", "", [
+        ["", "Choose a suggestion"], ["clear", placeholder],
+        ...options.map(([id, name], index) => ["pick" + index, name || id]),
+      ], (choice) => {
+        if (choice === "clear") change("");
+        else if (choice) change(options[Number(choice.slice(4))][0]);
+      }),
+      h("label", { className: "flex flex-col gap-1 text-sm" }, label,
+        h("input", { className: fieldClass, value: value || "", placeholder, maxLength: limit,
+          autoComplete: "off", spellCheck: false, onChange: (event) => change(event.target.value) })));
+  }
+
+  function modelSuggestion(entry) {
+    return [entry.id, entry.id + (entry.recommended ? " (recommended)" : "")];
+  }
+
+  function catalogNotice(status) {
+    return {
+      loading: "Loading model suggestions…",
+      stale: "Model suggestions are stale. Manual entry is available.",
+      partial: "Some model or effort capabilities are unavailable.",
+      unavailable: "Model discovery is unavailable. Enter values manually.",
+    }[status];
+  }
+
+  function WorkerFields({ label, value, defaults, effective, codexDefault, change, disabled, profilePreset = false }) {
     const agent = value.agent || defaults.agent;
     const sameAgent = agent === defaults.agent;
-    const model = sameAgent ? defaults.model : agent === "copilot" ? "auto" : "Codex default";
+    const catalog = useWorkerCatalog(agent);
+    const inheritedModel = sameAgent ? defaults.model : agent === "copilot" ? "auto" : codexDefault;
+    const inheritedEffort = sameAgent ? defaults.effort : null;
+    const model = value.model || inheritedModel;
+    const fusion = agent === "copilot" && model?.toLowerCase() === "fusion";
+    const auto = agent === "copilot" && model?.toLowerCase() === "auto";
+    const match = catalog.models.find((entry) => entry.id === model);
+    const levels = fusion ? catalog.fusion_tiers || [] : auto ? [] : match?.efforts ?? catalog.effort_syntax;
+    const defaultEffort = !fusion && !auto && catalog.status !== "stale" ? match?.default_effort : null;
+    const effortLabel = fusion ? "Fusion routing tier" : "Reasoning effort";
+    const effortPlaceholder = inheritedEffort ? "Inherit (" + inheritedEffort + ")" :
+      fusion ? "Copilot default routing tier" : "Default effort" + (defaultEffort ? " (" + defaultEffort + " advertised)" : "");
+    const access = sameAgent && defaults.unsafe ? "Unsafe" : "Managed";
     function changeAgent(nextAgent) {
       const updated = { ...value, agent: nextAgent || undefined };
-      if (profilePreset && (nextAgent || defaults.agent) !== agent) {
-        delete updated.model;
-        delete updated.effort;
-        delete updated.unsafe;
-      }
-      if (!efforts[nextAgent || defaults.agent].includes(value.effort)) delete updated.effort;
+      if (profilePreset && (nextAgent || defaults.agent) !== agent) delete updated.unsafe;
       change(updated);
     }
-    const access = sameAgent && defaults.unsafe ? "Unsafe" : "Managed";
+    const savedFusion = effective?.agent === "copilot" && effective.model?.toLowerCase() === "fusion";
+    const savedAuto = effective?.agent === "copilot" && effective.model?.toLowerCase() === "auto";
+    const savedMatch = effective?.agent === agent && catalog.status !== "stale"
+      ? catalog.models.find((entry) => entry.id === effective.model) : null;
+    let savedEffort = "Default effort" + (savedMatch?.default_effort ? " (" + savedMatch.default_effort + " advertised)" : "");
+    if (savedFusion) savedEffort = effective.effort ? "Fusion routing tier " + effective.effort : "Fusion default routing tier";
+    else if (savedAuto && effective.effort) savedEffort = "Configured effort " + effective.effort + " (Auto requires default)";
+    else if (effective?.effort) savedEffort = "Requested effort " + effective.effort;
+
     return h("fieldset", { className: "space-y-2 rounded border p-3", disabled },
       h("legend", { className: "px-1 font-medium" }, label,
         defaults.profile && h("span", { className: "ml-2 text-sm text-muted-foreground" }, defaults.profile)),
@@ -189,24 +243,58 @@
         select("Worker", value.agent || "", [
           ["", "Inherit (" + defaults.agent + ")"], ["codex", "Codex"], ["copilot", "Copilot"],
         ], changeAgent),
-        h("label", { className: "flex flex-col gap-1 text-sm" }, profilePreset ? "Worker model" : "Model",
-          h("input", { className: fieldClass, value: value.model || "", placeholder: model || "Worker default",
-            maxLength: 200, onChange: (event) => change({ ...value, model: event.target.value }) })),
-        select("Reasoning effort", value.effort || "", [
-          ["", sameAgent && defaults.effort ? "Inherit (" + defaults.effort + ")" : "Worker default"],
-          ...naturalOptions(efforts[agent]),
-        ], (effort) => change({ ...value, effort: effort || undefined })),
+        choiceField(profilePreset ? "Worker model" : "Model", value.model, catalog.models.map(modelSuggestion),
+          "Inherit (" + (inheritedModel || "worker default") + ")", (model) => change({ ...value, model }), 200),
+        choiceField(effortLabel, value.effort, levels.map((level) => [level, level]), effortPlaceholder,
+          (effort) => change({ ...value, effort }), 64),
         select("Worker access", value.unsafe == null ? "" : String(value.unsafe), [
           ["", profilePreset ? "Default (managed)" : "Inherit (" + access + ")"], ["false", "Managed"],
           ["true", "Unsafe (Hermes host access)"],
-        ], (mode) => change({ ...value, unsafe: mode === "" ? undefined : mode === "true" }))));
+        ], (mode) => change({ ...value, unsafe: mode === "" ? undefined : mode === "true" }))),
+      catalogNotice(catalog.status) && h("p", { className: "text-sm" }, catalogNotice(catalog.status)),
+      fusion && h("p", { className: "text-sm" }, "The routing tier controls model selection. The routed model determines its reasoning effort."),
+      auto && h("p", { className: "text-sm" }, "Copilot Auto uses default effort. The routed model determines its reasoning effort.",
+        catalog.status !== "stale" && catalog.auto_default_route &&
+          " Advertised default Auto preference " + catalog.auto_default_route + "."),
+      !fusion && !auto && !match?.efforts && levels.length > 0 &&
+        h("p", { className: "text-sm" }, "These are CLI levels. Model-specific support is unavailable."),
+      effective && h("p", { className: "text-sm" }, "Effective worker " + effective.agent + " · " +
+        (effective.model || "Worker default model") + " · " + savedEffort + " · " +
+        (effective.unsafe ? "Unsafe" : "Managed")));
   }
 
   function workerValues(value) {
     return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined && field !== ""));
   }
 
-  function CardConfiguration({ card, board, efforts, refresh }) {
+  const progressLabels = {
+    provider_started: "Provider started", assistant_message: "Assistant message",
+    command_completed: "Command completed", file_change: "File change completed",
+    tool_completed: "Tool completed", command_active: "Active command verified",
+    result_received: "Result received",
+  };
+
+  function elapsedTime(seconds) {
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor(seconds / 60) % 60;
+    return hours ? hours + "h " + minutes + "m" : minutes ? minutes + "m " + seconds % 60 + "s" : seconds + "s";
+  }
+
+  function LongRunning({ run, board, card, stop, busy }) {
+    const last = run.last_progress;
+    return h("div", { className: "space-y-2 rounded border p-3 text-sm" },
+      h("p", { className: "font-medium" }, "Long-running · " + elapsedTime(run.elapsed_seconds) + " elapsed"),
+      h("p", null, last
+        ? "Last verified progress · " + progressLabels[last.kind] + " · " +
+          new Date(last.at * 1000).toLocaleTimeString() + " · " + elapsedTime(last.age_seconds) + " ago"
+        : "Waiting for verified progress"),
+      h("p", null, "You can leave the worker running or view the session from the installation directory."),
+      h("code", null, "./session.sh " + card.assignee + " " + card.id + " --board " + board),
+      h("div", null, h("button", { type: "button", className: buttonClass, disabled: busy, onClick: stop },
+        "Stop worker")));
+  }
+
+  function CardConfiguration({ card, board, codexDefault, refresh }) {
     const [edit, setEdit] = useState(null);
     const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState(null);
@@ -257,6 +345,20 @@
       }
     }
 
+    async function stop() {
+      if (!window.confirm("Stop the managed worker for " + card.id + "?")) return;
+      setBusy(true);
+      try {
+        await request(url + "/stop", "POST", { board, run_id: card.long_running.run_id });
+        await refresh();
+        setMessage({ text: "Worker stop requested." });
+      } catch (error) {
+        setMessage({ text: error.message, error: true });
+      } finally {
+        setBusy(false);
+      }
+    }
+
     const links = Object.entries(card.links).flatMap(([kind, urls]) => urls.map((url) =>
       h("li", { key: kind + url }, h("a", { href: url, target: "_blank", rel: "noopener noreferrer",
         className: "underline break-all" }, linkLabels[kind] + " · " + url.replace("https://github.com/", "")))));
@@ -267,6 +369,7 @@
         h("p", { className: "text-sm text-muted-foreground" },
           [card.id, card.status, card.assignee || "Unassigned"].join(" · "))),
       h(CardContent, { className: "space-y-3" },
+        card.long_running && h(LongRunning, { run: card.long_running, board, card, busy, stop }),
         links.length > 0 && h("ul", { className: "space-y-1 text-sm" }, links),
         card.reason && h("div", null, h("p", { className: "text-sm font-medium" }, "Block reason"),
           h("pre", { className: "whitespace-pre-wrap break-words rounded border p-2 text-sm" }, card.reason)),
@@ -274,8 +377,8 @@
           h("form", { onSubmit: apply, className: "space-y-3" },
             h("div", { className: "grid gap-3 lg:grid-cols-2" },
               roles.map(([role, label]) => h("div", { key: role },
-                workerFields(label, configuration[role] || {}, card.defaults[role], efforts,
-                  (settings) => change(role, settings), busy)))),
+                h(WorkerFields, { label, value: configuration[role] || {}, defaults: card.defaults[role],
+                  effective: card.effective[role], codexDefault, change: (settings) => change(role, settings), disabled: busy })))),
             h("div", { className: "flex flex-wrap gap-2" },
               h("button", { className: buttonClass, disabled: busy || !changed }, "Save worker settings"),
               changed && h("button", { type: "button", className: buttonClass, disabled: busy,
@@ -338,7 +441,7 @@
         h("p", { className: "text-sm text-muted-foreground" },
           data.board + " · " + visible.length + " of " + cards.length + " active cards"),
         visible.length ? visible.map((card) =>
-          h(CardConfiguration, { key: data.board + "/" + card.id, board: data.board, card, efforts: data.efforts, refresh })
+          h(CardConfiguration, { key: data.board + "/" + card.id, board: data.board, card, codexDefault: data.codex_default, refresh })
         ) : h("p", null, "No active cards match these filters."))
         : !error && h("p", { role: "status" }, "Loading active cards…"));
   }
@@ -646,9 +749,11 @@
       setFeedback(null);
       try {
         const saved = await request(settingsURL, "PUT", {
-          setting: "worker", profile, version: draft?.version || state.version, value: { configuration: value, approve_unsafe: approve },
+          setting: "worker", profile, version: draft?.version || state.version,
+          value: { configuration: Object.fromEntries(["agent", "model", "effort", "unsafe"]
+            .map((key) => [key, value[key] ?? null])), approve_unsafe: approve },
         });
-        refresh(saved);
+        await refresh(saved);
         setDraft(null);
         setFeedback({ text: "Saved worker defaults." });
       } catch (error) {
@@ -659,11 +764,10 @@
     }
 
     return h("form", { className: "space-y-2", onSubmit: apply },
-      workerFields("Named worker defaults", value, defaults, state.efforts,
-        (value) => setDraft({ value: workerValues(value), version: draft?.version || state.version }), busy, true),
+      h(WorkerFields, { label: "Named worker defaults", value, defaults, effective: state.effective,
+        codexDefault: state.codex_default, profilePreset: true, disabled: busy,
+        change: (value) => setDraft({ value: workerValues(value), version: draft?.version || state.version }) }),
       h("p", { className: "text-sm" }, h("code", null, state.source)),
-      h("p", { className: "text-sm" }, "Effective worker " + state.effective.agent + " · " + state.effective.model +
-        " · " + (state.effective.effort || "Worker default effort") + " · " + (state.effective.unsafe ? "Unsafe" : "Managed")),
       h("p", { className: "text-sm" }, "New dispatches and reopened Codex workers read these defaults. Explicit card values take precedence."),
       value.unsafe === true && h("p", { className: "text-sm" },
         needsApproval ? "Unsafe requires approval on this deployment. " : "Deployment approval ",
@@ -797,6 +901,80 @@
           h("a", { href: result.draft, className: historyLink }, "Open draft")) : "No new draft changes."));
   }
 
+  function HermesModel({ profile, state, refresh }) {
+    const [draft, setDraft] = useState(null);
+    const [catalog, setCatalog] = useState(null);
+    const [busy, setBusy] = useState(false);
+    const [feedback, setFeedback] = useState(null);
+    const model = draft ? draft.model : state?.value;
+    const effort = draft ? draft.effort : state?.effort;
+    const version = state?.version;
+    const provider = state?.provider;
+    const changed = draft && (model !== state.value || effort !== state.effort);
+
+    useEffect(() => {
+      if (!version || !provider || provider === "auto") return;
+      let active = true;
+      SDK.fetchJSON("/api/model/options?profile=" + encodeURIComponent(profile)).then(
+        (result) => {
+          if (!active) return;
+          const rows = result.providers?.filter((row) => row.slug === provider) || [];
+          setCatalog({ version, row: rows.length === 1 ? rows[0] : null });
+        },
+        () => { if (active) setCatalog({ version, row: null }); },
+      );
+      return () => { active = false; };
+    }, [profile, provider, version]);
+
+    if (!version) return h("p", null, "Hermes model settings are unavailable.");
+    const row = catalog?.version === version ? catalog.row : null;
+    const capability = row?.capabilities?.[model];
+    const supported = capability?.reasoning === false ? [] : capability?.reasoning_efforts;
+    const levels = supported || state.effort_syntax;
+    const edit = (values) => setDraft({ model, effort, version: draft?.version || version, ...values });
+
+    async function apply(event) {
+      event.preventDefault();
+      if (!changed || busy) return;
+      if (effort && ((supported && !supported.includes(effort)) ||
+          (effort === "none" && capability?.can_disable_reasoning === false))) {
+        setFeedback({ failed: true, text: "Choose an effort supported by this Hermes model or clear the setting." });
+        return;
+      }
+      setBusy(true);
+      setFeedback(null);
+      try {
+        const saved = await request(settingsURL, "PUT", {
+          setting: "hermes_model", profile, value: { model, effort }, version: draft.version,
+        });
+        refresh(saved);
+        setDraft(null);
+        setFeedback({ text: "Saved. The next fresh Hermes profile turn reads these settings." });
+      } catch (error) {
+        setFeedback({ failed: true, text: error.message });
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    return h("form", { className: "space-y-2", onSubmit: apply },
+      h("fieldset", { className: "space-y-2", disabled: busy },
+        h("legend", { className: "font-medium" }, "Native Hermes profile"),
+        h("div", { className: "flex flex-wrap gap-3" },
+          choiceField("Hermes model", model, (row?.models || []).map((name) => [name, name]),
+            "Default Hermes model", (model) => edit({ model: model || null }), 200),
+          choiceField("Hermes reasoning effort", effort, levels.map((level) => [level, level]),
+            "Default Hermes effort", (effort) => edit({ effort: effort || null }), 64)),
+        h("p", { className: "text-sm" }, h("code", null, state.source), " · model.default · agent.reasoning_effort"),
+        h("p", { className: "text-sm" }, "Hermes provider " + (provider || "resolved by Hermes") + " · " +
+          (state.value || "Default model") + " · " + (state.effort ? "Requested effort " + state.effort : "Default effort") +
+          (state.model_overrides ? ". Model-specific Hermes overrides may take precedence." : ".")),
+        !row && h("p", { className: "text-sm" }, "Native model suggestions are unavailable for this provider."),
+        !supported && h("p", { className: "text-sm" }, "Hermes resolves model-specific effort at runtime."),
+        h("button", { className: buttonClass, disabled: busy || !changed }, "Save Hermes model and effort")),
+      feedback && h("p", { role: feedback.failed ? "alert" : "status" }, feedback.text));
+  }
+
   function ProfileControls({ profile, historyChanged }) {
     const [data, setData] = useState(null);
     const [error, setError] = useState(null);
@@ -822,7 +1000,7 @@
     return h("section", { className: "space-y-3", "aria-label": "Profile controls" },
       h("button", { type: "button", className: buttonClass, onClick: load }, "Reload controls"),
       h("div", { className: "space-y-3 rounded border p-3", key: revision },
-        h(SettingsEdit, { label: "Hermes model", setting: "hermes_model", profile, state: data.model, refresh: update("model") }),
+        h(HermesModel, { profile, state: data.model, refresh: update("model") }),
         h(SettingsEdit, { label: "SOUL prompt", setting: "soul", profile, state: data.soul, refresh: update("soul") }),
         h(ManualTurn, { profile, url, deployment: data.deployment, historyChanged }),
         data.worker && h(ProfileWorker, { profile, state: data.worker, refresh: update("worker") })),
