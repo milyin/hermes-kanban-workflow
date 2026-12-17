@@ -8,7 +8,7 @@ Install the [prerequisites](#1-prerequisites) first. The workflow installer requ
 curl -fsSL https://raw.githubusercontent.com/milyin/hermes-kanban-workflow/main/bootstrap.sh | bash
 ```
 
-Enter an absolute path or a path relative to the directory where you started the installer. For example, from `~/HERMES_DEV`, entering `HERMES_KANBAN_PREBINDGEN` installs the local Hermes instance in `~/HERMES_DEV/HERMES_KANBAN_PREBINDGEN/.hermes-local/`. Choose a dedicated directory for each installation. The installer refuses the home directory itself. The project workflow repository sits beside `.hermes-local/`. To reopen the wizard from the installation directory, run `.hermes-local/kanban-workflow/source/install.sh init`.
+Enter an absolute path or a path relative to the directory where you started the installer. For example, from `~/HERMES_DEV`, entering `HERMES_KANBAN_PREBINDGEN` installs the local Hermes instance in `~/HERMES_DEV/HERMES_KANBAN_PREBINDGEN/.hermes-local/`. Choose a dedicated directory for each installation. The installer refuses the home directory itself. The project workflow repository sits beside `.hermes-local/`. To reopen the wizard from the installation directory, run `.hermes-local/kanban-workflow/source/scripts/workflow install init`.
 
 Type a listed choice, or press Enter to use the default shown in brackets. If an answer is invalid or cannot be decoded, setup explains the problem and asks again at the same prompt. Set `NO_COLOR=1` for plain output.
 
@@ -45,23 +45,23 @@ bash bootstrap.sh --non-interactive --parent "/path/to/project" --workflow-repo 
 
 The public bootstrap also accepts these flags when streamed with `curl` and `bash` as above. It needs access to the shared template and runtime dependencies. The local Git option commits the project workflow defaults locally. To authorize unattended publication of the installation branch, pass its GitHub policy repository with `--workflow-repo` and arrange Git read and push access before running setup. `--workflow-branch` defaults to `main`. A fresh unattended project uses the default models and CLI-only dashboard settings and skips the App wizard. Field Service directions start off. Use `--enable-field-service-upstream` or `--enable-field-service-downstream` to opt in to either direction independently.
 
-Setup names the shared template checkout, the project workflow checkout, the Hermes runtime dependencies, and the workflow Python environment as it prepares them. For more detail, pass `--verbose` to bootstrap (`curl ... | bash -s -- --verbose`) or run the retained checkout's `install.sh init --verbose`. This shows subprocess exit status and output volume, plus recognized installer activity. Failures report the stage and an actionable cause. Both modes keep raw Git and package output out of the transcript.
+Setup names the shared template checkout, the project workflow checkout, the Hermes runtime dependencies, and the workflow Python environment as it prepares them. For more detail, pass `--verbose` to bootstrap (`curl ... | bash -s -- --verbose`) or run the retained checkout's `./scripts/workflow install init --verbose`. This shows subprocess exit status and output volume, plus recognized installer activity. Failures report the stage and an actionable cause. Both modes keep raw Git and package output out of the transcript.
 
 On success, the installer prints **Project initialized** and reports Hermes and Codex model readiness as **unverified**. The project files are ready for the separate sign-in steps below.
 
 ## Resume interrupted initialization
 
-Fix the reported problem, then copy the resume command printed by the installer. It runs the shared workflow installer from the original directory, even if `env.sh` and the other launchers are still missing. Keep both checkouts. If bootstrap stopped before downloading the shared workflow, repeat your original bootstrap command with the same destination.
+Fix the reported problem, then copy the resume command printed by the installer. It runs the shared workflow installer from the original directory, even before `./workflow` is installed. Keep both checkouts. If bootstrap stopped before downloading the shared workflow, repeat your original bootstrap command with the same destination.
 
 Before the project workflow is bound, the command keeps the repository and starting branch you already selected. An unattended retry needs `--non-interactive` and the original `--workflow-repo` value, including `''` for local Git. Once the binding is saved, omit both `--workflow-repo` and `--workflow-branch`. For example, an unattended retry of a bound installation can run with stdin closed.
 
 ```bash
-cd -- "/path/to/project" && bash .hermes-local/kanban-workflow/source/install.sh init --non-interactive </dev/null
+cd -- "/path/to/project" && .hermes-local/kanban-workflow/source/scripts/workflow install init --non-interactive </dev/null
 ```
 
 Resuming a pending setup reuses saved Field Service settings and any locally imported GitHub App key. If a named worker failed preflight, repair the reported problem and reenter the unsaved worker choices when prompted. A saved key and a synchronized Git branch do not verify GitHub App publication or model access. The pending marker stays in place until setup succeeds.
 
-When setup prints **Project initialized**, run `bash .hermes-local/kanban-workflow/source/install.sh check` from the installation directory to check the local installation. Retry any sign-in failures separately from the project shell.
+When setup prints **Project initialized**, run `./workflow install check` from the installation directory to check the local installation. Retry any sign-in failures separately from the project shell.
 
 ## 2. Choose the project workflow repository
 
@@ -71,13 +71,13 @@ The policy starting branch defaults to `main`. If it is missing, setup starts th
 
 The initial clone and project branch sync use the Git credentials already configured for bootstrap. Set up Git read access and permission to push the installation branch before choosing GitHub. The optional deployment App supplies an identity for later managed GitHub commands. With local Git, setup makes no project push.
 
-Choose **local** if the browser runs on the Hermes host, or **ssh** if the browser connects through a tunnel from another machine. The dashboard binds to loopback in both modes. For SSH access, the installer also asks for the connection details used to build the tunnel command. Enter a free port on the Hermes host to have `./env.sh` start the dashboard. On a fresh setup, pressing Enter at the port prompt leaves the dashboard off. On a rerun, Enter keeps a saved port and `off` clears it. Give each installation its own port to run dashboards in parallel. Setup saves these settings in `.hermes-local/dashboard.env`.
+Choose **local** if the browser runs on the Hermes host, or **ssh** if the browser connects through a tunnel from another machine. The dashboard binds to loopback in both modes. For SSH access, the installer also asks for the connection details used to build the tunnel command. Enter a free port on the Hermes host to have `./workflow shell` start the dashboard. On a fresh setup, pressing Enter at the port prompt leaves the dashboard off. On a rerun, Enter keeps a saved port and `off` clears it. Give each installation its own port to run dashboards in parallel. Setup saves these settings in `.hermes-local/dashboard.env`.
 
 Hermes resolves each profile's model through the provider configured in Hermes. Setup uses `openai-codex` for new workflow profiles and keeps existing provider and model selections. If an existing profile uses another provider, model availability and sign-in depend on that provider.
 
 For card work and review, the assigned Hermes profile calls an external worker using its same-named preset. For example, the `developer` profile uses `developer/worker.yaml` in the project policy checkout. Codex CLI (`codex`, the default) and GitHub Copilot CLI (`copilot`) have their own model settings and sign-in. Their sessions are linked to the board, card, and worker. [View or take over a worker session](#view-or-take-over-a-worker-session)
 
-Review the proposed Hermes models and effective worker models. Press Enter to keep them in one step, or choose **customize** to select models for new Hermes profiles and, during initial setup, the deployment-wide Codex model and CLI and model for new Developer and Reviewer presets. A blank Codex worker model inherits the deployment default. A blank Copilot worker model uses Copilot's `auto`. Setup keeps existing profile model settings and worker presets. After installation, use `./setup.sh worker` to change a worker preset. [Configure named workers](doc/PROJECT.md#configure-named-workers)
+Review the proposed Hermes models and effective worker models. Press Enter to keep them in one step, or choose **customize** to select models for new Hermes profiles and, during initial setup, the deployment-wide Codex model and CLI and model for new Developer and Reviewer presets. A blank Codex worker model inherits the deployment default. A blank Copilot worker model uses Copilot's `auto`. Setup keeps existing profile model settings and worker presets. After installation, use `./workflow setup worker` to change a worker preset. [Configure named workers](doc/PROJECT.md#configure-named-workers)
 
 Setup offers two independent Field Service options. Both start off, and reruns default to the saved choices.
 
@@ -91,15 +91,15 @@ The installer prepares the runtime, creates the workflow virtual environment, an
 Open the project shell from the installation directory that contains `.hermes-local/`.
 
 ```bash
-./env.sh
+./workflow shell
 ```
 
 Your prompt shows `(hermes)` while the project settings are active. Type `exit` to return to your previous shell and environment.
 
-In this shell, `hermes` and `codex` use the project's settings and credentials. If you selected a port during setup, `./env.sh` starts the dashboard on that port. To choose another port for one shell session, set `HERMES_DASHBOARD_PORT` when opening it.
+In this shell, `hermes` and `codex` use the project's settings and credentials. If you selected a port during setup, `./workflow shell` starts the dashboard on that port. To choose another port for one shell session, set `HERMES_DASHBOARD_PORT` when opening it.
 
 ```bash
-HERMES_DASHBOARD_PORT=9120 ./env.sh
+HERMES_DASHBOARD_PORT=9120 ./workflow shell
 ```
 
 The launcher prints the browser URL when the configured port is available to this installation. If you chose SSH access, it also prints the tunnel command to run on the machine with your browser. Leave the tunnel running while using the dashboard. The Files tab opens at the project workflow checkout. Dashboard startup errors are logged to `.hermes-local/cache/dashboard.log`.
@@ -123,7 +123,7 @@ During guided setup, you can select Copilot when customizing the named workers. 
 
 To select a profile explicitly, pass `--copilot-worker PROFILE` to bootstrap or to the retained installer's `init` command. The flag is repeatable and selects Copilot's default model, `auto`, for each named profile. Omit the flag when resuming deferred choices. For unattended bootstrap, supply `--parent DIRECTORY --non-interactive` and your chosen repository options. An unsuccessful managed check stops unattended setup before it saves any of the chosen worker presets. [Set up managed Copilot](doc/PROJECT.md#set-up-managed-copilot)
 
-The installer seeds new worker sandbox policies with limited network access to GitHub, Cargo, and Gradle plugin hosts. Edit `.hermes-kanban-project-workflow/codex-sandbox.yaml` to allow another required host. Set its hostname to `"allow"` under `network.domains` and ensure `network.enabled` is true. The next worker launch reads those settings and translates them into a native Codex permission profile. The next schedule proxy run commits and pushes direct edits on the installation branch, or run `./update.sh` to synchronize immediately. [Project settings](doc/PROJECT.md#edit-project-settings) · [Codex permission profiles](https://learn.chatgpt.com/docs/permissions)
+The installer seeds new worker sandbox policies with limited network access to GitHub, Cargo, and Gradle plugin hosts. Edit `.hermes-kanban-project-workflow/codex-sandbox.yaml` to allow another required host. Set its hostname to `"allow"` under `network.domains` and ensure `network.enabled` is true. The next worker launch reads those settings and translates them into a native Codex permission profile. The next schedule proxy run commits and pushes direct edits on the installation branch, or run `./workflow update` to synchronize immediately. [Project settings](doc/PROJECT.md#edit-project-settings) · [Codex permission profiles](https://learn.chatgpt.com/docs/permissions)
 
 Guided and unattended init validate the existing `codex-sandbox.yaml` shared by managed Codex and Copilot workers before preparing the installation branch. An invalid policy stops setup before it writes to the remote, even after you approve publication. For example, if init reports a missing `network.domains` or an unsupported `network.mode` and the workers need no outbound access, use this `network` block and keep your existing `version` and `filesystem` settings.
 
@@ -137,13 +137,13 @@ network:
 
 Review the repair in your project checkout and rerun the same init command. Keep any host rules the project requires when repairing a policy that intentionally permits network access.
 
-Use the optional App wizard during interactive setup to give all profiles a managed GitHub identity, including scheduled runs. Register or configure an App, import a host PEM for saved settings, or skip to keep the current setup. Skipping without an App or deferring the key leaves App-authenticated publication unavailable, including Field Service upstream drafts. Local Kanban work can continue. Rerun `./install.sh init` from the installed template checkout to supply the key later. `update` and non-interactive installation skip the wizard. The wizard commits public settings in `.hermes-kanban-project-workflow/github-app.yaml` and synchronizes them on the policy installation branch using bootstrap Git access. The PEM stays on the Hermes host. [GitHub App setup](doc/GITHUB_APP.md)
+Use the optional App wizard during interactive setup to give all profiles a managed GitHub identity, including scheduled runs. Register or configure an App, import a host PEM for saved settings, or skip to keep the current setup. Skipping without an App or deferring the key leaves App-authenticated publication unavailable, including Field Service upstream drafts. Local Kanban work can continue. Rerun `./scripts/workflow install init` from the installed template checkout to supply the key later. `update` and non-interactive installation skip the wizard. The wizard commits public settings in `.hermes-kanban-project-workflow/github-app.yaml` and synchronizes them on the policy installation branch using bootstrap Git access. The PEM stays on the Hermes host. [GitHub App setup](doc/GITHUB_APP.md)
 
 If a project prompt or scheduled job needs a terminal command that Hermes gates, declare the command in the project workflow repository. Guided and unattended setup apply the declared rules to the selected profiles. See [Project command approvals](doc/PROJECT.md#configure-command-approvals).
 
 ## 5. Run a card
 
-After authenticating, run `./setup.sh service enable` from the installation directory to start this project's gateway as a systemd user service. Check the first successful tick with `./setup.sh service status`. The native **Kanban Schedule Proxy** wakes every five minutes and runs the jobs defined by the layered `cron.yaml` files. Use `hermes -p default cron list` to inspect the native schedule. [Project schedules and service requirements](doc/PROJECT.md#run-scheduled-workflow-jobs)
+After authenticating, run `./workflow setup service enable` from the installation directory to start this project's gateway as a systemd user service. Check the first successful tick with `./workflow setup service status`. The native **Kanban Schedule Proxy** wakes every five minutes and runs the jobs defined by the layered `cron.yaml` files. Use `hermes -p default cron list` to inspect the native schedule. [Project schedules and service requirements](doc/PROJECT.md#run-scheduled-workflow-jobs)
 
 Record the goal, deliverable, and target branch in the linked issue or PR before filing a card. Put the named URLs in the card’s Worker links section. For longer tasks or operator sessions, set an appropriate card runtime limit. [Card links and worker results](doc/WORKFLOW.md#card-links-and-worker-results)
 
@@ -169,35 +169,35 @@ To verify a fresh installation, use a disposable issue with a small deliverable.
 
 ### View or take over a worker session
 
-On the Hermes host, run `./session.sh WORKER CARD_ID` from the installation directory, alongside `env.sh` and `update.sh`. Use the profile’s worker name, such as `developer` or `reviewer`. The command uses the bound board unless you pass `--board BOARD`.
+On the Hermes host, run `./workflow worker view WORKER CARD_ID` from the installation directory. Use the profile’s worker name, such as `developer` or `reviewer`. The command uses the bound board unless you pass `--board BOARD`.
 
-For Codex, the command displays a live or saved transcript. Use `--take` to join a live session that accepts operator attachment or resume an eligible saved thread. Archived threads are view-only.
+For Codex, the command displays a live or saved transcript. Run `./workflow worker take WORKER CARD_ID` to join a live session that accepts operator attachment or resume an eligible saved thread. Archived threads are view-only.
 
-For Copilot, the command displays the final response of the latest dispatch when one is available. Pass `--take` from an interactive terminal to resume a saved conversation on an active card after its dispatch ends. The card goes on operator hold before the session opens, and the card lease prevents another worker or operator from starting until the terminal exits or disconnects. After the dialogue, record decisions in the linked issue or PR and requeue the card. The existing handoff lane determines whether work or review resumes.
+For Copilot, the command displays the final response of the latest dispatch when one is available. Use `./workflow worker take WORKER CARD_ID` from an interactive terminal to resume a saved conversation on an active card after its dispatch ends. The card goes on operator hold before the session opens, and the card lease prevents another worker or operator from starting until the terminal exits or disconnects. After the dialogue, record decisions in the linked issue or PR and requeue the card. The existing handoff lane determines whether work or review resumes.
 
-Copilot retains one private conversation event log per board, card, and worker. The next Copilot dispatch replaces it and a switch to Codex clears it. Use `./session.sh WORKER CARD_ID --forget-copilot` to delete it early. The final response remains available in the default view. Existing dispatches from before this feature have no resumable Copilot history. Takeover requires the original workspace on a filesystem that reports directory creation time, along with a matching worker policy. Session sync is off.
+Use `./workflow worker take WORKER CARD_ID --force` to resume despite startup cooldown or memory pressure. Session permissions, the exclusive card lease, and serialized provider startup still apply.
+
+Copilot retains one private conversation event log per board, card, and worker. The next Copilot dispatch replaces it and a switch to Codex clears it. Use `./workflow worker forget-copilot WORKER CARD_ID` to delete it early. The final response remains available in the default view. Existing dispatches from before this feature have no resumable Copilot history. Takeover requires the original workspace on a filesystem that reports directory creation time, along with a matching worker policy. Session sync is off.
 
 Set `HERMES_WORKFLOW_PYTHON` if the session launcher should use a Python interpreter outside the installed workflow virtual environment.
 
 ## 6. Uninstall and reinstall a project workflow
-
-Use the installer from this project's retained source checkout. If its `install.sh --help` does not list `uninstall`, update the workflow first. For an older, interrupted setup, finish setup with a release that supports `uninstall` before using this procedure.
 
 Wait for this project's active cards and scheduled jobs to finish. Close its project shells and Codex sessions. Uninstall stops and removes the registered project gateway service, and the dashboard launched by the project shell stops when it sees the uninstall marker. Stop any gateway or dashboard started directly through native Hermes in the terminal or service that launched it. Verify that manually stopped processes belong to this project's `.hermes-local/`.
 
 From the project directory, run:
 
 ```bash
-bash .hermes-local/kanban-workflow/source/install.sh uninstall
+./workflow install uninstall
 ```
 
-The command removes the project's unchanged generated root launchers and known installer-owned runtime links. It prints each removal and any occupied launcher it leaves behind. Run it again safely if setup or uninstall was interrupted. The local inactive marker keeps the installed workflow entry points, schedule proxy, and role plugin inactive. Uninstall sets the project’s native `kanban.dispatch_in_gateway` to `false` so restarting its Hermes gateway cannot dispatch cards. It records the previous setting for reinstall. Native schedules, review settings, and profile settings stay on disk.
+The command removes the project's unchanged generated root launchers and known installer-owned runtime links. It prints each removal and any occupied launcher it leaves behind. If setup or uninstall was interrupted, run `.hermes-local/kanban-workflow/source/scripts/workflow install uninstall` from the project directory. The local inactive marker keeps the installed workflow entry points, schedule proxy, and role plugin inactive. Uninstall sets the project’s native `kanban.dispatch_in_gateway` to `false` so restarting its Hermes gateway cannot dispatch cards. It records the previous setting for reinstall. Native schedules, review settings, and profile settings stay on disk.
 
 The project directory, source checkout, and `.hermes-kanban-project-workflow/` remain. So do runtime code and dependencies, native profiles, configuration, Codex and Hermes credentials, board databases, attachments, workspaces, card logs, and unknown or edited files. Other Hermes and Codex installations are outside this operation. Keep the retained paths if you want to reinstall with the same data.
 
 ```bash
-bash .hermes-local/kanban-workflow/source/install.sh init
-bash .hermes-local/kanban-workflow/source/install.sh check
+.hermes-local/kanban-workflow/source/scripts/workflow install init
+./workflow install check
 ```
 
 For a completed setup, `init` restores missing workflow entry points and reuses the retained runtime and settings. It restores the previous native gateway dispatch setting, including an explicit `false` or the Hermes default when the key was absent. If a retained file blocks a required runtime link, preserve it somewhere else in the project before retrying. An interrupted first setup resumes the guided installation and needs the prerequisites in section 1. Start the project's gateway and dashboard again when ready.

@@ -1321,6 +1321,7 @@ def take_copilot(args, directory, saved, lease):
                               policy=policy, private_paths=copilot_private_paths(args, home, policy),
                               environment=env, token=copilot_token(home, os.environ), host_mode=host_mode,
                               effort=saved["effort"], session_id=session_id, history=directory / COPILOT_HISTORY,
+                              force=args.force,
                               on_join=partial(record_copilot_takeover, args, saved["run_id"]))
 
 
@@ -1330,16 +1331,16 @@ def resume_worker(args, directory, lease, show, links):
         raise WorkflowError("This card has no saved Codex thread")
     if (history := open_rollout(str(UUID(thread["thread_id"])), archived_only=True)) is not None:
         history.close()
-        raise WorkflowError("The saved Codex thread is archived. Run the same command without --take to view it.")
+        raise WorkflowError("The saved Codex thread is archived. Read it with ./workflow worker view.")
     role = thread.get("role")
     if role is None and type(thread.get("run_id")) is int:
         run_id = thread["run_id"]
         if any(run["id"] == run_id and run["profile"] == args.worker for run in show.get("runs", [])):
             role = claimed_role(show, run_id)
     if role not in ("developer", "reviewer"):
-        raise WorkflowError("The saved Codex run has no recorded worker role. View its transcript without --take.")
+        raise WorkflowError("The saved Codex run has no recorded worker role. Read its transcript with ./workflow worker view.")
     if not thread.get("cwd"):
-        raise WorkflowError("The saved Codex run has no recorded working directory. View its transcript without --take.")
+        raise WorkflowError("The saved Codex run has no recorded working directory. Read its transcript with ./workflow worker view.")
     if show["task"]["id"] != args.card:
         raise WorkflowError("The saved Codex session does not match the selected card")
     workspace = worker_workspace(args, show["task"], role, saved_cwd=thread["cwd"])
@@ -1361,7 +1362,7 @@ def resume_worker(args, directory, lease, show, links):
     try:
         with (
             codex_environment(environment, home, require_app=require_app, repository=repository) as env,
-            admit_startup() as launched,
+            admit_startup(force=args.force) as launched,
         ):
             if not workspace.is_dir():
                 workspace.mkdir(parents=True, mode=0o700)
@@ -1443,12 +1444,17 @@ def main():
             if name == "supersede":
                 action.add_argument("reason")
         else:
-            action.description = "View a worker response or open an exclusive interactive session."
-            mode = action.add_mutually_exclusive_group()
+            connect_parser = action
+            connect_parser.description = "View a worker response or open an exclusive interactive session."
+            mode = connect_parser.add_mutually_exclusive_group()
             mode.add_argument("--take", action="store_true", help="open an exclusive interactive worker session")
             mode.add_argument("--forget-copilot", action="store_true", help="delete saved Copilot conversation state")
+            connect_parser.add_argument("--force", action="store_true",
+                                        help="skip startup cooldown and memory pressure checks with --take")
         action.add_argument("--board", default=os.environ.get("HERMES_KANBAN_BOARD") or "default")
     args = parser.parse_args()
+    if args.action == "connect" and args.force and not args.take:
+        connect_parser.error("--force requires --take")
     try:
         handlers = {"run": run, "recover": queue_recovery, "supersede": supersede_recovery, "connect": connect}
         return handlers[args.action](args) or 0

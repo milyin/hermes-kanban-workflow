@@ -133,7 +133,7 @@ def enable(root, home, marker):
     systemctl("daemon-reload")
     check_fragment(unit)
     systemctl("enable", "--now", unit.name)
-    print(f"Enabled {unit.name}. Check scheduler readiness with ./setup.sh service status.")
+    print(f"Enabled {unit.name}. Check scheduler readiness with ./workflow setup service status.")
 
 
 def check_fragment(unit):
@@ -195,7 +195,7 @@ def control(root, home, action):
         enable(root, home, marker)
     elif action == "restart":
         if marker is None or not owned_unit(unit_file(marker), marker):
-            raise ValueError("Enable the project gateway first with ./setup.sh service enable.")
+            raise ValueError("Enable the project gateway first with ./workflow setup service enable.")
         unit = unit_file(marker)
         check_fragment(unit)
         systemctl("restart", unit.name)

@@ -99,15 +99,17 @@ The launcher saves valid corrected output before handoff verification. If verifi
 
 ## Operator sessions
 
-Run `./session.sh WORKER CARD_ID` from the installation directory. The launcher selects the named worker on the bound board or the board passed with `--board BOARD`.
+Run `./workflow worker view WORKER CARD_ID` from the installation directory. The launcher selects the named worker on the bound board or the board passed with `--board BOARD`.
 
 For Codex, the launcher displays persisted user and assistant messages and follows new messages during a live run. Multiple viewers can connect at once without taking a lease or affecting handoff. Press Ctrl-C to leave a live view. A finished transcript exits after display. If history is missing, verify the board, card, and worker and check the deployment’s Codex history.
 
-For Codex, add `--take` to give one operator exclusive interactive control until they exit. Live attachment keeps the running worker's permissions. Reopening a stopped worker's thread uses the current project sandbox, the card's Unsafe setting for the recorded role, and the same GitHub App credential scope as a dispatch. The launcher checks the active Codex permissions and approval policy before opening the terminal. If Hermes cleaned up the scratch directory, the launcher recreates it empty at the verified card path. Recover any needed checkouts from the linked repositories or draft PRs. If the saved thread is archived or the workspace cannot be verified, `--take` reports why it is unavailable. Use the command without `--take` to read the transcript. Connections submit no automatic message. Start the dialogue by entering your own message.
+For Codex, run `./workflow worker take WORKER CARD_ID` to give one operator exclusive interactive control until they exit. Live attachment keeps the running worker's permissions. Reopening a stopped worker's thread uses the current project sandbox, the card's Unsafe setting for the recorded role, and the same GitHub App credential scope as a dispatch. The launcher checks the active Codex permissions and approval policy before opening the terminal. If Hermes cleaned up the scratch directory, the launcher recreates it empty at the verified card path. Recover any needed checkouts from the linked repositories or draft PRs. Use `worker view` for an archived thread. Connections submit no automatic message. Start the dialogue by entering your own message.
 
 Both worker prompts require the worker to record agreed changes to scope and acceptance criteria in the linked issue or PR during the dialogue. After an operator attaches to an active run, the launcher waits until the operator disconnects and the thread is idle. It parks the card for operator routing and discards the automated verdict. The operator moves the card to Ready after the discussion. The next Developer run reads the updated external context. A standalone conversation leaves routing with the operator.
 
-For Copilot, the launcher displays the saved final response from the most recent dispatch once it completes. Interactive control with `--take` is available only for Codex.
+For Copilot, `worker view` displays the saved final response from the most recent dispatch. Use `worker take` to resume an eligible saved conversation after dispatch.
+
+For either provider, `worker take --force` bypasses the startup cooldown and memory pressure checks when reopening a saved session. Worker admission during unattended dispatch still uses the configured limits.
 
 ## Publication and closeout
 

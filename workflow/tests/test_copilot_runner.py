@@ -13,7 +13,7 @@ from uuid import uuid4
 import copilot_runner
 import worker
 from codex_session import WorkflowError
-from host_admission import HostResourcePressure
+from host_admission import HostResourcePressure, admit_startup
 from worker_sandbox import DEFAULT_POLICY
 from worker_contract import WorkerBudget, WorkerDeadline
 from workprompts import WORKPROMPTS_ROOT_FILE
@@ -172,12 +172,17 @@ with events.open("a") as log:
         with (self.run_dir / "lease").open("w") as lease, \
                 patch.object(sys.stdin, "isatty", return_value=True), \
                 patch.object(sys.stdout, "isatty", return_value=True), \
+                patch.object(copilot_runner, "admit_startup", admit_startup), \
+                patch("host_admission.startup_lock_path", return_value=self.root / "startup.lock"), \
+                patch("host_admission.memory_metrics", return_value=(0, 100)) as pressure, \
                 patch.object(copilot_runner, "sandbox_policy_command", side_effect=lambda command, *_: command) as mount:
             result = copilot_runner.resume_copilot(
                 self.workspace, "model", self.run_dir, lease, policy=DEFAULT_POLICY, private_paths=(),
                 environment=environment, token=self.env["COPILOT_GITHUB_TOKEN"], host_mode=False,
-                effort=None, session_id=session_id, history=history, on_join=lambda: joins.append(True),
+                effort=None, session_id=session_id, history=history, on_join=lambda: joins.append(True), force=True,
             )
+        pressure.assert_not_called()
+        self.assertTrue((self.root / "startup.json").is_file())
         mount.assert_called_once()
         self.assertEqual(root / "sandbox", mount.call_args.args[2])
         self.assertEqual(0, result)

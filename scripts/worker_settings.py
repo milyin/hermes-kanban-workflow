@@ -8,10 +8,10 @@ from model_choices import identifier, validate_effort
 from profile_names import profile_name
 from project_policy import read_yaml
 from runtime_packages import check_parents, info, read_file, write_atomic
+from workflow_arguments import AGENTS
 from workprompts import recorded_repository
 
 
-AGENTS = ("codex", "copilot")
 CODEX_MODEL_FILE = "default-codex-model"
 
 

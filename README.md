@@ -16,27 +16,26 @@ For terminal-free initialization, pass `--non-interactive --parent DIRECTORY --w
 
 ```text
 HERMES_KANBAN_PREBINDGEN/
-├── env.sh                            opens this installation’s Hermes shell
-├── update.sh                         runs enabled maintenance now
-├── session.sh                        opens a card’s worker session
-├── quota.sh                          shows the current Codex quota
+├── workflow                          runs project commands
 ├── .hermes-kanban-project-workflow/   repository settings, prompts, and project memory
 └── .hermes-local/                     credentials, board, sessions, and runtime
     ├── kanban-workflow/               shared workflow and its source checkout
     └── kanban/workspaces/<card-id>/   scratch directory on the default board
 ```
 
-Use a dedicated parent directory for each installation. The parent can be an ordinary directory outside Git. From the installation directory, run `./env.sh`, then use `hermes` there. Type `exit` to leave it.
+Use a dedicated parent directory for each installation. The parent can be an ordinary directory outside Git. From the installation directory, run `./workflow shell`, then use `hermes` there. Type `exit` to leave it.
+
+Run `./workflow --help` to list the commands and `./workflow COMMAND --help` for options. Use `./workflow quota` to check Codex quota. From the source checkout, the command is `./scripts/workflow`.
 
 Interactive setup can guide you through registering a GitHub App, configuring an existing App, or skipping App setup. Use an App for bot-authored PRs and reports. Basic Kanban work can run without one. [GitHub App setup](doc/GITHUB_APP.md)
 
 For disposable development installations, use the [native Hermes fixture](doc/HERMES_FIXTURE.md) to check gateway connectivity and scheduled Architect delivery with a local synthetic model.
 
-Project setup registers one Hermes cron job that runs the schedule proxy every five minutes. It loads the template and project `cron.yaml` files. By default, the Architect plans daily, the Coordinator reconciles issues with cards four times a day and checks for stalled work and release tasks every ten minutes, and the four shipped profiles review memory daily. Additional Hermes profiles can join the schedule through the project configuration. Enable this project's scheduler with `./setup.sh service enable` and check it with `./setup.sh service status`. [Project gateway and deletion behavior](doc/PROJECT.md#run-scheduled-workflow-jobs)
+Project setup registers one Hermes cron job that runs the schedule proxy every five minutes. It loads the template and project `cron.yaml` files. By default, the Architect plans daily, the Coordinator reconciles issues with cards four times a day and checks for stalled work and release tasks every ten minutes, and the four shipped profiles review memory daily. Additional Hermes profiles can join the schedule through the project configuration. Enable this project's scheduler with `./workflow setup service enable` and check it with `./workflow setup service status`. [Project gateway and deletion behavior](doc/PROJECT.md#run-scheduled-workflow-jobs)
 
-During setup, enable either Field Service direction independently. **Upstream** can publish shareable workflow edits as a draft PR in this shared repository. **Downstream** stages the local changes on current upstream and requires behavior verification before installing an update that involves local changes. If required verification is missing or fails, the installation stays at its current version. Both directions start disabled. The schedule proxy runs maintenance automatically, and `./update.sh` runs it on demand. [Field Service setup](doc/PROJECT.md#maintain-the-installed-workflow)
+During setup, enable either Field Service direction independently. **Upstream** can publish shareable workflow edits as a draft PR in this shared repository. **Downstream** stages the local changes on current upstream and requires behavior verification before installing an update that involves local changes. If required verification is missing or fails, the installation stays at its current version. Both directions start disabled. The schedule proxy runs maintenance automatically, and `./workflow update` runs it on demand. [Field Service setup](doc/PROJECT.md#maintain-the-installed-workflow)
 
-Run `./session.sh WORKER CARD_ID` from the installation directory. For Codex, view a live or saved transcript and pass `--take` for exclusive interactive control. For Copilot, the command displays the most recent final response. Pass `--take` to resume the saved Copilot conversation in a terminal after the worker exits. Pass `--board BOARD` to select a different board.
+Run `./workflow worker view WORKER CARD_ID` from the installation directory to read a Codex transcript or the latest completed Copilot response. Run `./workflow worker take WORKER CARD_ID` to attach interactively to Codex or resume an eligible saved Codex or Copilot session. Add `--force` to `take` to bypass the startup cooldown and memory pressure checks when resuming. Pass `--board BOARD` to select a different board.
 
 Scheduled Hermes role runs start fresh conversations. Codex workers keep a separate resumable conversation for each card and worker name. In `.hermes-kanban-project-workflow/`, each profile can have a `prompt.md`, named facts under `memory/`, and active problems with occurrence logs under `escalate/`. Use `worker.yaml` under the profile to configure its named worker. The roles use `hermes_project_memory` to commit and push changes to the installation branch. The schedule proxy also saves direct overrides and synchronizes that branch. The same checkout holds `codex-sandbox.yaml` and `github-app.yaml`. New workers read the current sandbox settings.
 

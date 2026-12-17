@@ -31,7 +31,7 @@ The installer places the **project workflow** repository at `.hermes-kanban-proj
 
 Setup checks for each shipped profile's `prompt.md` and for `codex-sandbox.yaml`. It commits any missing files together and pushes the commit if you chose a GitHub workflow repository. Existing files are preserved. For example, put the project's review criteria in `reviewer/prompt.md` and the Architect's project priorities in `architect/prompt.md`. Keep repository build instructions that apply to everyone in each source repository's usual `AGENTS.md`.
 
-Each installation uses its own `hermes-project/<installation-id>` branch. The branch you selected in setup supplies its initial files. Memory and GitHub App tools push each commit to the installation branch when a remote is configured. The schedule proxy commits direct edits to Markdown, YAML, and escalation logs every five minutes and synchronizes the branch. Run `./update.sh` to synchronize immediately. A workflow with local Git keeps the same history on disk. Inspect a prompt’s history with `git -C .hermes-kanban-project-workflow log -p -- reviewer/prompt.md`.
+Each installation uses its own `hermes-project/<installation-id>` branch. The branch you selected in setup supplies its initial files. Memory and GitHub App tools push each commit to the installation branch when a remote is configured. The schedule proxy commits direct edits to Markdown, YAML, and escalation logs every five minutes and synchronizes the branch. Run `./workflow update` to synchronize immediately. A workflow with local Git keeps the same history on disk. Inspect a prompt’s history with `git -C .hermes-kanban-project-workflow log -p -- reviewer/prompt.md`.
 
 Each role starts a fresh conversation for each scheduled pass or card run. It loads its committed `<profile>/prompt.md`, named facts from `<profile>/memory/<fact>.md`, and active escalation summaries from `<profile>/escalate/<fact>.md`. The matching `<fact>.log` records distinct occurrences. The tool creates these files when first needed.
 
@@ -181,10 +181,10 @@ Interactive `init` offers optional App setup, including when you rerun it on an 
 From the shared workflow checkout, run the installer interactively or supply the workflow repository and branch.
 
 ```sh
-./install.sh init --non-interactive --workflow-repo OWNER/PROMPTS --workflow-branch main
-./install.sh check
-cd ..
-./env.sh
+./scripts/workflow install init --non-interactive --workflow-repo OWNER/PROMPTS --workflow-branch main
+./scripts/workflow install check
+cd ../../..
+./workflow shell
 ```
 
 The board uses the slug set by `board` in the workflow checkout's `board.yaml`, with `default` as the default. Hermes assigns a managed scratch directory when a card starts. To queue an actionable card for the Developer through the workflow, run:
@@ -197,7 +197,7 @@ The board uses the slug set by `board` in the workflow checkout's `board.yaml`, 
 - Issue: [Approved increment](https://github.com/owner/repo/issues/123)'
 ```
 
-Run `./session.sh WORKER CARD_ID` from the installation directory to view a named worker’s transcript. Use `--take` to attach interactively or resume the worker’s saved thread with the current project and card permissions. A cleaned-up scratch directory is recreated empty when its original path can be verified. For archived threads, use transcript viewing. Record scope decisions in the linked issue or PR and return the card to Ready after the discussion.
+Run `./workflow worker view WORKER CARD_ID` from the installation directory to view a named worker’s transcript. Run `./workflow worker take WORKER CARD_ID` to attach interactively or resume the worker’s saved thread with the current project and card permissions. A cleaned-up Codex scratch directory is recreated empty when its original path can be verified. For archived threads, use transcript viewing. Record scope decisions in the linked issue or PR and return the card to Ready after the discussion.
 
 ### Configure named workers
 
@@ -216,22 +216,22 @@ prompt: |
 ```
 
 Choose **customize** during guided setup to set the model and effort together. The **keep** path
-uses the proposed defaults. On an existing installation, use `./setup.sh worker PROFILE --choose`.
+uses the proposed defaults. On an existing installation, use `./workflow setup worker PROFILE --choose`.
 Use the displayed `#` choices or enter exact values manually. Press Enter to accept the shown value
 and use `-` to clear an existing override. In the Workflow page, use either Suggestions or the text
 field for each value. Erase a field or select its default suggestion to clear it.
 
 ```sh
-./setup.sh worker developer
-./setup.sh worker developer --choose
-./setup.sh worker developer --model gpt-6.2-sol --effort high
-./setup.sh worker reviewer --agent copilot --model fusion --effort max
-./setup.sh worker reviewer --check
-./setup.sh worker reviewer --default-model --default-effort
+./workflow setup worker developer
+./workflow setup worker developer --choose
+./workflow setup worker developer --model gpt-6.2-sol --effort high
+./workflow setup worker reviewer --agent copilot --model fusion --effort max
+./workflow setup worker reviewer --check
+./workflow setup worker reviewer --default-model --default-effort
 ```
 
 For unattended initialization, pass `--worker-model PROFILE MODEL` and
-`--worker-effort PROFILE EFFORT` to bootstrap or `./install.sh init`. Both options can be repeated.
+`--worker-effort PROFILE EFFORT` to bootstrap or `./scripts/workflow install init`. Both options can be repeated.
 Pass an empty quoted value to clear the respective override and use `--copilot-worker PROFILE` to
 choose Copilot during initialization. Changing CLI in setup resets the previous CLI-specific
 model and effort unless the command supplies replacement values. Managed Copilot preflight tests
@@ -320,7 +320,7 @@ The runner also accepts `COPILOT_GITHUB_TOKEN` from the process environment when
 
 When guided installation reports a managed Copilot prerequisite, provision the credential file or have the administrator fix the policy, then choose `recheck`. Choose `defer` if you need to supply a new PATH or environment variable from a new shell, or finish the rest of setup first. Setup keeps all the chosen worker preset changes together, including any Codex choices. Rerun the printed `init` command after fixing the prerequisite. If a worker preset was edited in the meantime, restore the previous preset to apply the deferred choices. To discard all deferred choices, remove `.hermes-local/kanban-workflow/pending-copilot-workers.json` before rerunning `init`.
 
-Run `./setup.sh worker PROFILE --agent copilot` for the chosen profile. Setup uses the managed runner to request a model response and execute a synthetic sandboxed shell command with the project's policy and closed stdin. The command checks that the model credential is absent from the tool environment. Setup saves the preset only after preflight passes. To run the same check without saving, add `--check`, or use `./setup.sh worker PROFILE --check` for an existing Copilot preset.
+Run `./workflow setup worker PROFILE --agent copilot` for the chosen profile. Setup uses the managed runner to request a model response and execute a synthetic sandboxed shell command with the project's policy and closed stdin. The command checks that the model credential is absent from the tool environment. Setup saves the preset only after preflight passes. To run the same check without saving, add `--check`, or use `./workflow setup worker PROFILE --check` for an existing Copilot preset.
 
 Worker presets and the deployment credential file are read on the next dispatch. Rotate the file by replacing it atomically with the same ownership and mode. If the gateway's injected environment or PATH changed, arrange a restart after active turns finish. Setup does not restart the gateway.
 
@@ -328,7 +328,7 @@ Worker presets and the deployment credential file are read on the next dispatch.
 
 In guided installation, customize the card worker settings, choose `copilot` for the worker, and select `host` when asked for its Copilot mode. The prompt defaults to `sandboxed`. Guided host mode requires the deployment policy selector described below. Ask the administrator for the policy root and launcher permissions, set the selector in this deployment, then recheck. You can defer and resume with the selected mode. Setup saves the preset after the managed policy and authentication checks pass.
 
-`./setup.sh worker PROFILE --agent copilot --host-mode` selects host mode for that profile. Use `--sandboxed` to restore native sandboxing. The preset stores the opt-in as `host_mode: true`. The default for every profile is the native sandbox.
+`./workflow setup worker PROFILE --agent copilot --host-mode` selects host mode for that profile. Use `--sandboxed` to restore native sandboxing. The preset stores the opt-in as `host_mode: true`. The default for every profile is the native sandbox.
 
 Host mode gives Copilot shell tools the gateway Unix user's filesystem and network access. Enable it only for trusted projects and tasks. It requires a Linux host where the non-root gateway user can run the administrator-approved mount namespace launcher with noninteractive sudo. The administrator provides a root-controlled policy containing `{"sandbox":{"enabled":false}}`. With a deployment selector, it lives at `host/managed-settings.json` under the selected root. The installed setup command also supports the system-managed pair at `/etc/github-copilot/managed-settings.json` and `/etc/github-copilot/hermes-host-settings.json` when there is no selector. At launch, Hermes mounts the policy only in Copilot's private mount namespace, hides process environment files there, and drops privileges before executing Copilot. Ordinary Copilot sessions keep their own settings, login and any existing device or organizational policy.
 
@@ -342,18 +342,18 @@ The host administrator provisions `host/managed-settings.json` and, if the deplo
 
 The selected directory is mounted over `/etc/github-copilot` in the turn's private mount namespace. A missing selector uses the fixed policy locations described above. The administrator is responsible for approving and provisioning the launch permissions, including restricting elevated operations to the required mounts and unprivileged Copilot execution. Validate both configured modes on the target gateway before enabling the selector.
 
-Copilot runs one unattended turn per dispatch and saves its final response for `session.sh`. Live viewing and interactive control are available on Codex.
+Copilot runs one unattended turn per dispatch and saves its final response for `./workflow worker view`. Use `./workflow worker take` to resume an eligible saved Copilot conversation after dispatch.
 
 Use the card’s Worker links section to point the worker at the current task. Put project-wide worker instructions in the worker preset and requirements for a single task in the linked issue or PR. [Card links and worker results](WORKFLOW.md#card-links-and-worker-results)
 
 ## Maintain the installed workflow
 
-Setup asks whether to enable each Field Service direction. Both default to off. If either is enabled, setup installs the `field_service` profile. The schedule proxy runs maintenance every five minutes. Run `./update.sh` from the installation directory to run the enabled operations and synchronize the project branch immediately.
+Setup asks whether to enable each Field Service direction. Both default to off. If either is enabled, setup installs the `field_service` profile. The schedule proxy runs maintenance every five minutes. Run `./workflow update` from the installation directory to run the enabled operations and synchronize the project branch immediately.
 
 - **Upstream** captures edits to managed profile prompts, skill packages, plugins, and shared code. Field Service uses the configured GitHub App to open or update a draft in `milyin/hermes-kanban-workflow` when the staged candidate has a shareable source diff against current upstream. Independent reviewers review the draft through the normal project workflow.
 - **Downstream** captures the installed source and managed runtime edits, then stages the local delta in a clean checkout at the current upstream commit. It keeps compatible changes and tries to combine independent text edits. Before installing a staged update involving local changes, Field Service requires the local behavior verifier even when Git applies every edit cleanly. Missing or failed verification appears on **Workflow → Profiles → Field Service** with the pinned revisions, affected paths, diagnostic, and snapshot ref. The managed updater rechecks the source, runtime edits, upstream, and permissions before switching the installation to the verified tree. Restart the gateway after active runs finish if the refresh calls for it.
 
-To change directions, rerun `.hermes-local/kanban-workflow/source/install.sh init` from the installation directory. Once the profile is installed, you can also set `upstream` and `downstream` to `true` or `false` in `.hermes-local/kanban-workflow/field-service.yaml`.
+To change directions, rerun `.hermes-local/kanban-workflow/source/scripts/workflow install init` from the installation directory. Once the profile is installed, you can also set `upstream` and `downstream` to `true` or `false` in `.hermes-local/kanban-workflow/field-service.yaml`.
 
 With a local behavior verifier installed, choose **Prepare with Field Service** to ask the model to adapt conflicting managed text files to the upstream version. Inspect the verified proposal and use a fresh **Pull** or **Push** preview to confirm the action under the configured direction. For changes that span files or need an operator decision, use the terminal procedure below. Field Service incidents stay on the installation's profile page.
 
@@ -366,7 +366,7 @@ keep_local:
 ---
 ```
 
-These files keep their local versions when upstream changes them. Field Service excludes the pinned differences and the installed branch's history from upstream PRs. Keep deployment settings and credentials outside the shared source tree. Any prose after the closing `---` remains the project prompt for the profile. Run `./update.sh` to commit a direct edit to this file and retry staging.
+These files keep their local versions when upstream changes them. Field Service excludes the pinned differences and the installed branch's history from upstream PRs. Keep deployment settings and credentials outside the shared source tree. Any prose after the closing `---` remains the project prompt for the profile. Run `./workflow update` to commit a direct edit to this file and retry staging.
 
 Shared workflow code is installed under `.hermes-local/kanban-workflow/code/`. Field Service captures changes there, including new shared helpers. Each installed managed skill is a complete directory under its Hermes profile. Add scripts, references, or assets inside the skill directory to carry them through updates. The capture excludes credentials, job state, project overrides, and generated bytecode.
 
@@ -378,7 +378,7 @@ Use the incident's upstream commit and snapshot ref. The snapshot refs in the ma
 
 Put a protected executable at `.hermes-local/kanban-workflow/field-service-verify`. The operator maintains this executable and gives it checks for the local behavior at issue. It runs with the staged checkout as its working directory and receives `HERMES_FIELD_SERVICE_LOCAL`, `HERMES_FIELD_SERVICE_CAPTURED`, and `HERMES_FIELD_SERVICE_UPSTREAM` as commit IDs. It must leave the checkout clean and exit zero only when all required behavior passes. A failing check should name the behavior it could not verify. Read `.hermes-local/kanban-workflow/field-service-verifier.log` on the deployment to see the last failure's exit status and up to 64 KiB of verifier output. The dashboard incident points to this private log.
 
-For terminal preparation after a Git conflict or a verification failure, clone the managed source into a separate checkout and check out the incident's exact upstream commit. Inspect the captured edits and the incoming implementation. Record which requirements upstream absorbs, which you adapt, and which you retain. Commit the shareable adaptations in that checkout and review the diff from the pinned upstream commit. Once authorized to apply, run `./update.sh --reconcile-from "$staging_checkout"` from the deployment directory. The updater verifies the committed candidate again in a clean stage, checks the incident's snapshot against the current installation, and reports when upstream has advanced. When upstream already provides every requirement, use its commit as the candidate. A matching source tree produces no draft.
+For terminal preparation after a Git conflict or a verification failure, clone the managed source into a separate checkout and check out the incident's exact upstream commit. Inspect the captured edits and the incoming implementation. Record which requirements upstream absorbs, which you adapt, and which you retain. Commit the shareable adaptations in that checkout and review the diff from the pinned upstream commit. Once authorized to apply, run `./workflow update --reconcile-from "$staging_checkout"` from the deployment directory. The updater verifies the committed candidate again in a clean stage, checks the incident's snapshot against the current installation, and reports when upstream has advanced. When upstream already provides every requirement, use its commit as the candidate. A matching source tree produces no draft.
 
 For independent regression verification, use a disposable checkout of the exact PR head. Fetch `main` and `refs/pull/129/head` over the normal configured Git route first so the two pinned replay commits are available locally. Run the fixture with the absolute path of the workflow venv interpreter.
 
@@ -458,7 +458,7 @@ jobs:
 
 In the project file, describe how to read the issue source, including its canonical links, current state, priority, discussion, and dependencies.
 
-Run `./setup.sh cron show` to print the project override, or the system defaults when there is no override. Run `./setup.sh cron edit` to open a temporary copy in `VISUAL` or `EDITOR`. When creating an override, the editor starts with an empty YAML mapping. Save and exit successfully to apply valid changes. Quit without changes or exit the editor with an error to cancel.
+Run `./workflow setup cron show` to print the project override, or the system defaults when there is no override. Run `./workflow setup cron edit` to open a temporary copy in `VISUAL` or `EDITOR`. When creating an override, the editor starts with an empty YAML mapping. Save and exit successfully to apply valid changes. Quit without changes or exit the editor with an error to cancel.
 
 The top-level `modes` mapping gives each mode its tool list. A project can add a mode with any name using lowercase letters, digits, underscores, and hyphens, starting with a letter. It can replace an inherited list by defining the same mode, remove one with `null` or `{}`, or clear them all with `modes: {}`. Use `toolset:kanban` for native board tools, `toolset:hermes_kanban_delivery` for card recovery and closeout, and `toolset:skills` with `hermes_project_memory` for project memory. Project guidance loads automatically. Hermes exposes other named groups through `toolset:NAME`. A mode with `[]` asks Hermes for an empty tool selection. Set `mode: null` or leave the mode unset for a new element to use the profile's default tool selection.
 
@@ -483,21 +483,21 @@ Run `bash "$HERMES_HOME/scripts/hermes-kanban-proxy.sh" --check` from the projec
 After authenticating, enable the full project gateway from the installation directory.
 
 ```sh
-./setup.sh service enable
-./setup.sh service status
+./workflow setup service enable
+./workflow setup service status
 ```
 
 This requires Linux with a running systemd user manager and Hermes with `gateway run --external-supervisor` support. The service uses the project's Hermes home and the executable and PATH selected when you enable it. Provide credentials through the project's Hermes configuration or the service environment. On a headless host, have the administrator enable lingering for the deployment user if the user manager needs to start at boot and stay up across logouts. The main Hermes gateway can stay stopped and disabled. A project installed alongside another project has its own gateway and service name.
 
 `status` returns success once the live project gateway owns a recent native heartbeat and successful scheduler tick. It reports separately when the gateway serves sessions only. A successful tick confirms the scheduler ran, and Hermes cron receipts show individual job results. Use `hermes -p default cron list` in the project shell to see the next run and job ID for each schedule.
 
-The service restarts the full gateway after an exit, including if Hermes briefly starts a sessions-only replacement for a chat. It retries after five seconds, with a limit of five starts in two minutes. Use `./setup.sh service status` and `journalctl --user -u UNIT` to investigate a failed service. After active work settles, use `./setup.sh service restart` to reload the gateway. A restart can interrupt project workers because they share the installation's lifetime. Use `./setup.sh service disable` to remove the unattended registration or `./setup.sh service run` for a guarded foreground gateway.
+The service restarts the full gateway after an exit, including if Hermes briefly starts a sessions-only replacement for a chat. It retries after five seconds, with a limit of five starts in two minutes. Use `./workflow setup service status` and `journalctl --user -u UNIT` to investigate a failed service. After active work settles, use `./workflow setup service restart` to reload the gateway. A restart can interrupt project workers because they share the installation's lifetime. Use `./workflow setup service disable` to remove the unattended registration or `./workflow setup service run` for a guarded foreground gateway.
 
 ### Directory removal
 
 The project gateway and the dashboard started by the project shell check the installation while running. They tolerate a path that goes away for less than five seconds and returns as the same directory. If the original directories stay missing, the guard force-stops the servers and their local descendants so Hermes shutdown cannot recreate the installation. Allow up to ten seconds on a responsive host. Files a process wrote before the guard detected deletion can remain. For an update that moves the installation for longer, stop the services before moving it and start them after restoring it.
 
-The gateway checks a per-registration file before starting, including on login or boot. A fresh install at the same path gets a new registration when you enable it. After direct deletion, the old systemd unit and enablement link can remain in the user configuration. They are inert because the required file is gone. There are no separate timers or watchers to retire. To remove an inert registration later, use `systemctl --user disable UNIT`, remove its generated unit file from `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`, and run `systemctl --user daemon-reload`. Use the project service name shown by `./setup.sh service status` before deletion.
+The gateway checks a per-registration file before starting, including on login or boot. A fresh install at the same path gets a new registration when you enable it. After direct deletion, the old systemd unit and enablement link can remain in the user configuration. They are inert because the required file is gone. There are no separate timers or watchers to retire. To remove an inert registration later, use `systemctl --user disable UNIT`, remove its generated unit file from `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`, and run `systemctl --user daemon-reload`. Use the project service name shown by `./workflow setup service status` before deletion.
 
 An interactive foreground run alone cannot restore scheduling after a logout or crash. A separate path unit would need its own lifetime and a way to reconcile a deletion that happened while it was offline. Linking a unit from the installation would leave a running process in place and may leave an enabled link pointing at a removed file. The project service uses a startup condition for offline deletion and a runtime guard for active deletion. [systemd-run](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html) · [Unit conditions and enablement](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html) · [Service restart limits](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html) · [Path activation](https://www.freedesktop.org/software/systemd/man/latest/systemd.path.html)
 
@@ -523,7 +523,7 @@ After editing general command declarations, rerun `install.sh init`. Setup remov
 Declare each exact terminal command under the profiles that use it in `command-approvals.yaml`. Keep the publishing instructions and the destination in your project workflow. Field Service compares declarations with local approvals after an upgrade and reports any missing profile or approval. It prints an operator command for each missing approval.
 
 ```sh
-./update.sh --approve-command='rsync -a ./reports/ docs.example.org:/srv/project-reports/'
+./workflow update --approve-command='rsync -a ./reports/ docs.example.org:/srv/project-reports/'
 ```
 
 This opts in to that exact command for its declared profiles on the deployment, including profiles installed later that declare the same command. Field Service preserves existing entries, verifies any change to the saved local allowlist, and reports remote access as unverified. A change to the literal command requires separate consent. Removing a local entry from a previously seen profile or a profile whose rule was applied by setup keeps it revoked on routine upgrades. Run the explicit opt-in again to restore it.
