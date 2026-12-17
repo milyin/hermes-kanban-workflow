@@ -1,5 +1,6 @@
 # Copyright (c) 2026
 
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -23,9 +24,8 @@ BINDING = ".hermes-local/kanban-workflow/workprompts-root"
 APP_KEY = ".hermes-local/kanban-workflow/credentials/github-app.pem"
 COPILOT_TOKEN = ".hermes-local/kanban-workflow/credentials/copilot-token"
 COPILOT_POLICY = "synthetic-managed-settings.json"
-COPILOT_BINDING = ".hermes-local/kanban-workflow/copilot-policy-root"
 COPILOT_ACTION = "Managed Copilot setup (recheck/defer): "
-COPILOT_MODE = "Copilot mode for reviewer (sandboxed/host) [sandboxed]: "
+COPILOT_TOKEN_PROMPT = "GitHub Copilot token (hidden, Enter to skip): "
 DEVELOPER_EFFORT = "Reasoning effort for the developer card worker"
 REVIEWER_EFFORT = "Reasoning effort for the reviewer card worker"
 WORKER = "reviewer/worker.yaml"
@@ -144,6 +144,7 @@ else:
 """
 
 INSTALL_DRIVER = """
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -166,20 +167,10 @@ def prepare_board(root):
     record("board", [])
     return "default"
 
-def preflight_copilot(model, *, policy, private_paths, environment, token, host_mode, require_policy_binding, effort=None):
-    record("copilot", [model, *(["host"] if host_mode else []), *([effort] if effort else [])])
+def preflight_copilot(model, *, policy, private_paths, environment, token, effort=None):
+    record("copilot", [model, *([effort] if effort else [])])
     print("Synthetic managed Copilot check started.", flush=True)
     failure = os.environ.get("TRANSCRIPT_FAILURE")
-    if host_mode:
-        assert require_policy_binding
-        copilot_runner.MANAGED_SETTINGS = Path(environment["HERMES_HOME"]).parent / "device/managed-settings.json"
-        # System policy paths are synthetic. Binding type, permissions and contents use real checks.
-        copilot_runner.require_admin_path = lambda path, **_kwargs: path.stat()
-        directory = copilot_runner.project_policy_directory(
-            host_mode, home=Path(environment["HERMES_HOME"]), required=require_policy_binding)
-        assert copilot_runner.admin_settings(directory / "managed-settings.json") == {"sandbox": {"enabled": False}}
-        if failure == "copilot-host-auth":
-            raise copilot_runner.WorkflowError("Synthetic host-mode authentication failed")
     if failure in {"copilot-credential", "copilot-policy"}:
         # Exercise the runner's prerequisite diagnostics without launching a model or reading host policy.
         assert shutil.which("copilot", path=environment["PATH"])
@@ -187,7 +178,10 @@ def preflight_copilot(model, *, policy, private_paths, environment, token, host_
         policy_path = Path(environment["HERMES_HOME"]).parent / "synthetic-managed-settings.json"
         copilot_runner.check_cli(environment, token, native_sandbox=True, network_enabled=False,
                                  sandbox_policy_path=policy_path)
-    assert token == "synthetic-transcript-credential"
+    if expected := os.environ.get("TRANSCRIPT_TOKEN_SHA256"):
+        assert sha256(token.encode()).hexdigest() == expected
+    else:
+        assert token == "synthetic-transcript-credential"
     if failure == "copilot":
         raise copilot_runner.WorkflowError("Synthetic Copilot preflight failed")
 
@@ -464,7 +458,7 @@ class InstallationTranscriptTest(unittest.TestCase):
 
     def test_customize_a_codex_developer_and_copilot_reviewer(self):
         status, transcript = self.guided_local(
-            [*CUSTOM_SETTINGS, ("Model for the reviewer card worker", ""), (REVIEWER_EFFORT, ""), (COPILOT_MODE, "")])
+            [*CUSTOM_SETTINGS, ("Model for the reviewer card worker", ""), (REVIEWER_EFFORT, "")])
         self.assertEqual(0, status, transcript)
         self.assert_concise(transcript, limit=8250)
         self.assert_in_order(
@@ -473,7 +467,7 @@ class InstallationTranscriptTest(unittest.TestCase):
             "Selected model and worker settings", "Hermes profile models (provider / model)",
             "developer — openai-codex / fixture-hermes-developer", "reviewer — openai-codex / gpt-6.2-sol",
             "Named card workers (CLI / effective model)",
-            "developer — codex / fixture-developer-worker", "reviewer — copilot / auto (sandboxed)",
+            "developer — codex / fixture-developer-worker", "reviewer — copilot / auto",
             "Managed Copilot requires GitHub Copilot CLI", "administrator-managed policy",
             "Copilot uses a separate login", "COPILOT_GITHUB_TOKEN",
             "Synthetic managed Copilot check started.", "Copilot preflight passed",
@@ -482,7 +476,7 @@ class InstallationTranscriptTest(unittest.TestCase):
         self.assertEqual(1, transcript.count(MODEL_REVIEW))
         checkout = self.root / PROJECT
         self.assertEqual("model: fixture-developer-worker\n", (checkout / "developer/worker.yaml").read_text())
-        self.assertEqual("agent: copilot\nhost_mode: false\n", (checkout / "reviewer/worker.yaml").read_text())
+        self.assertEqual("agent: copilot\n", (checkout / "reviewer/worker.yaml").read_text())
         self.assertEqual(["copilot", ["auto"]], self.calls()[-2])
         stage, args = self.calls()[-1]
         self.assertEqual("workflow", stage)
@@ -520,7 +514,7 @@ class InstallationTranscriptTest(unittest.TestCase):
         status, transcript = self.guided_local([
             *GUIDED_SETUP, *CUSTOM_MODELS, *CUSTOM_WORKERS[:-2], (DEVELOPER_EFFORT, "custom-effort"),
             ("Card worker for reviewer", "copilot"), ("Model for the reviewer card worker", "fusion"),
-            ("Fusion routing tier for the reviewer card worker", "max"), (COPILOT_MODE, ""),
+            ("Fusion routing tier for the reviewer card worker", "max"),
             (COPILOT_ACTION, "defer"),
         ], failure="copilot")
         self.assertEqual(0, status, transcript)
@@ -640,7 +634,7 @@ class InstallationTranscriptTest(unittest.TestCase):
             return "recheck"
 
         answers = [*CUSTOM_SETTINGS, ("Model for the reviewer card worker", "fixture-copilot-model"),
-                   (REVIEWER_EFFORT, ""), (COPILOT_MODE, "sandboxed"),
+                   (REVIEWER_EFFORT, ""), (COPILOT_TOKEN_PROMPT, ""),
                    (COPILOT_ACTION, recheck_after_credential), (COPILOT_ACTION, recheck_after_policy)]
         status, transcript = self.guided_local(answers, failure="copilot-credential")
         self.assertEqual(0, status, transcript)
@@ -652,13 +646,13 @@ class InstallationTranscriptTest(unittest.TestCase):
                          [call for call in self.calls() if call[0] == "copilot"])
         self.assertFalse((self.root / PENDING_WORKERS).exists())
         self.assertEqual("model: fixture-developer-worker\n", (self.root / PROJECT / "developer/worker.yaml").read_text())
-        self.assertEqual("agent: copilot\nhost_mode: false\nmodel: fixture-copilot-model\n",
+        self.assertEqual("agent: copilot\nmodel: fixture-copilot-model\n",
                          (self.root / PROJECT / WORKER).read_text())
 
     def test_guided_copilot_defers_the_mixed_pair_and_resumes_it_after_setup(self):
         self.env.pop("COPILOT_GITHUB_TOKEN")
         answers = [*CUSTOM_SETTINGS, ("Model for the reviewer card worker", "fixture-copilot-model"),
-                   (REVIEWER_EFFORT, ""), (COPILOT_MODE, ""),
+                   (REVIEWER_EFFORT, ""), (COPILOT_TOKEN_PROMPT, ""),
                    (COPILOT_ACTION, "defer")]
         status, deferred = self.guided_local(answers, failure="copilot-credential")
         self.assertEqual(0, status, deferred)
@@ -698,58 +692,55 @@ class InstallationTranscriptTest(unittest.TestCase):
         self.assertEqual("agent: copilot\nmodel: fixture-copilot-model\n", (checkout / WORKER).read_text())
         self.assertFalse(pending.exists())
 
-    def test_guided_host_worker_requires_local_policy_and_keeps_its_mode_on_resume(self):
+    def test_guided_token_entry_is_hidden_and_stored_only_in_the_runtime_file(self):
+        self.env.pop("COPILOT_GITHUB_TOKEN")
+        supplied = "fixture-guided-credential-safety-value"
+        self.env["TRANSCRIPT_TOKEN_SHA256"] = sha256(supplied.encode()).hexdigest()
+        history = self.area / "shell-history"
+        self.env["HISTFILE"] = str(history)
+        answers = [*CUSTOM_SETTINGS, ("Model for the reviewer card worker", ""), (REVIEWER_EFFORT, ""),
+                   (COPILOT_TOKEN_PROMPT, supplied)]
+        status, transcript = self.guided_local(answers)
+        self.assertEqual(0, status, transcript)
+        self.assert_in_order(transcript, "Copilot Requests under Account permissions", COPILOT_TOKEN_PROMPT,
+                             "Copilot preflight passed")
+        self.assertNotIn(supplied, transcript)
+        self.assertNotIn(supplied, json.dumps(self.calls()))
+        self.assertFalse(history.exists())
+        token = self.root / COPILOT_TOKEN
+        self.assertEqual(0o600, token.stat().st_mode & 0o777)
+        self.assertEqual(0o700, token.parent.stat().st_mode & 0o777)
+        self.assertEqual(supplied + "\n", token.read_text())
+        self.assertFalse((self.root / PENDING_WORKERS).exists())
+        checkout = self.root / PROJECT
+        self.assertEqual("agent: copilot\n", (checkout / WORKER).read_text())
+        for file in self.root.rglob("*"):
+            if file.is_file() and not file.is_symlink() and file != token and ".git" not in file.parts:
+                self.assertNotIn(supplied.encode(), file.read_bytes(), str(file))
+
+    def test_repeat_setup_preflights_legacy_pending_choice_using_the_sandbox(self):
+        status, transcript = self.unattended("--workflow-repo", "")
+        self.assertEqual(0, status, transcript)
         project = self.root / PROJECT
-        binding = self.root / COPILOT_BINDING
-        policy_root = self.area / "host policy"
-        policy = policy_root / "host/managed-settings.json"
-        policy.parent.mkdir(parents=True)
-        policy.write_text('{"sandbox":{"enabled":false}}')
-        device = self.root / "device/managed-settings.json"
-        device.parent.mkdir(parents=True)
-        second_binding = self.area / "second deployment" / COPILOT_BINDING
-        second_binding.parent.mkdir(parents=True)
-        second_binding.write_text("/example/second-deployment-policy\n")
-        original_second_binding = second_binding.read_bytes()
+        worker = project / WORKER
+        worker.write_text("agent: copilot\nmodel: previous-model\nhost_mode: true\nprompt: Keep this guidance\n")
+        original = worker.read_bytes()
 
-        def recheck_after_invalid_binding():
-            binding.write_text("relative-policy-path\n")
-            return "recheck"
+        status, repeat = self.unattended(installer=True)
+        self.assertEqual(0, status, repeat)
+        self.assertIn("reviewer has a retired Copilot setting", repeat)
+        self.assertEqual(original, worker.read_bytes())
+        self.assertFalse(any(stage == "copilot" for stage, _ in self.calls()))
 
-        def recheck_after_corrected_binding():
-            binding.write_text(f"{policy_root}\n")
-            return "recheck"
-
-        answers = [*GUIDED_SETUP, *CUSTOM_MODELS,
-                   ("Default Codex model for named workers", ""), ("Card worker for developer", ""),
-                   ("Model for the developer card worker", ""), (DEVELOPER_EFFORT, ""), ("Card worker for reviewer", "copilot"),
-                   ("Model for the reviewer card worker", ""), (REVIEWER_EFFORT, ""), (COPILOT_MODE, "host"),
-                   (COPILOT_ACTION, recheck_after_invalid_binding), (COPILOT_ACTION, recheck_after_corrected_binding),
-                   (COPILOT_ACTION, "defer")]
-        status, deferred = self.guided_local(answers, failure="copilot-host-auth")
-        self.assertEqual(0, status, deferred)
-        self.assert_in_order(deferred, "gateway user's host permissions", COPILOT_MODE,
-                             "reviewer — copilot / auto (host mode)", str(binding), "host/managed-settings.json",
-                             "Configure the deployment Copilot policy binding", COPILOT_ACTION,
-                             "Copilot policy root must be a canonical absolute path", COPILOT_ACTION,
-                             "Synthetic host-mode authentication failed", "Deferred worker preset changes")
-        self.assertNotIn(SECRET, deferred)
-        self.assertFalse(device.exists())
-        self.assertFalse((project / WORKER).exists())
-        self.assertFalse((project / "developer/worker.yaml").exists())
         pending = self.root / PENDING_WORKERS
-        self.assertTrue(json.loads(pending.read_text())["reviewer"][3])
-
+        pending.write_text(json.dumps({"reviewer": ["copilot", "fusion", sha256(original).hexdigest(), True, "max"]}))
         status, resumed = self.unattended(installer=True)
         self.assertEqual(0, status, resumed)
-        self.assert_in_order(resumed, "Resuming pending worker choices", "Copilot preflight passed", "Project initialized.")
-        self.assertEqual([["copilot", ["auto", "host"]]] * 4, [call for call in self.calls() if call[0] == "copilot"])
-        self.assertEqual("agent: copilot\nhost_mode: true\n", (project / WORKER).read_text())
-        self.assertFalse((project / "developer/worker.yaml").exists())
+        self.assert_in_order(resumed, "Pending Copilot choices for reviewer now use the native sandbox",
+                             "Resuming pending worker choices", "Copilot preflight passed")
+        self.assertEqual([["copilot", ["fusion", "max"]]], [call for call in self.calls() if call[0] == "copilot"])
+        self.assertEqual("agent: copilot\nmodel: fusion\nprompt: Keep this guidance\neffort: max\n", worker.read_text())
         self.assertFalse(pending.exists())
-        self.assertFalse(device.exists())
-        self.assertEqual(f"{policy_root}\n", binding.read_text())
-        self.assertEqual(original_second_binding, second_binding.read_bytes())
 
     def test_guided_deferral_preserves_an_existing_preset_and_refuses_to_replace_later_edits(self):
         status, transcript = self.unattended("--workflow-repo", "")
@@ -990,7 +981,7 @@ class InstallationTranscriptTest(unittest.TestCase):
                 remaining = [
                     *GUIDED_SETUP[3:], *CUSTOM_MODELS, ("Hermes model for the field_service profile", ""),
                     *CUSTOM_WORKERS, ("Model for the reviewer card worker (blank inherits auto)", "synthetic-model"),
-                    (REVIEWER_EFFORT, ""), (COPILOT_MODE, ""),
+                    (REVIEWER_EFFORT, ""),
                 ]
                 consent = [(PUBLICATION_PROMPT, "yes")] if remote else []
                 guided = [

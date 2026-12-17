@@ -34,23 +34,6 @@ LOGIN_TOKEN = "COPILOT_GITHUB_TOKEN"
 TOKEN_PATH = PROJECT_KEY.with_name("copilot-token")
 POLICY_BINDING = Path("kanban-workflow/copilot-policy-root")
 MANAGED_SETTINGS = Path("/etc/github-copilot/managed-settings.json")
-HOST_SETTINGS = MANAGED_SETTINGS.with_name("hermes-host-settings.json")
-HOST_LAUNCH = """
-/usr/bin/mount --bind "$1" "$2"
-/usr/bin/mount -t tmpfs -o ro,nosuid,nodev,noexec,mode=0555 tmpfs /proc
-shift 2
-while [ "$1" != "--" ]; do
-    if [ -d "$1" ]; then
-        /usr/bin/mount -t tmpfs -o ro,nosuid,nodev,noexec,mode=0555 tmpfs "$1"
-    else
-        /usr/bin/mount --bind /dev/null "$1"
-    fi
-    shift
-done
-shift
-exec /usr/bin/setpriv --reuid "$SUDO_UID" --regid "$SUDO_GID" --init-groups \
-    --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all -- "$@"
-"""
 SANDBOX_POLICY_LAUNCH = (
     '/usr/bin/mount --bind "$1" "$2"; shift 2; '
     'exec /usr/bin/setpriv --reuid "$SUDO_UID" --regid "$SUDO_GID" --init-groups '
@@ -146,15 +129,13 @@ def copilot_token(home, environment):
     return token
 
 
-def project_policy_directory(host_mode, *, home=None, required=False):
+def project_policy_directory(*, home=None):
     from kanban import hermes_home
 
     binding = (hermes_home() if home is None else home) / POLICY_BINDING
     try:
         binding.lstat()
-    except FileNotFoundError as error:
-        if required:
-            raise WorkflowError(f"Configure the deployment Copilot policy binding at {binding} for host mode") from error
+    except FileNotFoundError:
         return None
     except OSError as error:
         raise WorkflowError(f"Cannot inspect Copilot policy binding at {binding}: {error}") from error
@@ -173,7 +154,7 @@ def project_policy_directory(host_mode, *, home=None, required=False):
         root = Path(contents.strip())
         if len(contents) > 4096 or not root.is_absolute() or root.resolve() != root:
             raise ValueError("Copilot policy root must be a canonical absolute path")
-        directory = root / ("host" if host_mode else "sandbox")
+        directory = root / "sandbox"
         require_admin_path(directory, directory=True)
         require_admin_path(MANAGED_SETTINGS.parent, directory=True)
         if set(directory.iterdir()) != {directory / MANAGED_SETTINGS.name}:
@@ -181,33 +162,6 @@ def project_policy_directory(host_mode, *, home=None, required=False):
     except (OSError, ValueError, RuntimeError) as error:
         raise WorkflowError(f"Invalid deployment Copilot policy binding at {binding}: {error}") from error
     return directory
-
-
-def host_copilot_command(command, env, private_paths=(), *, policy_directory=None):
-    if sys.platform != "linux" or os.getuid() == 0:
-        raise WorkflowError("Copilot host mode requires a non-root gateway user on Linux")
-    policy_path = HOST_SETTINGS if policy_directory is None else policy_directory / MANAGED_SETTINGS.name
-    try:
-        # Validate the target even when its policy settings differ at another site.
-        if policy_directory is None:
-            admin_settings(MANAGED_SETTINGS)
-        settings = admin_settings(policy_path)
-        if (not isinstance(settings, dict) or set(settings) != {"sandbox"}
-                or not isinstance(settings["sandbox"], dict) or set(settings["sandbox"]) != {"enabled"}
-                or settings["sandbox"]["enabled"] is not False):
-            raise ValueError("Expected sandbox.enabled set to false in the alternate policy")
-    except (OSError, ValueError, WorkflowError) as error:
-        raise WorkflowError(f"Copilot host mode requires the administrator's alternate policy at {policy_path}: {error}") from error
-    # Hide deployment secrets and state before running tools with host-user permissions.
-    hidden = []
-    for path in sorted({path.resolve() for path in private_paths if path.exists()}):
-        if not any(path.is_relative_to(parent) for parent in hidden):
-            hidden.append(path)
-    source, target = ((HOST_SETTINGS, MANAGED_SETTINGS) if policy_directory is None
-                      else (policy_directory, MANAGED_SETTINGS.parent))
-    return ["/usr/bin/sudo", "-n", "--preserve-env=" + ",".join(sorted(env)),
-            "/usr/bin/unshare", "--mount", "--propagation", "private", "/bin/sh", "-eu", "-c",
-            HOST_LAUNCH, "sh", str(source), str(target), *map(str, hidden), "--", *command]
 
 
 def sandbox_policy_command(command, env, directory):
@@ -312,7 +266,7 @@ def isolated_environment(environment, *, github):
             github and key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
 
 
-def copilot_host_response(raw):
+def copilot_event_response(raw):
     """Read the assistant's final message from the CLI's JSON events."""
     content = None
     try:
@@ -325,13 +279,13 @@ def copilot_host_response(raw):
                 if not data.get("toolRequests"):
                     content = data.get("content")
     except (ValueError, KeyError, TypeError, AttributeError) as error:
-        raise WorkflowError("GitHub Copilot CLI returned invalid host-mode event output") from error
+        raise WorkflowError("GitHub Copilot CLI returned invalid JSON event output") from error
     if not isinstance(content, str) or not content.strip():
-        raise WorkflowError("GitHub Copilot CLI returned no final host-mode assistant message")
+        raise WorkflowError("GitHub Copilot CLI returned no final assistant message in its events")
     return content.strip()
 
 
-def require_unsafe_host_mode():
+def require_unsafe_allowed():
     try:
         settings = json.loads(MANAGED_SETTINGS.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -485,13 +439,12 @@ def stop_copilot(process):
         signal_group(process.pid, signal.SIGKILL)
 
 
-def copilot_session_path(session_id, host_mode, session_root):
-    root = Path("/tmp") if host_mode else session_root.resolve()
-    return root / f"copilot-{session_id.hex}"
+def copilot_session_path(session_id, session_root):
+    return session_root.resolve() / f"copilot-{session_id.hex}"
 
 
-def discard_copilot_session(session_id, host_mode, session_root):
-    private = copilot_session_path(UUID(session_id), host_mode, session_root)
+def discard_copilot_session(session_id, session_root):
+    private = copilot_session_path(UUID(session_id), session_root)
     try:
         info = private.lstat()
     except FileNotFoundError:
@@ -604,22 +557,19 @@ def copilot_command(model, effort, native_sandbox):
     return command
 
 
-def policy_command(command, env, host_mode, private_paths, policy_directory):
-    if host_mode:
-        options = {"policy_directory": policy_directory} if policy_directory is not None else {}
-        return host_copilot_command(command, env, private_paths, **options)
+def policy_command(command, env, policy_directory):
     if policy_directory is not None:
         return sandbox_policy_command(command, env, policy_directory)
     return command
 
 
 def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
-                role, host_mode=False, effort=None, on_launch=None, continuation=None, save_correction=None,
+                role, effort=None, on_launch=None, continuation=None, save_correction=None,
                 save_corrected_response=None, session_root=None, session_id=None, history=None,
                 budget=None, resume_saved=False):
     return _run_copilot(workspace, instruction, model, run_dir, lease, policy=policy, private_paths=private_paths,
                         environment=environment, token=token, schema=result_schema(role),
-                        host_mode=host_mode, role=role, effort=effort, on_launch=on_launch,
+                        role=role, effort=effort, on_launch=on_launch,
                         continuation=continuation, save_correction=save_correction,
                         save_corrected_response=save_corrected_response, session_root=session_root,
                         session_id=session_id, history=history, resume_saved=resume_saved,
@@ -627,20 +577,17 @@ def run_copilot(workspace, instruction, model, run_dir, lease, *, policy, privat
 
 
 def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, private_paths, environment, token,
-                 schema, budget, host_mode, role=None, effort=None, on_launch=None, wait_for_startup=False,
+                 schema, budget, role=None, effort=None, on_launch=None, wait_for_startup=False,
                  continuation=None, save_correction=None, save_corrected_response=None, session_root=None,
-                 session_id=None, history=None, resume_saved=False, policy_home=None, require_policy_binding=False,
+                 session_id=None, history=None, resume_saved=False, policy_home=None,
                  verify_selection=False):
     unsafe = policy is None
-    native_sandbox = not unsafe and not host_mode
-    policy_directory = None if unsafe else project_policy_directory(
-        host_mode, home=policy_home, required=require_policy_binding)
+    native_sandbox = not unsafe
+    policy_directory = None if unsafe else project_policy_directory(home=policy_home)
     if unsafe:
-        require_unsafe_host_mode()
-    # Hermes can put both the run directory and TMPDIR under masked deployment paths.
-    # Use Linux's system temporary directory for the host-mode CLI home.
+        require_unsafe_allowed()
     session_id = UUID(continuation["session_id"]) if continuation is not None else session_id or uuid4()
-    private = copilot_session_path(session_id, host_mode, session_root or run_dir)
+    private = copilot_session_path(session_id, session_root or run_dir)
     retained = continuation is not None and not resume_saved
     with ExitStack() as cleanup:
         if not retained:
@@ -707,7 +654,7 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                     elif native_sandbox:
                         require_managed_sandbox(sandbox_policy_path)
                     launch = policy_command([binary, *command, *options, "--prompt", message],
-                                            turn_env, host_mode, private_paths, policy_directory)
+                                            turn_env, policy_directory)
                     process = running.enter_context(subprocess.Popen(
                         launch, cwd=cwd, env=turn_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE, start_new_session=True, pass_fds=(lease.fileno(),),
@@ -739,7 +686,7 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
             if SANDBOX_ERROR.search(diagnostics) or process.returncode and SANDBOX_ERROR.search(combined):
                 raise WorkflowError(f"GitHub Copilot CLI could not establish managed isolation. See {log}")
             if process.returncode:
-                if (host_mode or policy_directory is not None) and re.search(
+                if policy_directory is not None and re.search(
                         r"(?m)^(sudo|unshare|mount|setpriv):", diagnostics):
                     raise WorkflowError("Copilot mount launch failed. Check noninteractive sudo, the private mount namespace "
                                         f"and privilege drop. See {log}")
@@ -748,7 +695,7 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                 raise WorkflowError(f"GitHub Copilot CLI exited with status {process.returncode}. See {log}")
             if verify_selection:
                 verify_copilot_selection(read_history(events, session_id), model, effort)
-            output = raw if native_sandbox else copilot_host_response(raw)
+            output = raw if native_sandbox else copilot_event_response(raw)
             return redact_result(output, secrets_to_redact)
 
         def preserve_correction(pending):
@@ -775,7 +722,7 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                 retain_history(config, session_id, history, env)
 
 
-def resume_copilot(workspace, model, run_dir, lease, *, policy, private_paths, environment, token, host_mode,
+def resume_copilot(workspace, model, run_dir, lease, *, policy, private_paths, environment, token,
                    effort, session_id, history, on_join):
     saved = read_history(history, session_id)
     if saved is None:
@@ -783,11 +730,11 @@ def resume_copilot(workspace, model, run_dir, lease, *, policy, private_paths, e
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise WorkflowError("Copilot takeover requires an interactive terminal")
     unsafe = policy is None
-    native_sandbox = not unsafe and not host_mode
-    policy_directory = None if unsafe else project_policy_directory(host_mode)
+    native_sandbox = not unsafe
+    policy_directory = None if unsafe else project_policy_directory()
     if unsafe:
-        require_unsafe_host_mode()
-    with tempfile.TemporaryDirectory(prefix="copilot-operator-", dir="/tmp" if host_mode else run_dir) as temporary:
+        require_unsafe_allowed()
+    with tempfile.TemporaryDirectory(prefix="copilot-operator-", dir=run_dir) as temporary:
         cwd, config, env, probe_env, sandbox_policy_path = prepare_copilot_home(
             Path(temporary).resolve(), workspace, policy, private_paths, environment, token,
             native_sandbox, policy_directory, interactive=True)
@@ -805,7 +752,7 @@ def resume_copilot(workspace, model, run_dir, lease, *, policy, private_paths, e
                                            sandbox_policy_path=sandbox_policy_path)
                         command = [binary, *copilot_command(model, effort, native_sandbox),
                                    f"--resume={session_id}", "--mode=interactive", "--allow-tool=shell"]
-                        command = policy_command(command, env, host_mode, private_paths, policy_directory)
+                        command = policy_command(command, env, policy_directory)
                         on_join()
                         print(f"Copilot workspace {workspace}. Use it as the shell working directory. "
                               "Record decisions in the linked issue or PR and requeue the card after exit.", flush=True)
@@ -861,13 +808,11 @@ def verify_copilot_selection(history, model, effort):
                             "Check the account's model access and supported levels.")
 
 
-def preflight_copilot(model, *, policy, private_paths, environment, token, host_mode=False,
-                      require_policy_binding=False, effort=None):
-    """Check a model request and a shell invocation in the selected managed mode."""
+def preflight_copilot(model, *, policy, private_paths, environment, token, effort=None):
+    """Check a model request and a shell invocation under the managed sandbox policy."""
     require_copilot_token(token)
     home = environment.get("HERMES_KANBAN_HOME")
-    # Host mode masks deployment paths, which can include the inherited TMPDIR.
-    with tempfile.TemporaryDirectory(prefix="hermes-copilot-check-", dir="/tmp" if host_mode else None) as directory:
+    with tempfile.TemporaryDirectory(prefix="hermes-copilot-check-") as directory:
         run_dir = Path(directory).resolve()
         workspace = run_dir / "workspace"
         workspace.mkdir()
@@ -877,8 +822,7 @@ def preflight_copilot(model, *, policy, private_paths, environment, token, host_
         instruction = (
             'Use the shell tool to run exactly this command: '
             'test -z "${COPILOT_GITHUB_TOKEN+x}" && '
-            + ('test "$(id -u)" -ne 0 && test ! -e /proc/self/environ && ' if host_mode else '')
-            + f"cat -- {shlex.quote(str(challenge_path))}\n"
+            f"cat -- {shlex.quote(str(challenge_path))}\n"
             'Return the command output as the value of "challenge" in your JSON response.'
         )
         schema = {"type": "object", "properties": {"challenge": {"type": "string"}},
@@ -889,8 +833,8 @@ def preflight_copilot(model, *, policy, private_paths, environment, token, host_
                 raw = _run_copilot(workspace, instruction, model, run_dir, lease, policy=policy,
                                    private_paths=private_paths, environment=isolated_environment(environment, github=False),
                                    token=token, schema=schema, budget=WorkerBudget(90, 90),
-                                   host_mode=host_mode, effort=effort, wait_for_startup=True, policy_home=Path(home) if home else None,
-                                   require_policy_binding=require_policy_binding, verify_selection=effort is not None)
+                                   effort=effort, wait_for_startup=True, policy_home=Path(home) if home else None,
+                                   verify_selection=effort is not None)
             except WorkflowError as error:
                 # Setup removes its temporary diagnostics, so avoid references to that log.
                 message = str(error).removesuffix(f" See {run_dir / 'copilot.log'}")

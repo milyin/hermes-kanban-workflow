@@ -45,7 +45,7 @@ from worker_contract import (ResultFormatFailure, WorkerBudget, WorkerDeadline, 
                              long_running_threshold, parse_result, replace_card_links, result_schema, worker_limits)
 from worker_progress import ProcessActivity, TurnProgress
 from worker_sandbox import DEFAULT_POLICY, PRIVATE_PATHS, launch_configuration
-from worker_settings import approved_unsafe, launch_options, read_worker, worker_launch
+from worker_settings import LEGACY_COPILOT_MODE, approved_unsafe, launch_options, read_worker, worker_launch
 from workprompts import recorded_repository
 
 
@@ -114,11 +114,11 @@ def worker_preset(args, role, overrides=None, settings=None):
     home = hermes_home()
     if settings is None:
         settings = profile_worker_settings(home, args.worker)
-    agent, model, extra_prompt, host_mode = worker_launch(home, settings, overrides)
+    agent, model, extra_prompt = worker_launch(home, settings, overrides)
     prompt = "\n".join(path.read_text() for path in worker_prompt_paths(role))
     if extra_prompt:
         prompt += "\n\n" + extra_prompt
-    return agent, model, prompt, host_mode
+    return agent, model, prompt
 
 
 def private_paths(args):
@@ -361,8 +361,9 @@ def retire_review_checkpoint(directory, path, checkpoint, *, copilot=None):
     if copilot is None:
         copilot = load(directory / COPILOT_RUN, {})
     if "pending" in checkpoint and checkpoint.get("agent", "copilot" if copilot else "codex") == "copilot":
-        discard_copilot_session(checkpoint["session_id"], checkpoint.get("host_mode", copilot.get("host_mode", False)),
-                                directory)
+        # Older corrections kept the private CLI home under the system temporary directory.
+        legacy = checkpoint.get(LEGACY_COPILOT_MODE, copilot.get(LEGACY_COPILOT_MODE, False))
+        discard_copilot_session(checkpoint["session_id"], Path("/tmp") if legacy else directory)
     if thread := saved_thread(directory):
         # Leave the old transcript viewable while admission may defer its replacement.
         save(directory / "thread.json", {**thread, "superseded_for_review": True})
@@ -486,7 +487,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
     home = hermes_home()
     checkout = recorded_repository(home)
     settings = read_worker(checkout, args.worker)
-    agent, model, prompt, host_mode = worker_preset(args, role, overrides, settings)
+    agent, model, prompt = worker_preset(args, role, overrides, settings)
     report_progress = progress_recorder(run_dir, args.run_id, agent)
     check_stop = partial(check_worker_stop, run_dir)
     try:
@@ -494,7 +495,6 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
     except ValueError as error:
         raise WorkflowError(str(error)) from error
     thread = saved_thread(directory) if agent == "codex" and not restarting else None
-    host_mode = host_mode and not unsafe
     sandbox, use_app, repository = worker_access(home, unsafe, links,
                                                 require_app=bool(thread and thread.get("github_app_required")))
     environment = dict(os.environ) if unsafe else codex_env(workspace, managed=True, named_worker=True)
@@ -546,6 +546,9 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
             continuation = None
             report_path.unlink(missing_ok=True)
             prior_report = {}
+        if (continuation or {}).get(LEGACY_COPILOT_MODE):
+            raise WorkflowError("The pending Copilot correction used a retired protection setting. "
+                                "Inspect its saved work before starting a fresh dispatch.")
         completed = continuation is not None and "response" in continuation
         original_links = links
         if completed:
@@ -559,14 +562,15 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                        f"\n\n{report_instructions(report, role, reviewed, stacked=stacked)}")
         if issue_reports:
             instruction += "\n\nImplementation reports:\n" + "\n".join(ref["url"] for ref in issue_reports)
-        context = sha256(json.dumps([agent, model, effort, host_mode, sandbox, str(workspace), instruction, reviewed],
+        # Preserve the context digest for saved corrections and watchdog receipts using the current policy.
+        context = sha256(json.dumps([agent, model, effort, False, sandbox, str(workspace), instruction, reviewed],
                                     sort_keys=True).encode()).hexdigest()
         if continuation is not None and (continuation["context"] != context or restarting):
             raise WorkflowError("Worker settings or task inputs changed while a result correction was pending")
 
         def save_correction(state):
             save(correction_path, {**state, "context": context, "implementation_run_id": implementation_run_id,
-                                   "agent": agent, "host_mode": host_mode})
+                                   "agent": agent})
 
         def save_corrected_response(response):
             check_stop()
@@ -605,7 +609,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         if completed:
             if agent == "copilot":
                 previous = load(directory / COPILOT_RUN, {})
-                save(directory / COPILOT_RUN, {**previous, "run_id": args.run_id, "host_mode": host_mode})
+                save(directory / COPILOT_RUN, {**previous, "run_id": args.run_id})
         else:
             recovering = resumable_checkpoint(checkpoint, recovery_context, workspace, restarting)
             if checkpoint and not restarting and (
@@ -634,7 +638,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                     history.unlink(missing_ok=True)
                 save(directory / COPILOT_RUN, {
                     "run_id": args.run_id, "role": role, "session_id": str(session_id),
-                    "workspace": workspace_identity(workspace), "policy": sandbox, "host_mode": host_mode,
+                    "workspace": workspace_identity(workspace), "policy": sandbox,
                     "model": model, "effort": effort, "github_app_required": use_app, "repository": repository,
                 })
 
@@ -665,7 +669,7 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
                     result, raw = run_copilot(workspace, instruction, model, run_dir, lease, policy=sandbox,
                                              private_paths=copilot_private_paths(args, home, sandbox),
                                              environment=env, token=copilot_token(home, os.environ),
-                                             role=role, host_mode=host_mode, effort=effort,
+                                             role=role, effort=effort,
                                              on_launch=record_copilot_run, continuation=continuation,
                                              save_correction=save_correction, save_corrected_response=save_corrected_response,
                                              session_root=directory, session_id=session_id, history=history,
@@ -1281,6 +1285,9 @@ def record_copilot_takeover(args, run_id):
 def take_copilot(args, directory, saved, lease):
     if os.environ.get("HERMES_KANBAN_TASK") or os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT"):
         raise WorkflowError("Take over a Copilot session from the project host")
+    if saved.get(LEGACY_COPILOT_MODE):
+        raise WorkflowError("This Copilot session used a retired protection setting. "
+                            "Takeover requires a new managed dispatch.")
     if "session_id" not in saved:
         raise WorkflowError("This worker has no saved Copilot conversation. Takeover requires a new managed dispatch.")
     role = saved["role"]
@@ -1305,12 +1312,11 @@ def take_copilot(args, directory, saved, lease):
     overrides = read_card_settings(args).get(role, {})
     checkout = recorded_repository(home)
     settings = read_worker(checkout, args.worker)
-    agent, _, _, host_mode = worker_launch(home, settings, overrides)
+    agent, _, _ = worker_launch(home, settings, overrides)
     _, unsafe = launch_options(home, checkout, args.worker, settings, overrides)
-    host_mode = host_mode and not unsafe
     links = card_links(show["task"].get("body"))
     policy, use_app, repository = worker_access(home, unsafe, links, require_app=saved["github_app_required"])
-    if agent != "copilot" or (policy, host_mode) != (saved["policy"], saved["host_mode"]):
+    if agent != "copilot" or policy != saved["policy"]:
         raise WorkflowError("The Copilot worker policy changed since dispatch")
     if (use_app, repository) != (saved["github_app_required"], saved["repository"]):
         raise WorkflowError("The GitHub credential scope changed since the Copilot dispatch")
@@ -1319,7 +1325,7 @@ def take_copilot(args, directory, saved, lease):
     with codex_environment(environment, home, require_app=use_app, repository=repository) as env:
         return resume_copilot(workspace, saved["model"], directory, lease,
                               policy=policy, private_paths=copilot_private_paths(args, home, policy),
-                              environment=env, token=copilot_token(home, os.environ), host_mode=host_mode,
+                              environment=env, token=copilot_token(home, os.environ),
                               effort=saved["effort"], session_id=session_id, history=directory / COPILOT_HISTORY,
                               on_join=partial(record_copilot_takeover, args, saved["run_id"]))
 

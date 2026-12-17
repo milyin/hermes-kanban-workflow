@@ -5,7 +5,7 @@ import stat
 
 from board_settings import board_settings
 from command_approvals import OWNERSHIP, SETTINGS as APPROVALS, desired_approvals, read_allowlist, read_owned_approvals
-from copilot_runner import HOST_SETTINGS, LOGIN_TOKEN, MANAGED_SETTINGS, TOKEN_PATH
+from copilot_runner import LOGIN_TOKEN, MANAGED_SETTINGS, TOKEN_PATH
 from deployment import configured_board
 from field_service_settings import SETTINGS as FIELD_SERVICE, directions
 from github_app import PROJECT_KEY, read_project_config
@@ -244,7 +244,7 @@ def inventory(home, checkout, profiles):
     add("Provider credentials and worker CLI configuration", "Host and profile",
         ["Runtime/.env, auth.json, credentials/, profiles/<profile>/.env and auth.json",
          "Runtime/codex/config.toml and auth.json", f"Runtime/{TOKEN_PATH} or gateway {LOGIN_TOKEN}",
-         str(MANAGED_SETTINGS), str(HOST_SETTINGS)],
+         str(MANAGED_SETTINGS)],
         "Manage Hermes and Codex login from the installation shell. For Copilot, provision the deployment "
         "credential on the host and run `./setup.sh worker PROFILE --check`. Restart the gateway after environment changes.",
         lambda: ("Redacted. Inspect readiness using the host tools.", "Host and profile configuration"))
@@ -266,8 +266,8 @@ def inventory(home, checkout, profiles):
             lambda: ({"profile": "Installed" if entry["installed"] else "Not installed",
                       "config": PRIVATE if entry["installed"] else "Absent",
                       "SOUL.md": presence(home / location / "SOUL.md")}, "Profile settings"))
-        add("Named worker agent, model, host mode and extra prompt", section,
-            [f"Project/{profile}/worker.yaml · agent, model, host_mode, prompt",
+        add("Named worker agent, model and extra prompt", section,
+            [f"Project/{profile}/worker.yaml · agent, model, prompt",
              f"Runtime/kanban-workflow/{CODEX_MODEL_FILE}"],
             f"Use the Codex model control above or run `./setup.sh worker {profile} --agent AGENT --model MODEL` "
             f"from the installation root. Use `./setup.sh worker {profile} --check` to validate an existing Copilot preset. "
@@ -290,9 +290,9 @@ def worker_value(home, checkout, profile):
             if info(default) is None:
                 raise FileNotFoundError
             read_file(default)
-        agent, model, _, host_mode = resolve_worker(home, profile)
+        agent, model, _ = resolve_worker(home, profile)
     except FileNotFoundError:
-        agent, model, host_mode = settings.get("agent", "codex"), "Codex default file missing", False
-    return {"agent": agent, "model": model, "host_mode": host_mode,
+        agent, model = settings.get("agent", "codex"), "Codex default file missing"
+    return {"agent": agent, "model": model,
             "prompt": PRIVATE if settings.get("prompt") else "No extra prompt",
             "model source": inherited("model" in settings)}, inherited(bool(settings))

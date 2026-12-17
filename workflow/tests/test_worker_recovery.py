@@ -210,7 +210,7 @@ class DraftBlockDispatchTest(unittest.TestCase):
                     external.side_effect = WorkflowError("gh api: synthetic readback failure")
                 emitted = []
                 for key, value in {
-                    "worker_preset": Mock(return_value=("codex", "model", "Independent review", False)),
+                    "worker_preset": Mock(return_value=("codex", "model", "Independent review")),
                     "worker_sandbox_policy": Mock(return_value=None), "configured": Mock(return_value=False),
                     "codex_environment": Mock(side_effect=lambda *_a, **_kw: nullcontext({})),
                     "worker_workspace": Mock(return_value=home / "workspace"),
@@ -460,7 +460,7 @@ class DraftBlockDispatchTest(unittest.TestCase):
             provider = Mock(return_value=(result, json.dumps(result)))
             emitted = []
             for name, value in {
-                "worker_preset": Mock(return_value=("codex", "model", "Independent review", False)),
+                "worker_preset": Mock(return_value=("codex", "model", "Independent review")),
                 "worker_sandbox_policy": Mock(return_value=None), "configured": Mock(return_value=False),
                 "codex_environment": Mock(side_effect=lambda *_a, **_kw: nullcontext({})),
                 "worker_workspace": Mock(return_value=home / "workspace"),
@@ -543,7 +543,7 @@ class DraftBlockDispatchTest(unittest.TestCase):
                 external = Mock(side_effect=lambda *_a, **_kw: json.dumps([remote]))
                 launch = Mock(side_effect=provider)
                 for key, value in {
-                    "worker_preset": Mock(return_value=("codex", "model", "Independent review", False)),
+                    "worker_preset": Mock(return_value=("codex", "model", "Independent review")),
                     "worker_sandbox_policy": Mock(return_value=None), "configured": Mock(return_value=False),
                     "codex_environment": Mock(side_effect=lambda *_a, **_kw: nullcontext({})),
                     "worker_workspace": Mock(return_value=home / "workspace"),
@@ -964,7 +964,7 @@ class LatePublicationTest(unittest.TestCase):
 
             for name, value in {
                 "read_card_data": show, "board_command": route, "review_target": lambda *_: "reviewer",
-                "worker_preset": lambda *_: ("codex", "model", "Synthetic", False), "configured": lambda *_: False,
+                "worker_preset": lambda *_: ("codex", "model", "Synthetic"), "configured": lambda *_: False,
                 "worker_sandbox_policy": lambda: None, "launch_configuration": lambda *_, **__: ("profile", ()),
                 "codex_environment": lambda *_, **__: nullcontext({}), "project_manifest": lambda *_: None,
                 "wait_for_handoff": wait_for_synthetic_turn, "emit": emitted.append,

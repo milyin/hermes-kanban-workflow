@@ -36,10 +36,12 @@ from project import (github_repo, require_dedicated_install_parent, validate_git
                      write_runtime_text)
 from project_policy import project_repositories, read_yaml
 from model_choices import effort_summary, worker_catalog
-from project_setup import choose_worker_pair, describe_catalog, model_options, pick_identifier, proposed_worker
+from project_setup import (choose_worker_pair, describe_catalog, explain_legacy_worker, model_options,
+                           pick_identifier, proposed_worker)
 from project_service import disable as disable_project_service
 from worker_sandbox import DEFAULT_POLICY, POLICY_PATH, validate_policy
-from worker_settings import CODEX_MODEL_FILE, read_worker, validate_worker, worker_launch, worker_path
+from worker_settings import (CODEX_MODEL_FILE, LEGACY_COPILOT_MODE, read_worker, validate_worker,
+                             worker_launch, worker_path)
 from field_service_settings import SETTINGS as FIELD_SERVICE_SETTINGS, directions
 from profile_names import installed_profile_names, profile_directory, profile_name
 from runtime_packages import (BUILTINS, CODE_ROOT, check_parents, info, read_file,
@@ -593,13 +595,10 @@ def show_model_plan(home, models, configured, codex, presets, updates):
     ui.write("  Named card workers (CLI / effective model)")
     for profile, preset in presets.items():
         selection = proposed_worker(preset, *updates[profile]) if profile in updates else preset
-        agent, model, _, host_mode = worker_launch(home, selection, codex_default=codex)
-        mode = ""
-        if agent == "copilot":
-            mode = " (host mode)" if host_mode else " (sandboxed)"
+        agent, model, _ = worker_launch(home, selection, codex_default=codex)
         effort = effort_summary(agent, model, selection.get("effort"))
-        ui.write(f"    {profile} — {agent} / {model or '(empty model setting)'}{mode} / {effort}")
-    _, copilot_default, _, _ = worker_launch(home, {"agent": "copilot"})
+        ui.write(f"    {profile} — {agent} / {model or '(empty model setting)'} / {effort}")
+    _, copilot_default, _ = worker_launch(home, {"agent": "copilot"})
     ui.write(f"  A blank worker model uses {codex or '(empty)'} for Codex or {copilot_default} for Copilot.")
 
 
@@ -609,15 +608,18 @@ def model_settings(home, checkout, non_interactive, worker_choices):
     saved_codex = model_file.is_file()
     codex = model_file.read_text(encoding="utf-8").strip() if saved_codex else DEFAULT_CODEX_MODEL
     updates = dict(worker_choices)
+    installed = installed_profile_names(home)
+    additional_workers = [profile for profile in installed if info(worker_path(checkout, profile)) is not None]
+    assignments = dict.fromkeys((*CARD_WORKER_PROFILES, *additional_workers, *updates))
+    presets = {profile: read_worker(checkout, profile) for profile in assignments}
+    for profile, preset in presets.items():
+        if LEGACY_COPILOT_MODE in preset:
+            explain_legacy_worker(profile)
     if not non_interactive:
-        installed = installed_profile_names(home)
         configured = {
             profile: (read_yaml(profile_directory(home, profile) / "config.yaml") or {}).get("model")
             for profile in installed if profile != "default" or profile in updates
         }
-        additional_workers = [profile for profile in installed if info(worker_path(checkout, profile)) is not None]
-        assignments = dict.fromkeys((*CARD_WORKER_PROFILES, *additional_workers, *updates))
-        presets = {profile: read_worker(checkout, profile) for profile in assignments}
         new_profiles = [profile for profile in models if profile not in configured]
         ui.section("Proposed model and worker settings")
         ui.write("  A Hermes profile's provider determines which models Hermes can use.")
@@ -645,15 +647,9 @@ def model_settings(home, checkout, non_interactive, worker_choices):
                     if info(path) is not None:
                         continue
                     agent = ui.choose(f"Card worker for {profile}", ("codex", "copilot"), default="codex")
-                    _, default, _, _ = worker_launch(home, {"agent": agent}, codex_default=codex)
+                    _, default, _ = worker_launch(home, {"agent": agent}, codex_default=codex)
                     model, effort = choose_worker_pair(home, profile, agent, default)
-                    host_mode = None
-                    if agent == "copilot":
-                        ui.write("Host mode runs tools with the gateway user's host permissions. "
-                                 "Sandboxed mode uses Copilot's native sandbox.")
-                        host_mode = ui.choose(f"Copilot mode for {profile}", ("sandboxed", "host"),
-                                              default="sandboxed") == "host"
-                    updates[profile] = (agent, model, host_mode, effort)
+                    updates[profile] = (agent, model, effort)
             ui.section("Selected model and worker settings")
             show_model_plan(home, models, configured, codex, presets, updates)
     return models, codex or DEFAULT_CODEX_MODEL, [(name, *selection) for name, selection in updates.items()]
@@ -669,17 +665,23 @@ def read_pending_workers(home):
         choices = {}
         fingerprints = {}
         for profile, (agent, model, fingerprint, *options) in pending.items():
-            # Older pending choices can omit the launch mode, the effort, or both.
-            if len(options) > 2:
-                raise ValueError("Invalid pending worker options")
-            host_mode, effort = (*options, None, None)[:2]
             profile_name(profile)
-            validate_worker(proposed_worker({}, agent, model, host_mode, effort), path)
+            # Older pending choices can include the retired boolean ahead of the effort.
+            if len(options) == 2 or (len(options) == 1 and type(options[0]) is bool):
+                retired_mode, *options = options
+                if retired_mode is not None and type(retired_mode) is not bool:
+                    raise ValueError("Invalid pending worker options")
+                if retired_mode:
+                    ui.write(f"Pending Copilot choices for {profile} now use the native sandbox.")
+            if len(options) > 1:
+                raise ValueError("Invalid pending worker options")
+            effort, = options or (None,)
+            validate_worker(proposed_worker({}, agent, model, effort), path)
             if fingerprint is not None and not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
                 raise ValueError("Invalid worker preset fingerprint")
-            choices[profile] = (agent, model, host_mode, effort)
+            choices[profile] = (agent, model, effort)
             fingerprints[profile] = fingerprint
-        if not any(agent == "copilot" or agent is None for agent, _, _, _ in choices.values()):
+        if not any(agent == "copilot" or agent is None for agent, _, _ in choices.values()):
             raise ValueError("No Copilot worker in the pending choices")
     except (AttributeError, TypeError, ValueError) as error:
         raise ValueError(f"Could not read the pending worker choices at {path}. {error}") from error
@@ -690,21 +692,11 @@ def configure_workers(home, checkout, updates, *, non_interactive, new_only, exp
     from project_setup import WorkerPreflightError, save_workers
 
     pending = home / COPILOT_SETUP_PENDING
-    if not non_interactive and any(host_mode for _, _, _, host_mode, _ in updates):
-        from copilot_runner import POLICY_BINDING
-
-        ui.write(f"For host mode, ask your administrator for this deployment's protected policy root. "
-                 f"Put its canonical absolute path in {home / POLICY_BINDING}. "
-                 "Use a protected regular file owned by root or the gateway user.")
-        ui.write('The administrator must provide a root-controlled host/managed-settings.json containing '
-                 '{"sandbox":{"enabled":false}}, a protected /etc/github-copilot mount point, '
-                 "and noninteractive permission for the managed mount launcher. "
-                 "The policy is mounted only inside the managed launch.")
     explain = True
     while True:
         try:
             save_workers(home, checkout, updates, new_only=new_only, expected=expected, explain=explain,
-                         require_local_host=True, codex_default=codex_default)
+                         prompt_token=explain and not non_interactive, codex_default=codex_default)
         except WorkerPreflightError as error:
             if non_interactive:
                 raise
@@ -715,8 +707,8 @@ def configure_workers(home, checkout, updates, *, non_interactive, new_only, exp
                 expected = error.fingerprints
                 explain = False
                 continue
-            choices = {profile: [agent, model, error.fingerprints[profile], host_mode, effort]
-                       for profile, agent, model, host_mode, effort in updates}
+            choices = {profile: [agent, model, error.fingerprints[profile], effort]
+                       for profile, agent, model, effort in updates}
             write_runtime_text(pending, json.dumps(choices, indent=2) + "\n")
             profiles = ", ".join(choices)
             ui.write(f"Deferred worker preset changes for {profiles}. The current presets stay in use.")
@@ -1073,7 +1065,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
                 profiles = dict.fromkeys((*copilot_workers, *worker_models, *worker_efforts))
                 choices = {name: ("copilot" if name in copilot_workers else None,
                                   worker_models.get(name, "" if name in copilot_workers else None),
-                                  None, worker_efforts.get(name)) for name in profiles}
+                                  worker_efforts.get(name)) for name in profiles}
             models, codex_model, worker_updates = model_settings(home, checkout, non_interactive, choices)
             if worker_updates:
                 configure_workers(home, checkout, worker_updates, non_interactive=non_interactive,
