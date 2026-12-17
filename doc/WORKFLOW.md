@@ -115,4 +115,6 @@ After review reaches Done, the Coordinator checks the accepted heads and bases a
 
 The named worker owns publication. If publishing fails, keep the failing command and exact error in the saved run. The Coordinator resolves or routes the cause on the same card. The Developer can reuse its checkout and existing draft.
 
-For stacked work, record the approved branch, base, and predecessor in the linked issue or PR. The workflow verifies the internal review and exact predecessor commit. After the predecessor merges, the Developer integrates the final base, retargets the existing draft, and returns `ready` after verifying it. The runner routes the verified handoff for fresh review.
+For stacked work, record the approved branch, base, and predecessor in the linked issue or PR. The workflow verifies the internal review and exact predecessor commit. After the predecessor lands, fetch the final branch and verify that it contains the predecessor's landing commit. Merge the final tip into the child branch, preserving the previously verified child head. This also works when the predecessor was squash-merged. Resolve conflicts while preserving the child changes, check that the diff against the final tip contains only those intended changes, and retest the clean checkout. Push with a normal fast-forward update and retarget the same draft to the final branch before returning `ready`.
+
+Interim stack acceptance allows final-base rework. The runner routes the new handoff for independent review against the final tip. The separate merge authorization still applies.

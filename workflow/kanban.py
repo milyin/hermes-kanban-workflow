@@ -22,7 +22,7 @@ from comment_text import plain_comment
 from components import (COMMIT, check_component_stack, check_components, intake_components, project_final)
 from evidence_only import check_draft, load_request
 from references import reference_url, write_references
-from repository import (PR_PATTERN, command, git_evidence, github_repo, head_repository, read_pr,
+from repository import (PR_PATTERN, branch_tip, command, git_evidence, github_repo, head_repository, read_pr,
                         verify_draft, verify_pr_checkout)
 
 
@@ -570,8 +570,13 @@ def require_reported_ancestor(repository, url, before, head, description, *, env
 def reported_pr_links(args, work, urls, verification, *, env=None, verify_checkout=None):
     previous = {reference_url(item["pr_url"]): item for item in work["reported_prs"]}
     project_bases = work.get("project_pr_bases")
+    urls = dict.fromkeys(reference_url(link) for link in urls)
+    if project_bases is not None:
+        for url, saved in previous.items():
+            if saved.get("stack_parent") and not saved.get("stack_retargeted") and url not in urls:
+                raise WorkflowError(f"Retargeting must use the existing child pull request {url}")
     pulls = []
-    for url in dict.fromkeys(reference_url(link) for link in urls):
+    for url in urls:
         repository = PR_PATTERN.fullmatch(url)[1]
         if project_bases is not None and repository not in project_bases:
             raise WorkflowError(f"{repository} is outside the project's approved PR repositories")
@@ -588,15 +593,21 @@ def reported_pr_links(args, work, urls, verification, *, env=None, verify_checko
         link = {"pr_url": url, "head_sha": head, "base_branch": pr["baseRefName"]}
         if project_bases is not None:
             base = pr["baseRefName"]
+            base_sha = pr.get("baseRefOid")
             required_head = None
             if base not in project_bases[repository]:
                 parent = base.removeprefix("kanban/")
                 if not base.startswith("kanban/") or not CARD_PATTERN.fullmatch(parent):
                     raise WorkflowError(f"{url} targets a branch outside the approved project bases")
+                if saved.get("stack_parent") and (saved["stack_parent"] != parent or saved.get("stack_retargeted")):
+                    raise WorkflowError(f"{url} cannot change its saved stack to {base}")
                 proof = verified_stack_base(args, parent, repository)
                 required_head = proof["head_sha"]
                 link.update(target=repository, stack_parent=parent, stack_base=proof)
             elif saved.get("stack_parent"):
+                final = project_final(project_manifest(args), repository)
+                if base != final:
+                    raise WorkflowError(f"{url} must retarget to the approved final branch {final}")
                 parent = saved["stack_parent"]
                 proof = verified_stack_base(args, parent, repository, merged=True)
                 if any(proof.get(key) != value for key, value in saved["stack_base"].items()):
@@ -607,8 +618,15 @@ def reported_pr_links(args, work, urls, verification, *, env=None, verify_checko
                 branch = f"kanban/{args.card}"
                 if pr["headRefName"] != branch or head_repository(pr).lower() != repository:
                     raise WorkflowError(f"{url} must use the stacked card branch {branch} in {repository}")
-                require_reported_ancestor(repository, url, required_head, head, "verified predecessor commit", env=env)
-                require_reported_ancestor(repository, url, pr.get("baseRefOid"), head, "approved base", env=env)
+                if link.get("stack_retargeted") and not merged:
+                    if branch_tip(repository, branch, env=env) != head:
+                        raise WorkflowError(f"{url} head differs from the live branch {branch}")
+                    base_sha = branch_tip(repository, base, env=env)
+                    require_reported_ancestor(repository, url, required_head, base_sha,
+                                              f"verified predecessor commit on {base}", env=env)
+                else:
+                    require_reported_ancestor(repository, url, required_head, head, "verified predecessor commit", env=env)
+                require_reported_ancestor(repository, url, base_sha, head, "approved base", env=env)
                 if saved.get("head_sha"):
                     require_reported_ancestor(repository, url, saved["head_sha"], head, "previously verified head", env=env)
         if verify_checkout is not None and not merged:
