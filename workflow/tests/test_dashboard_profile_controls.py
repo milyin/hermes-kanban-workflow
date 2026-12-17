@@ -114,8 +114,20 @@ class ProfileControlsTest(unittest.TestCase):
         with patch("project_setup.check_copilot", side_effect=ValueError("private diagnostic")) as check:
             with self.assertRaises(dashboard_settings.PreflightFailed):
                 self.save("worker", config, state)
-        check.assert_called_once_with(self.home, self.project, "fusion", host_mode=False, effort="max")
+        check.assert_called_once_with(self.home, self.project, "fusion", effort="max")
         self.assertEqual({}, read_worker(self.project, "developer"))
+
+    def test_dashboard_rewrites_legacy_copilot_presets_with_the_managed_policy(self):
+        path = self.project / "developer/worker.yaml"
+        path.write_text("agent: copilot\nmodel: fixture-model\nhost_mode: true\nprompt: Keep this guidance\n")
+        state = dashboard_settings.profile_controls(self.home, "developer")["worker"]
+        self.assertEqual({"agent": "copilot", "model": "fixture-model", "effort": None, "unsafe": False},
+                         state["effective"])
+        with patch("project_setup.check_copilot") as check:
+            self.save("worker", {"configuration": state["value"], "approve_unsafe": False}, state)
+        check.assert_called_once_with(self.home, self.project, "fixture-model")
+        self.assertEqual({"agent": "copilot", "model": "fixture-model", "prompt": "Keep this guidance"},
+                         read_worker(self.project, "developer"))
 
     def test_native_model_and_effort_clear_without_touching_the_worker(self):
         path = self.project / "developer/worker.yaml"

@@ -187,7 +187,7 @@ class WorkerRunTest(unittest.TestCase):
                                     hermes_home=Mock(return_value=root), files_for_run=Mock(return_value=root), active_card=Mock(return_value=(show, "reviewer")),
                                     implementation_handoff=Mock(return_value={"profile": "developer"}),
                                     card_scratch_workspace=Mock(return_value=root), signal=Mock(),
-                                    worker_preset=Mock(return_value=("codex", "model", "Original task", False)),
+                                    worker_preset=Mock(return_value=("codex", "model", "Original task")),
                                     read_card_settings=Mock(return_value={}),
                                     configured=Mock(return_value=False), private_paths=Mock(return_value=()),
                                     launch_configuration=Mock(return_value=("profile", ())),
@@ -259,7 +259,7 @@ class WorkerRunTest(unittest.TestCase):
 
                 client.receive.side_effect = receive
                 with patch.dict(os.environ, {"COPILOT_GITHUB_TOKEN": "synthetic-copilot-token"}), \
-                        patch.object(worker, "worker_preset", return_value=("codex", "model", "Review policy", False)), \
+                        patch.object(worker, "worker_preset", return_value=("codex", "model", "Review policy")), \
                         patch.object(worker, "read_card_settings", return_value={}), \
                         patch.object(worker, "configured", return_value=False), \
                         patch.object(worker, "private_paths", return_value=()), \

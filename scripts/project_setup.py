@@ -1,6 +1,7 @@
 """Change named worker presets and the project cron YAML."""
 
 import argparse
+import getpass
 from hashlib import sha256
 import json
 import os
@@ -10,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import warnings
 
 import yaml
 
@@ -19,7 +21,8 @@ from deployment import deployment_home, environment, installation_lock
 from model_choices import effort_summary, identifier, validate_effort, worker_catalog
 from profile_names import installed_profile_names, profile_name
 from runtime_packages import info, profile_distributions, read_file, write_atomic
-from worker_settings import AGENTS, read_worker, resolve_worker, validate_worker, worker_launch, worker_path
+from worker_settings import (AGENTS, LEGACY_COPILOT_MODE, read_worker, resolve_worker, validate_worker,
+                             worker_launch, worker_path)
 from workprompts import edit_lock, registered_repository
 
 
@@ -30,7 +33,7 @@ def project_checkout(home):
     return checkout
 
 
-def check_copilot(home, checkout, model, *, host_mode=False, require_policy_binding=False, effort=None):
+def check_copilot(home, checkout, model, *, effort=None):
     from codex_session import WorkflowError
     from copilot_runner import copilot_token, preflight_copilot
     from host_admission import HostResourcePressure
@@ -42,8 +45,7 @@ def check_copilot(home, checkout, model, *, host_mode=False, require_policy_bind
     try:
         preflight_copilot(model, policy=DEFAULT_POLICY if policy is None else policy,
                          private_paths=[home / name for name in PRIVATE_PATHS],
-                         environment=env, token=copilot_token(home, env), host_mode=host_mode,
-                         require_policy_binding=require_policy_binding, effort=effort)
+                         environment=env, token=copilot_token(home, env), effort=effort)
     except HostResourcePressure as error:
         raise ValueError(json.dumps(error.result)) from error
     except WorkflowError as error:
@@ -64,8 +66,54 @@ def explain_copilot_check():
           "and administrator-managed policy. The native sandbox requires Linux user namespaces and bubblewrap.")
     print("Copilot uses a separate login from Hermes, Codex, and GitHub App publication. "
           "Interactive Copilot sign-in only applies to your terminal.")
-    print(f"Provide a Copilot-authorized token in .hermes-local/{TOKEN_PATH} (mode 0600) or set {LOGIN_TOKEN} "
-          "for setup and the gateway. See Set up managed Copilot in doc/PROJECT.md.")
+    print("In https://github.com/settings/personal-access-tokens/new, generate a fine-grained token "
+          "from your own Copilot-enabled account. Select your account as resource owner and add "
+          "Copilot Requests under Account permissions.")
+    print(f"Paste the generated token when guided setup asks, or use your secret manager to write the raw value "
+          f"to .hermes-local/{TOKEN_PATH} (owner-only directory 0700, file 0600). "
+          f"You can also inject the value as {LOGIN_TOKEN} into setup and the worker gateway.")
+
+
+def prompt_copilot_token(home):
+    from copilot_runner import WorkflowError, copilot_token, TOKEN_PATH
+    from github_app import host_credential_location
+
+    if not sys.stdin.isatty():
+        return
+    try:
+        if copilot_token(home, environment(home.parent, home=home)):
+            return
+    except WorkflowError as error:
+        raise ValueError(str(error)) from error
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            token = getpass.getpass("GitHub Copilot token (hidden, Enter to skip): ").strip()
+    except getpass.GetPassWarning:
+        ui.error("Hidden input is unavailable. Use the credential file or gateway environment.")
+        return
+    if not token:
+        return
+    if len(token) >= 4096 or any(not 33 <= ord(char) <= 126 for char in token):
+        raise ValueError("Enter one Copilot-authorized token on a single line.")
+    path = host_credential_location(home, TOKEN_PATH.name, "Copilot credential", create_directory=True)
+    # Stage a private file and publish it without replacing a credential provisioned during setup.
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+        staged = Path(output.name)
+        try:
+            output.write(token.encode("ascii") + b"\n")
+            output.close()
+            staged.chmod(0o600)
+            os.link(staged, path)
+        except FileExistsError:
+            pass
+        finally:
+            staged.unlink(missing_ok=True)
+
+
+def explain_legacy_worker(profile):
+    ui.write(f"{profile} has a retired Copilot setting. Managed dispatch uses the native sandbox. "
+             f"Run ./setup.sh worker {profile} --agent copilot to check the sandbox and update the preset.")
 
 
 class WorkerPreflightError(ValueError):
@@ -148,14 +196,13 @@ def choose_worker_pair(home, profile, agent, default, settings=None):
     return model, effort
 
 
-def proposed_worker(before, agent, model, host_mode, effort):
+def proposed_worker(before, agent, model, effort):
     after = dict(before)
+    after.pop(LEGACY_COPILOT_MODE, None)
     if agent is not None and agent != before.get("agent", "codex"):
         after["agent"] = agent
-        for key in ("model", "host_mode", "effort", "unsafe"):
+        for key in ("model", "effort", "unsafe"):
             after.pop(key, None)
-    if host_mode is not None:
-        after["host_mode"] = host_mode
     for key, value in (("model", model), ("effort", effort)):
         if value == "":
             after.pop(key, None)
@@ -165,22 +212,22 @@ def proposed_worker(before, agent, model, host_mode, effort):
 
 
 def validated_worker_choice(home, settings, *, codex_default=None):
-    agent, model, _, host_mode = worker_launch(home, settings, codex_default=codex_default)
+    agent, model, _ = worker_launch(home, settings, codex_default=codex_default)
     effort = settings.get("effort")
     validate_effort(agent, model, effort)
     if effort is not None:
         validate_effort(agent, model, effort, worker_catalog(home, agent, environment(home.parent, home=home)))
-    return agent, model, effort, host_mode
+    return agent, model, effort
 
 
 def save_workers(home, checkout, updates, *, check_only=False, new_only=False, expected=None,
-                 explain=True, require_local_host=False, codex_default=None):
+                 explain=True, prompt_token=False, codex_default=None):
     with edit_lock(checkout):
         changes = []
         copilot_models = {}
         fingerprints = {}
         eligible = set(installed_profile_names(home)) | profile_distributions(home).keys()
-        for profile, agent, model, host_mode, *efforts in updates:
+        for profile, agent, model, effort in updates:
             if profile not in eligible:
                 raise ValueError(f"Unknown Hermes profile {profile!r}")
             path = worker_path(checkout, profile)
@@ -189,8 +236,7 @@ def save_workers(home, checkout, updates, *, check_only=False, new_only=False, e
                 raise ValueError(f"{path} was created during setup. Rerun init to review the saved settings.")
             original = None if details is None else read_file(path)[0]
             before = read_worker(checkout, profile)
-            effort, = efforts or (None,)
-            after = proposed_worker(before, agent, model, host_mode, effort)
+            after = proposed_worker(before, agent, model, effort)
             validate_worker(after, path)
             if expected is not None:
                 fingerprint = None if original is None else sha256(original).hexdigest()
@@ -199,11 +245,10 @@ def save_workers(home, checkout, updates, *, check_only=False, new_only=False, e
                                      "Restore the earlier preset or discard the pending choices before rerunning init.")
                 fingerprints[profile] = fingerprint
             if after.get("agent") == "copilot" or after.get("effort") is not None:
-                selected_agent, selected_model, selected_effort, use_host = validated_worker_choice(
+                selected_agent, selected_model, selected_effort = validated_worker_choice(
                     home, after, codex_default=codex_default)
                 if selected_agent == "copilot":
-                    copilot_models[(selected_model, selected_effort, use_host,
-                                    require_local_host and host_mode is True)] = None
+                    copilot_models[selected_model, selected_effort] = None
             if check_only and after.get("agent") != "copilot":
                 raise ValueError(f"{profile} does not use Copilot. Set --agent copilot to enable it.")
             if before != after and not check_only:
@@ -212,12 +257,16 @@ def save_workers(home, checkout, updates, *, check_only=False, new_only=False, e
         if copilot_models:
             if explain:
                 explain_copilot_check()
+            if prompt_token:
+                try:
+                    prompt_copilot_token(home)
+                except (OSError, ValueError, RuntimeError) as error:
+                    raise WorkerPreflightError(error, fingerprints) from error
             print("Running the managed Copilot preflight with the selected model, effort and worker policy.", flush=True)
-        for model, effort, use_host, require_policy_binding in copilot_models:
+        for model, effort in copilot_models:
             try:
                 options = {} if effort is None else {"effort": effort}
-                check_copilot(home, checkout, model, host_mode=use_host, require_policy_binding=require_policy_binding,
-                              **options)
+                check_copilot(home, checkout, model, **options)
             except ValueError as error:
                 if check_only:
                     raise
@@ -284,11 +333,6 @@ def main(argv=None):
     worker.add_argument("profile", type=profile_name)
     worker.add_argument("--agent", choices=AGENTS)
     worker.add_argument("--check", action="store_true", help="preflight the selected Copilot worker without saving")
-    modes = worker.add_mutually_exclusive_group()
-    modes.add_argument("--host-mode", dest="host_mode", action="store_true", default=None,
-                       help="opt this Copilot worker into host-user execution")
-    modes.add_argument("--sandboxed", dest="host_mode", action="store_false",
-                       help="require the native Copilot sandbox for this worker")
     models = worker.add_mutually_exclusive_group()
     models.add_argument("--model")
     models.add_argument("--default-model", action="store_true")
@@ -323,7 +367,7 @@ def main(argv=None):
                 if args.choose and (args.effort is not None or args.default_effort):
                     raise ValueError("Use --choose or select effort on the command line")
                 if (args.agent is not None or args.model is not None or args.default_model or args.check
-                        or args.host_mode is not None or args.effort is not None or args.default_effort or args.choose):
+                        or args.effort is not None or args.default_effort or args.choose):
                     if args.model == "":
                         raise ValueError("Use --default-model to clear the worker model override")
                     model = "" if args.default_model else args.model
@@ -334,20 +378,22 @@ def main(argv=None):
                         if not sys.stdin.isatty():
                             raise ValueError("Use --model and --effort for unattended setup")
                         before = read_worker(checkout, args.profile)
-                        selected = proposed_worker(before, args.agent, None, args.host_mode, None)
+                        selected = proposed_worker(before, args.agent, None, None)
                         agent = selected.get("agent", "codex")
-                        _, default, _, _ = worker_launch(home, {"agent": agent})
+                        _, default, _ = worker_launch(home, {"agent": agent})
                         model, effort = choose_worker_pair(home, args.profile, agent, default, selected)
-                    save_workers(home, checkout, [(args.profile, args.agent, model, args.host_mode, effort)],
+                    save_workers(home, checkout, [(args.profile, args.agent, model, effort)],
                                  check_only=args.check)
                     if args.check:
                         return 0
                 elif args.profile not in set(installed_profile_names(home)) | profile_distributions(home).keys():
                     raise ValueError(f"Unknown Hermes profile {args.profile!r}")
-                agent, model, _, host_mode = resolve_worker(home, args.profile)
-                mode = " in host mode" if host_mode else ""
-                effort = read_worker(checkout, args.profile).get("effort")
-                print(f"{args.profile} uses {agent} with model {model}{mode} and {effort_summary(agent, model, effort)}.")
+                agent, model, _ = resolve_worker(home, args.profile)
+                settings = read_worker(checkout, args.profile)
+                if LEGACY_COPILOT_MODE in settings:
+                    explain_legacy_worker(args.profile)
+                effort = settings.get("effort")
+                print(f"{args.profile} uses {agent} with model {model} and {effort_summary(agent, model, effort)}.")
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError, EOFError, KeyboardInterrupt) as error:
         print(f"Setup failed: {error or 'cancelled'}", file=sys.stderr)
         return 1

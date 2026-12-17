@@ -75,7 +75,7 @@ class HandoffEvidenceTest(unittest.TestCase):
             launch = Mock(side_effect=publish_report)
             with patch.multiple(worker, hermes_home=Mock(return_value=root), read_card_settings=Mock(return_value={}),
                                 configured=Mock(return_value=False), worker_sandbox_policy=Mock(return_value=None),
-                                worker_preset=Mock(return_value=("codex", "model", "Review", False)),
+                                worker_preset=Mock(return_value=("codex", "model", "Review")),
                                 codex_env=Mock(return_value={}), codex_turn=launch,
                                 codex_environment=Mock(return_value=nullcontext({"synthetic": "review"})),
                                 read_pr=Mock(return_value=snapshot)):
@@ -111,7 +111,7 @@ class HandoffEvidenceTest(unittest.TestCase):
             launch = Mock(return_value=(result, json.dumps(result)))
             with patch.multiple(worker, hermes_home=Mock(return_value=root), card_dir=Mock(return_value=root),
                                 read_card_settings=Mock(return_value={}), configured=Mock(return_value=False),
-                                worker_preset=Mock(return_value=("codex", "model", "Implement", False)),
+                                worker_preset=Mock(return_value=("codex", "model", "Implement")),
                                 worker_sandbox_policy=Mock(return_value=None), codex_env=Mock(return_value={}),
                                 codex_environment=Mock(side_effect=lambda *_a, **_kw: nullcontext({})),
                                 codex_turn=launch, project_manifest=Mock(return_value=None),

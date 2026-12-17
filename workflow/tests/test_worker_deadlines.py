@@ -110,7 +110,7 @@ class ManagedRunnerDeadlineTest(unittest.TestCase):
             raise subprocess.TimeoutExpired("synthetic-copilot", timeout)
 
         process.communicate.side_effect = communicate
-        with patch.object(copilot_runner, "require_unsafe_host_mode"), \
+        with patch.object(copilot_runner, "require_unsafe_allowed"), \
                 patch.object(copilot_runner, "check_cli", return_value="synthetic-copilot"), \
                 patch.object(copilot_runner.subprocess, "Popen", return_value=process), \
                 patch.object(copilot_runner, "stop_copilot") as stop:
@@ -280,7 +280,7 @@ class DeadlineContinuationTest(unittest.TestCase):
                 provider = Mock(return_value=(result, json.dumps(result)))
                 pulls = Mock(return_value=[{"pr_url": DRAFT, "head_sha": "a" * 40}])
                 token = Mock(return_value="synthetic-token")
-                preset = Mock(return_value=("copilot", "first-model", "task", False))
+                preset = Mock(return_value=("copilot", "first-model", "task"))
                 stack.enter_context(patch.multiple(
                     worker, hermes_home=Mock(return_value=root), recorded_repository=Mock(return_value=None),
                     read_card_settings=Mock(return_value={}), worker_preset=preset,
@@ -305,7 +305,7 @@ class DeadlineContinuationTest(unittest.TestCase):
                 self.assertFalse(checkpoint.exists())
                 token.side_effect = None
                 pulls.side_effect = None
-                preset.return_value = ("copilot", "corrected-model" if failure == "token" else "first-model", "task", False)
+                preset.return_value = ("copilot", "corrected-model" if failure == "token" else "first-model", "task")
                 args.run_id = 2
                 returned, _ = worker.execute(args, "developer", root, root, root, links, Mock())
                 self.assertEqual(result, returned)
@@ -330,7 +330,7 @@ class DeadlineContinuationTest(unittest.TestCase):
             remote = Mock(side_effect=readback)
             stack.enter_context(patch.multiple(
                 worker, hermes_home=Mock(return_value=root), recorded_repository=Mock(return_value=None),
-                read_card_settings=Mock(return_value={}), worker_preset=Mock(return_value=("codex", "model", "task", False)),
+                read_card_settings=Mock(return_value={}), worker_preset=Mock(return_value=("codex", "model", "task")),
                 worker_access=Mock(return_value=(None, False, None)), codex_env=Mock(return_value={}),
                 codex_environment=Mock(return_value=nullcontext({})), codex_turn=provider,
                 review_candidates=Mock(return_value=head), verify_reports=remote, published_review=Mock(),
@@ -409,7 +409,7 @@ class DeadlineContinuationTest(unittest.TestCase):
 
             stack.enter_context(patch.multiple(
                 worker, time=clock, hermes_home=Mock(return_value=root), recorded_repository=Mock(return_value=None),
-                read_card_settings=Mock(return_value={}), worker_preset=Mock(return_value=(provider, "m", "task", False)),
+                read_card_settings=Mock(return_value={}), worker_preset=Mock(return_value=(provider, "m", "task")),
                 worker_access=Mock(return_value=(None, False, None)), codex_env=Mock(return_value={}),
                 copilot_token=Mock(return_value="synthetic-token"),
                 command=Mock(return_value=f"example/service\ttopic\t{DRAFT}" if published_before_timeout else ""),

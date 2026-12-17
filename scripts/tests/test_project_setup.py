@@ -120,7 +120,7 @@ class ProjectSetupTest(unittest.TestCase):
             command = ["--deployment-root", str(self.root), "worker", "custom", "--agent", "copilot"]
             self.assertEqual(0, project_setup.main([*command, "--check"]))
             self.assertFalse(preset.exists())
-            check.assert_called_once_with(self.home, self.checkout, "auto", host_mode=False, require_policy_binding=False)
+            check.assert_called_once_with(self.home, self.checkout, "auto")
             self.assertEqual(0, project_setup.main(command))
             self.assertEqual("agent: copilot\n", preset.read_text())
             self.assertFalse((self.checkout / "reviewer/worker.yaml").exists())
@@ -128,23 +128,23 @@ class ProjectSetupTest(unittest.TestCase):
             self.assertEqual(1, project_setup.main([*command, "--model", "other"]))
             self.assertEqual("agent: copilot\n", preset.read_text())
 
-    def test_host_mode_is_an_explicit_profile_option_and_checks_before_writing(self):
+    def test_legacy_copilot_preset_migrates_only_after_successful_preflight(self):
         command = ["--deployment-root", str(self.root), "worker", "developer", "--agent", "copilot"]
         preset = self.checkout / "developer/worker.yaml"
+        previous = "agent: copilot\nmodel: fixture-model\nhost_mode: true\nprompt: Keep this guidance\n"
+        preset.write_text(previous)
         with patch.object(project_setup, "check_copilot") as check:
-            self.assertEqual(0, project_setup.main([*command, "--host-mode", "--check"]))
-            check.assert_called_once_with(self.home, self.checkout, "auto", host_mode=True, require_policy_binding=False)
-            self.assertFalse(preset.exists())
-            self.assertEqual(0, project_setup.main([*command, "--host-mode"]))
-            self.assertIn("host_mode: true", preset.read_text())
-            self.assertFalse((self.checkout / "reviewer/worker.yaml").exists())
+            self.assertEqual(0, project_setup.main([*command, "--check"]))
+            check.assert_called_once_with(self.home, self.checkout, "fixture-model")
+            self.assertEqual(previous, preset.read_text())
             check.side_effect = ValueError("fixture policy failure")
-            self.assertEqual(1, project_setup.main([*command, "--sandboxed"]))
-            self.assertIn("host_mode: true", preset.read_text())
+            self.assertEqual(1, project_setup.main(command))
+            self.assertEqual(previous, preset.read_text())
             check.side_effect = None
-            self.assertEqual(0, project_setup.main([*command, "--sandboxed"]))
-            check.assert_called_with(self.home, self.checkout, "auto", host_mode=False, require_policy_binding=False)
-            self.assertIn("host_mode: false", preset.read_text())
+            self.assertEqual(0, project_setup.main(command))
+            self.assertEqual("agent: copilot\nmodel: fixture-model\nprompt: Keep this guidance\n",
+                             preset.read_text())
+            self.assertFalse((self.checkout / "reviewer/worker.yaml").exists())
 
     def test_checks_all_worker_candidates_before_saving(self):
         reviewer = self.checkout / "reviewer/worker.yaml"
@@ -155,17 +155,17 @@ class ProjectSetupTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "fixture failure"):
                 project_setup.save_workers(self.home, self.checkout,
                                            [("developer", "copilot", "", None),
-                                            ("reviewer", "copilot", "fixture-model", True)], require_local_host=True)
+                                            ("reviewer", "copilot", "fixture-model", None)])
             check.assert_has_calls([
-                call(self.home, self.checkout, "auto", host_mode=False, require_policy_binding=False),
-                call(self.home, self.checkout, "fixture-model", host_mode=True, require_policy_binding=True),
+                call(self.home, self.checkout, "auto"),
+                call(self.home, self.checkout, "fixture-model"),
             ])
         self.assertFalse((self.checkout / "developer/worker.yaml").exists())
         self.assertEqual(original, reviewer.read_text())
         with patch.object(project_setup, "check_copilot") as check:
             project_setup.save_workers(self.home, self.checkout,
                                        [("developer", "codex", "", None), ("reviewer", "copilot", "", None)])
-            check.assert_called_once_with(self.home, self.checkout, "auto", host_mode=False, require_policy_binding=False)
+            check.assert_called_once_with(self.home, self.checkout, "auto")
         self.assertFalse((self.checkout / "developer/worker.yaml").exists())
         self.assertEqual("agent: copilot\n", (self.checkout / "reviewer/worker.yaml").read_text())
 

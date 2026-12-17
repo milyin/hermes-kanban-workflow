@@ -13,6 +13,7 @@ from workprompts import recorded_repository
 
 AGENTS = ("codex", "copilot")
 CODEX_MODEL_FILE = "default-codex-model"
+LEGACY_COPILOT_MODE = "host_mode"
 
 
 def worker_path(checkout, profile):
@@ -23,16 +24,17 @@ def worker_path(checkout, profile):
 
 
 def validate_worker(settings, label):
-    if set(settings) - {"agent", "model", "prompt", "host_mode", "effort", "unsafe"} or any(
-        not isinstance(value, str) or not value.strip() for key, value in settings.items() if key not in {"host_mode", "unsafe"}
+    if set(settings) - {"agent", "model", "prompt", LEGACY_COPILOT_MODE, "effort", "unsafe"} or any(
+        not isinstance(value, str) or not value.strip() for key, value in settings.items() if key not in {LEGACY_COPILOT_MODE, "unsafe"}
     ):
         raise ValueError(f"{label} contains an unknown setting or an empty string")
     if settings.get("agent", "codex") not in AGENTS:
         raise ValueError(f"{label} agent must be codex or copilot")
-    if "host_mode" in settings and (
-        type(settings["host_mode"]) is not bool or settings.get("agent") != "copilot"
+    # Existing presets may still carry the retired key. It never affects launch settings.
+    if LEGACY_COPILOT_MODE in settings and (
+        type(settings[LEGACY_COPILOT_MODE]) is not bool or settings.get("agent") != "copilot"
     ):
-        raise ValueError(f"{label} host_mode must be a boolean and requires agent: copilot")
+        raise ValueError(f"{label} {LEGACY_COPILOT_MODE} must be a boolean on an older Copilot preset")
     if "effort" in settings:
         # Keep older presets readable so the settings editor can repair an incompatible pair.
         validate_effort("codex", None, settings["effort"])
@@ -73,7 +75,7 @@ def worker_launch(home, settings, overrides=None, *, codex_default=None):
             model = codex_default
         else:
             model = (home / "kanban-workflow" / CODEX_MODEL_FILE).read_text(encoding="utf-8").strip()
-    return agent, model, settings.get("prompt"), agent == preset == "copilot" and settings.get("host_mode", False)
+    return agent, model, settings.get("prompt")
 
 
 def unsafe_grant_path(home, profile):
@@ -87,7 +89,7 @@ def unsafe_grant_value(home, checkout, profile, settings):
 
     identity_path = home / INSTALLATION_ID
     identity = read_file(identity_path)[0].decode().strip() if info(identity_path) is not None else None
-    _, model, _, _ = worker_launch(home, settings)
+    _, model, _ = worker_launch(home, settings)
     return sha256(json.dumps([str(home), identity, str(checkout), profile, model, settings],
                              sort_keys=True).encode()).hexdigest().encode() + b"\n"
 

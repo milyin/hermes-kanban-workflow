@@ -112,7 +112,7 @@ def resolved_settings(home, row, configuration):
         override = configuration.get(role, {})
         settings = read_worker(checkout, profile) if profile else {}
         if profile:
-            agent, model, _, _ = worker_launch(home, settings, override)
+            agent, model, _ = worker_launch(home, settings, override)
         else:
             agent, model = override.get("agent", "codex"), override.get("model")
         effort, unsafe = launch_options(home, checkout, profile, settings, override)

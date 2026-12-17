@@ -97,7 +97,7 @@ class HostAdmissionTest(unittest.TestCase):
 
         with patch.multiple(worker, hermes_home=Mock(return_value=self.root),
                             read_card_settings=Mock(return_value={}), configured=Mock(return_value=False),
-                            worker_preset=Mock(return_value=("codex", "model", "Review", False)),
+                            worker_preset=Mock(return_value=("codex", "model", "Review")),
                             codex_env=Mock(return_value={}), codex_environment=Mock(return_value=nullcontext({})),
                             review_candidates=heads, codex_turn=turn,
                             verify_reports=Mock(return_value=[{"url": "synthetic"}])):
@@ -319,7 +319,7 @@ class HostAdmissionTest(unittest.TestCase):
                 links = {"repositories": [], "issues": [], "pull_requests": [], "wiki_pages": []}
                 patches = {
                     "read_card_settings": Mock(return_value={}),
-                    "worker_preset": Mock(return_value=(provider, "model", "Original task", False)),
+                    "worker_preset": Mock(return_value=(provider, "model", "Original task")),
                     "worker_sandbox_policy": Mock(return_value=DEFAULT_POLICY),
                     "private_paths": Mock(return_value=()),
                     "workspace_identity": Mock(return_value=[str(workspace), 1, 2, "fixture-birth"]),
@@ -440,7 +440,7 @@ class HostAdmissionTest(unittest.TestCase):
                 restore_implementer=Mock(), update_links=Mock(), defer_worker_start=Mock(),
                 begin=Mock(), finish=Mock(), emit=Mock(),
                 read_card_settings=Mock(return_value={}),
-                worker_preset=Mock(return_value=("copilot", "model", "Original task", False)),
+                worker_preset=Mock(return_value=("copilot", "model", "Original task")),
                 worker_sandbox_policy=Mock(return_value=DEFAULT_POLICY), private_paths=Mock(return_value=()),
                 workspace_identity=Mock(return_value=[str(workspace), 1, 2, "fixture-birth"]),
                 configured=Mock(return_value=False), codex_env=Mock(return_value={}),
@@ -504,7 +504,7 @@ class HostAdmissionTest(unittest.TestCase):
         with patch.multiple(worker, review_candidates=lookup, run_copilot=Mock(side_effect=finish_review),
                             verify_reports=Mock(return_value=[{"source": pr}]),
                             read_card_settings=Mock(return_value={}),
-                            worker_preset=Mock(return_value=("copilot", "model", "Review the delivery", False)),
+                            worker_preset=Mock(return_value=("copilot", "model", "Review the delivery")),
                             worker_sandbox_policy=Mock(return_value=DEFAULT_POLICY), private_paths=Mock(return_value=()),
                             configured=Mock(return_value=False), codex_env=Mock(return_value={}),
                             copilot_token=Mock(return_value="synthetic-token"),
@@ -533,13 +533,14 @@ class HostAdmissionTest(unittest.TestCase):
         for legacy in (False, True):
             with self.subTest(legacy=legacy):
                 session = uuid4()
-                private = copilot_runner.copilot_session_path(session, False, self.root)
+                private = copilot_runner.copilot_session_path(session, self.root)
                 private.mkdir(mode=0o700)
                 checkpoint = self.root / "reviewer-correction.json"
                 state = {"pending": {"attempt": 0, "diagnostic": "Malformed JSON"}, "session_id": str(session)}
-                kanban.save(self.root / "copilot-run.json", {"run_id": 2, "host_mode": False})
+                previous = {"run_id": 2, "host_mode": False} if legacy else {"run_id": 2}
+                kanban.save(self.root / "copilot-run.json", previous)
                 if not legacy:
-                    state.update(implementation_run_id=1, agent="copilot", host_mode=False)
+                    state.update(implementation_run_id=1, agent="copilot")
                 kanban.save(checkpoint, state)
                 self.assertFalse(worker.retire_obsolete_review(self.root, checkpoint, state, 1))
                 self.assertTrue(private.exists())
@@ -565,7 +566,7 @@ class HostAdmissionTest(unittest.TestCase):
 
         with patch.multiple(worker, review_candidates=Mock(return_value=heads), read_card_settings=Mock(return_value={}),
                             verify_reports=Mock(return_value=[{"source": pr}]),
-                            worker_preset=Mock(return_value=("codex", "model", "Review the delivery", False)),
+                            worker_preset=Mock(return_value=("codex", "model", "Review the delivery")),
                             worker_sandbox_policy=Mock(return_value=DEFAULT_POLICY), configured=Mock(return_value=False),
                             codex_env=Mock(return_value={}), codex_environment=Mock(return_value=nullcontext({})),
                             codex_permissions=Mock(return_value=({"permissions": "managed"}, ())),
