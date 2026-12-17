@@ -24,8 +24,9 @@ from card_settings import read_card_settings
 from codex_runner import (attach_live, card_scratch_workspace, codex_env, files_for_run,
                           prepare_reported_workspace, saved_app_work, wait_for_handoff, worker_sandbox_policy)
 from codex_session import Cancelled, PUBLICATION_INSTRUCTIONS, RpcTimeout, WorkflowError, app_server
-from copilot_runner import (LOGIN_TOKEN, copilot_token, discard_copilot_session, isolated_environment,
-                            read_history, resume_copilot, run_copilot)
+from copilot_runner import (COPILOT_VIEW, LOGIN_TOKEN, copilot_display_text, copilot_token, credential_values,
+                            discard_copilot_session, isolated_environment, read_history, resume_copilot, run_copilot)
+from deployment import board_database
 from github_app import configured
 from github_signature import signing_instructions
 from handoff_evidence import (EvidencePending, FIXTURE_BUSY, REPORT_PENDING, STACK_REVIEW_ACCEPTED,
@@ -1383,6 +1384,110 @@ def resume_worker(args, directory, lease, show, links):
     return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 
+def session_run(args, run_id=None):
+    database = board_database(hermes_home(), args.board)
+    if not database.is_file():
+        return None
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        db.row_factory = sqlite3.Row
+        return db.execute("""
+            SELECT r.id, r.status, r.ended_at,
+                   COALESCE(r.error, (SELECT json_extract(e.payload, '$.reason') FROM task_events e
+                            WHERE e.task_id = r.task_id AND e.run_id = r.id
+                              AND e.kind IN ('blocked', 'block_loop_detected')
+                            ORDER BY e.id DESC LIMIT 1)) AS error,
+                   r.status = 'running' AND t.status = 'running' AND t.assignee = r.profile
+                     AND COALESCE(t.current_run_id, r.id) = r.id AS active,
+                   EXISTS (SELECT 1 FROM task_runs newer WHERE newer.task_id = r.task_id
+                           AND newer.profile = r.profile AND newer.id > r.id) AS superseded,
+                   (SELECT e.payload FROM task_events e WHERE e.task_id = r.task_id AND e.run_id = r.id
+                    AND e.kind = 'claimed' ORDER BY e.id DESC LIMIT 1) AS claim
+            FROM task_runs r JOIN tasks t ON t.id = r.task_id
+            WHERE r.task_id = ? AND r.profile = ? AND r.id = COALESCE(?, r.id)
+            ORDER BY r.id DESC LIMIT 1
+        """, (args.card, args.worker, run_id)).fetchone()
+
+
+def session_agent(args, card, directory, run, copilot):
+    run_id = run["id"]
+    progress = load(card / "runs" / str(run_id) / "worker-progress.json", {})
+    if progress.get("run_id") == run_id and progress.get("agent") in {"codex", "copilot"}:
+        return progress["agent"]
+    if copilot.get("run_id") == run_id:
+        return "copilot"
+    thread = saved_thread(directory) or {}
+    if thread.get("run_id") == run_id:
+        return "codex"
+    claim = json.loads(run["claim"] or "{}") or {}
+    role = "reviewer" if claim.get("source_status") == "review" else "developer"
+    overrides = read_card_settings(args).get(role, {})
+    settings = profile_worker_settings(hermes_home(), args.worker)
+    return overrides.get("agent", settings.get("agent", "codex"))
+
+
+def view_copilot(args, run_dir, run_id, run, *, launched):
+    secrets = credential_values(os.environ)
+
+    def show(text, file=sys.stdout):
+        print(copilot_display_text(text, secrets), file=file, flush=True)
+
+    sequence = 0
+    previous_state = None
+    while True:
+        observation = load(run_dir / COPILOT_VIEW, {})
+        events = observation.get("events", [])
+        last_at = events[-1]["at"] if events else None
+        result = load(run_dir / "worker-result.json")
+        # Native routing can settle the claim just before the launcher saves its result.
+        saving_result = (run and not run["active"] and not run["superseded"] and run["ended_at"]
+                         and time.time() - run["ended_at"] < 2 and (run_dir / "worker-started.json").is_file())
+        finished = result is not None or not run or run["superseded"] or (not run["active"] and not saving_result)
+        response = ""
+        if finished:
+            status = run["status"] if run and not run["active"] else (result or {}).get("status", "saved")
+            state = f"settled ({status})"
+            try:
+                response = (run_dir / "worker-response.json").read_text(encoding="utf-8").strip()
+            except FileNotFoundError:
+                pass
+        elif not run["active"] or observation.get("phase") == "finishing":
+            state = "finishing"
+        elif tool := observation.get("waiting"):
+            state = f"running, waiting on {tool}"
+        elif events:
+            state = "running"
+        elif observation.get("phase") == "running" or (not observation and launched):
+            state = "running, no Copilot output yet"
+        else:
+            state = "starting"
+        # Older saved views wrote only the response to stdout.
+        legacy_response = response and not observation
+        info = sys.stderr if legacy_response else sys.stdout
+        if state != previous_state:
+            suffix = f". Last Copilot progress at {last_at}" if last_at else ""
+            show(f"Copilot run {run_id} is {state}{suffix}.", info)
+            previous_state = state
+        for event in events:
+            if event["sequence"] > sequence:
+                show(f"[{event['at']}] {event['text']}")
+                sequence = event["sequence"]
+        if finished:
+            reason = (result or {}).get("reason") or (run["error"] if run else None)
+            if reason:
+                show("Worker result: " + reason.removesuffix(f" See {run_dir / 'copilot.log'}"), info)
+            if response:
+                show(response if legacy_response else f"Final Copilot response\n{response}")
+            elif not events:
+                show("This run settled without a Copilot transcript.")
+            else:
+                show("No final Copilot response was saved.")
+            if run and run["superseded"]:
+                show("A newer run exists for this worker. Reopen the viewer to follow it.", info)
+            return
+        time.sleep(0.5)
+        run = session_run(args, run_id)
+
+
 def connect(args):
     card = card_dir(args, create=False)
     directory = worker_directory(card, args.worker)
@@ -1395,16 +1500,16 @@ def connect(args):
                 raise WorkflowError("The card already has an active worker or operator session")
             (directory / COPILOT_HISTORY).unlink(missing_ok=True)
         return
-    if copilot and not args.take:
-        run_dir = card / "runs" / str(copilot["run_id"])
-        response = run_dir / "worker-response.json"
-        if not response.is_file():
-            raise WorkflowError(f"No completed Copilot response. See {run_dir / 'copilot.log'}")
-        content = response.read_text(encoding="utf-8")
-        print("".join(char for char in content if char in "\n\t" or not unicodedata.category(char).startswith("C")))
-        return
     if not args.take:
         try:
+            run = session_run(args)
+            if run and session_agent(args, card, directory, run, copilot or {}) == "copilot":
+                run_id = run["id"]
+                return view_copilot(args, card / "runs" / str(run_id), run_id, run,
+                                    launched=(copilot or {}).get("run_id") == run_id)
+            if not run and copilot:
+                run_id = copilot["run_id"]
+                return view_copilot(args, card / "runs" / str(run_id), run_id, None, launched=True)
             return view_session(directory)
         except KeyboardInterrupt:
             return 130

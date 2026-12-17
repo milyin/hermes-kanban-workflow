@@ -1,6 +1,8 @@
 """Run GitHub Copilot CLI with an isolated home and native shell sandbox."""
 
+from collections import deque
 from contextlib import ExitStack, contextmanager
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -14,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from uuid import UUID, uuid4
 
 from codex_session import Cancelled, WorkflowError, signal_group
@@ -371,6 +374,11 @@ def redact(text, secrets):
     return CREDENTIAL_VALUES.sub(redact_value, text)
 
 
+def copilot_display_text(text, secrets):
+    plain = "".join(char for char in text if char in "\n\t" or not unicodedata.category(char).startswith("C"))
+    return redact(plain, secrets)
+
+
 def redact_json_values(value, secrets):
     if isinstance(value, str):
         return redact(value, secrets)
@@ -425,9 +433,86 @@ def retain_history(config, session_id, destination, env):
 
 
 COPILOT_SHELL_TOOLS = {"shell", "bash", "powershell", "local_shell"}
+COPILOT_VIEW = "worker-copilot-view.json"
+COPILOT_VIEW_LIMIT = 64
 
 
-def copilot_events(path, offset, budget, progress):
+class CopilotObservation:
+    """Keep a small, display-only view beside this run's result."""
+
+    def __init__(self, run_dir, secrets, prompt, instruction):
+        self.path = run_dir / COPILOT_VIEW
+        self.secrets = secrets
+        self.prompt = prompt
+        self.instruction = instruction
+        self.phase = "starting"
+        self.events = deque(maxlen=COPILOT_VIEW_LIMIT)
+        self.tools = {}
+        self.sequence = 0
+        self.dirty = True
+        self.flush()
+
+    def observe(self, kind, data, timestamp):
+        if kind == "user.message":
+            self.phase = "running"
+            self.dirty = True
+            return
+        if kind == "assistant.message":
+            content = data.get("content")
+            if not isinstance(content, str) or not content.strip():
+                return
+            content = content.replace(self.prompt, "[redacted]")
+            if self.instruction:
+                content = content.replace(self.instruction, "[redacted]")
+            text = copilot_display_text(content, self.secrets)
+            text = f"Copilot: {text[:4096]}" + ("…" if len(text) > 4096 else "")
+        elif kind in {"tool.execution_start", "tool.execution_complete"}:
+            call = data.get("toolCallId")
+            if not isinstance(call, str) or not call:
+                return
+            if kind == "tool.execution_start":
+                name = data.get("toolName")
+                tool = "shell" if isinstance(name, str) and name in COPILOT_SHELL_TOOLS else "tool"
+                if len(self.tools) >= COPILOT_VIEW_LIMIT and call not in self.tools:
+                    self.tools.pop(next(iter(self.tools)))
+                self.tools[call] = tool
+                text = f"Tool started ({tool})"
+            else:
+                tool = self.tools.pop(call, "tool")
+                outcome = "failed" if data.get("success") is False else "completed"
+                text = f"Tool {outcome} ({tool})"
+        else:
+            return
+        try:
+            at = datetime.fromisoformat(timestamp)
+            if at.utcoffset() is None:
+                raise ValueError("Missing timezone")
+            at = at.astimezone(timezone.utc)
+        except (TypeError, ValueError, OverflowError):
+            at = datetime.now(timezone.utc)
+        self.sequence += 1
+        self.events.append({"sequence": self.sequence, "at": at.isoformat(timespec="seconds"), "text": text})
+        self.phase = "running"
+        self.dirty = True
+
+    def finish(self):
+        self.phase = "finishing"
+        self.tools.clear()
+        self.dirty = True
+        self.flush()
+
+    def flush(self):
+        if self.dirty:
+            try:
+                save(self.path, {"phase": self.phase, "events": list(self.events),
+                                 "waiting": next(reversed(self.tools.values()), None)})
+            except OSError:
+                # The optional view must never prevent a worker from handing off.
+                return
+            self.dirty = False
+
+
+def copilot_events(path, offset, budget, progress, observation=None, *, correction=False):
     """Observe complete session records. CLI stdout varies with sandbox mode."""
     try:
         if path.resolve(strict=True) != path:
@@ -440,7 +525,8 @@ def copilot_events(path, offset, budget, progress):
             return offset
         file.seek(offset)
         for _ in range(256):
-            budget.remaining()
+            if budget is not None:
+                budget.remaining()
             line = file.readline()
             if not line.endswith(b"\n"):
                 break
@@ -450,6 +536,10 @@ def copilot_events(path, offset, budget, progress):
                 if event.get("checkpoint") is True or event.get("agentId"):
                     continue
                 kind, data = event["type"], event["data"]
+                if observation is not None and (not correction or kind == "user.message"):
+                    observation.observe(kind, data, event.get("timestamp"))
+                if budget is None:
+                    continue
                 if kind == "user.message" and budget.phase[0] == "startup":
                     progress.activity.refresh_baseline(event.get("timestamp"))
                     budget.started()
@@ -667,6 +757,7 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
             f"{instruction}\n\nUse {shlex.quote(str(workspace))} as the shell working directory "
             "for card work. Read repository instructions there."
         )
+        observation = CopilotObservation(run_dir, secrets_to_redact, prompt, instruction) if role else None
         command = copilot_command(model, effort, native_sandbox)
         command.extend(("--silent", "--stream=off", "--no-ask-user"))
         if not native_sandbox:
@@ -725,7 +816,9 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                             raw, errors = process.communicate(timeout=budget.remaining(1))
                         except subprocess.TimeoutExpired as pending:
                             errors = pending.stderr or b""
-                            offset = copilot_events(events, offset, budget, progress)
+                            offset = copilot_events(events, offset, budget, progress, observation, correction=correction)
+                            if observation is not None:
+                                observation.flush()
                             progress.sample()
                         else:
                             budget.remaining()
@@ -733,6 +826,10 @@ def _run_copilot(workspace, instruction, model, run_dir, lease, *, policy, priva
                 except WorkerDeadline:
                     write_diagnostics(errors, correction=correction)
                     raise
+            if observation is not None:
+                # A short turn can write its entire journal before the first live poll.
+                copilot_events(events, offset, None, None, observation, correction=correction)
+                observation.finish()
             raw = raw.strip()
             diagnostics = write_diagnostics(errors, correction=correction)
             combined = diagnostics + "\n" + raw.decode("utf-8", errors="replace")

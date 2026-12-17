@@ -179,6 +179,8 @@ Copilot retains one private conversation event log per board, card, and worker. 
 
 Set `HERMES_WORKFLOW_PYTHON` if the session launcher should use a Python interpreter outside the installed workflow virtual environment.
 
+The default Copilot view shows the run ID and state, recent assistant updates, and timestamped tool activity. It follows new output until the run settles, then shows the final response or the available failure. Multiple viewers can follow the same run. Press Ctrl-C to leave without interrupting the worker or affecting its claim. If a newer run starts, reopen the viewer to follow it.
+
 ## 6. Uninstall and reinstall a project workflow
 
 Use the installer from this project's retained source checkout. If its `install.sh --help` does not list `uninstall`, update the workflow first. For an older, interrupted setup, finish setup with a release that supports `uninstall` before using this procedure.
