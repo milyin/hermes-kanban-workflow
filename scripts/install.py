@@ -696,7 +696,7 @@ def configure_workers(home, checkout, updates, *, non_interactive, new_only, exp
     while True:
         try:
             save_workers(home, checkout, updates, new_only=new_only, expected=expected, explain=explain,
-                         prompt_token=explain and not non_interactive, codex_default=codex_default)
+                         prompt_token=not non_interactive, codex_default=codex_default)
         except WorkerPreflightError as error:
             if non_interactive:
                 raise

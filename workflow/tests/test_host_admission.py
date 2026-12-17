@@ -537,9 +537,10 @@ class HostAdmissionTest(unittest.TestCase):
                 private.mkdir(mode=0o700)
                 checkpoint = self.root / "reviewer-correction.json"
                 state = {"pending": {"attempt": 0, "diagnostic": "Malformed JSON"}, "session_id": str(session)}
-                kanban.save(self.root / "copilot-run.json", {"run_id": 2, "host_mode": False})
+                previous = {"run_id": 2, "host_mode": False} if legacy else {"run_id": 2}
+                kanban.save(self.root / "copilot-run.json", previous)
                 if not legacy:
-                    state.update(implementation_run_id=1, agent="copilot", host_mode=False)
+                    state.update(implementation_run_id=1, agent="copilot")
                 kanban.save(checkpoint, state)
                 self.assertFalse(worker.retire_obsolete_review(self.root, checkpoint, state, 1))
                 self.assertTrue(private.exists())

@@ -139,8 +139,7 @@ Triage card can move to Ready once its parents have finished.
 
 Unsafe mode is a separate opt-in for each role and requires confirmation when saved.
 It gives that worker access as the Hermes host user, including host files and the inherited
-environment. For Copilot, the card's Unsafe option takes precedence over the profile's host
-mode. Copilot still respects administrator device policies that require its sandbox.
+environment. Copilot still respects administrator device policies that require its sandbox.
 
 ### Manage Cron in the dashboard
 

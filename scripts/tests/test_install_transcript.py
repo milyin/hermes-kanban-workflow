@@ -642,6 +642,7 @@ class InstallationTranscriptTest(unittest.TestCase):
         self.assert_in_order(transcript, "Configure COPILOT_GITHUB_TOKEN for the Hermes gateway", COPILOT_ACTION,
                              "Managed Copilot isolation requires an administrator policy", COPILOT_ACTION,
                              "Copilot preflight passed", "Project initialized.")
+        self.assertEqual(1, transcript.count(COPILOT_TOKEN_PROMPT))
         self.assertEqual([["copilot", ["fixture-copilot-model"]]] * 3,
                          [call for call in self.calls() if call[0] == "copilot"])
         self.assertFalse((self.root / PENDING_WORKERS).exists())
@@ -717,6 +718,31 @@ class InstallationTranscriptTest(unittest.TestCase):
         for file in self.root.rglob("*"):
             if file.is_file() and not file.is_symlink() and file != token and ".git" not in file.parts:
                 self.assertNotIn(supplied.encode(), file.read_bytes(), str(file))
+
+    def test_guided_copilot_recheck_prompts_after_skipped_and_malformed_entry(self):
+        self.env.pop("COPILOT_GITHUB_TOKEN")
+        malformed = "synthetic invalid credential"
+        supplied = "fixture-copilot-recheck-credential"
+        self.env["TRANSCRIPT_TOKEN_SHA256"] = sha256(supplied.encode()).hexdigest()
+
+        def recheck_after_skip():
+            self.provision_copilot_policy()
+            return "recheck"
+
+        answers = [*CUSTOM_SETTINGS, ("Model for the reviewer card worker", ""), (REVIEWER_EFFORT, ""),
+                   (COPILOT_TOKEN_PROMPT, ""), (COPILOT_ACTION, recheck_after_skip),
+                   (COPILOT_TOKEN_PROMPT, malformed), (COPILOT_ACTION, "recheck"),
+                   (COPILOT_TOKEN_PROMPT, supplied)]
+        status, transcript = self.guided_local(answers, failure="copilot-credential")
+        self.assertEqual(0, status, transcript)
+        self.assert_in_order(transcript, COPILOT_TOKEN_PROMPT, "Configure COPILOT_GITHUB_TOKEN", COPILOT_ACTION,
+                             COPILOT_TOKEN_PROMPT, "Enter one Copilot-authorized token on a single line.",
+                             COPILOT_ACTION, COPILOT_TOKEN_PROMPT, "Copilot preflight passed")
+        self.assertNotIn(malformed, transcript)
+        self.assertNotIn(supplied, transcript)
+        self.assertEqual(supplied + "\n", (self.root / COPILOT_TOKEN).read_text())
+        self.assertEqual([["copilot", ["auto"]]] * 2, [call for call in self.calls() if call[0] == "copilot"])
+        self.assertEqual("agent: copilot\n", (self.root / PROJECT / WORKER).read_text())
 
     def test_repeat_setup_preflights_legacy_pending_choice_using_the_sandbox(self):
         status, transcript = self.unattended("--workflow-repo", "")
