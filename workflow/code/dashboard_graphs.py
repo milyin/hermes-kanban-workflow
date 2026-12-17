@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import shutil
 import sqlite3
+import stat
 import statistics
 import subprocess
 import sys
@@ -59,16 +60,24 @@ def object_value(value):
 
 
 def archive_paths(start, end):
-    day = datetime.fromtimestamp(start).date()
-    last = datetime.fromtimestamp(end).date()
+    # Archive names follow the collector's calendar, while sample timestamps are UTC.
+    padding = timedelta(days=1)
+    day = datetime.fromtimestamp(start, timezone.utc).date() - padding
+    last = datetime.fromtimestamp(end, timezone.utc).date() + padding
+    earliest_mtime = start - padding.total_seconds()
     while day <= last:
-        for directory in ARCHIVE_DIRS:
-            match = next((p for p in (directory / day.strftime("sa%Y%m%d"), directory / day.strftime("sa%d"))
-                          if p.is_file()), None)
-            if match:
-                yield match
+        candidates = (directory / day.strftime(pattern) for directory in ARCHIVE_DIRS
+                      for pattern in ("sa%Y%m%d", "sa%d"))
+        for path in candidates:
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            # A rotating saDD name can still refer to the previous month.
+            if stat.S_ISREG(info.st_mode) and info.st_mtime >= earliest_mtime:
+                yield path
                 break
-        day += timedelta(days=1)
+        day += padding
 
 
 def archive_rows(sadf, archive):
@@ -114,13 +123,12 @@ def host_history(start, end):
                     continue
                 for row in rows:
                     point = sample(row)
-                    if point is None:
+                    if point is None or not start <= point["at"] <= end:
                         continue
+                    samples[point["at"]] = point
                     interval = number(row["timestamp"].get("interval"))
                     if interval:
                         intervals.append(interval)
-                    if start <= point["at"] <= end:
-                        samples[point["at"]] = point
             except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, subprocess.SubprocessError):
                 incomplete = True
     times = sorted(samples)

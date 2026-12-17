@@ -1,8 +1,10 @@
 from contextlib import closing
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import sqlite3
+import time
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -87,6 +89,53 @@ class DashboardGraphsTest(unittest.TestCase):
         self.assertEqual(2, sample["cpu_busy_percent"])
         self.assertEqual(600, host["cadence_seconds"])
         self.assertTrue(host["limited"])
+
+    def test_host_history_reads_adjacent_archive_dates_regardless_of_dashboard_timezone(self):
+        def utc(date, clock):
+            return datetime.fromisoformat(f"{date}T{clock}+00:00").timestamp()
+
+        def row(date, clock, interval=600):
+            return {"timestamp": {"date": date, "time": clock, "utc": 1, "interval": interval},
+                    "memory": {"avail": 1048576}}
+
+        directory = self.database.parent
+        day = "2026-12-16"
+        archives = {
+            "sa15": [row(day, "00:20:00")],  # The collector rotates west of UTC.
+            "sa16": [row(day, "22:40:00"), row(day, "22:10:00", 60), row(day, "22:11:00", 60)],
+            "sa20261217": [row(day, "23:20:00")],  # The collector rotates east of UTC.
+        }
+        for name, rows in archives.items():
+            path = directory / name
+            path.touch()
+            modified = utc(day, rows[0]["timestamp"]["time"])
+            os.utime(path, (modified, modified))
+
+        self.addCleanup(time.tzset)
+        with patch.object(graphs, "ARCHIVE_DIRS", (directory,)), \
+                patch.object(graphs.shutil, "which", return_value="sadf"), \
+                patch.object(graphs, "archive_rows", side_effect=lambda _, path: archives[path.name]):
+            for zone in ("UTC0", "EST5", "JST-9"):
+                with self.subTest(zone=zone), patch.dict(os.environ, {"TZ": zone}):
+                    time.tzset()
+                    host = graphs.host_history(utc(day, "22:30:00"), utc(day, "23:30:00"))
+                    self.assertEqual([utc(day, at) for at in ("22:40:00", "23:20:00")],
+                                     [point["at"] for point in host["samples"]])
+                    self.assertEqual(600, host["cadence_seconds"])
+                    self.assertFalse(host["limited"])
+
+                    host = graphs.host_history(utc(day, "00:10:00"), utc(day, "00:50:00"))
+                    self.assertEqual([utc(day, "00:20:00")], [point["at"] for point in host["samples"]])
+
+    def test_archive_paths_excludes_stale_rotating_filenames(self):
+        start = datetime(2026, 12, 16, 23, tzinfo=timezone.utc).timestamp()
+        directory = self.database.parent
+        fresh, stale = directory / "sa16", directory / "sa17"
+        for path, modified in ((fresh, start), (stale, start - 30 * 86400)):
+            path.touch()
+            os.utime(path, (modified, modified))
+        with patch.object(graphs, "ARCHIVE_DIRS", (directory,)):
+            self.assertEqual([fresh], list(graphs.archive_paths(start, start + 1800)))
 
     def test_missing_sysstat_leaves_the_host_history_empty(self):
         with patch.object(graphs.shutil, "which", return_value=None):
