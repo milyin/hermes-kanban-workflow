@@ -328,7 +328,7 @@ Worker presets and the deployment credential file are read on the next dispatch.
 
 #### Update older Copilot presets
 
-Older Copilot presets may contain `host_mode`. Managed launches use the native sandbox regardless of that value. Run `./setup.sh worker PROFILE --agent copilot` to preflight and remove the retired key while keeping the preset's model, effort, and prompt. You can also save the worker preset in Workflow settings. Pending selections from an older installer preflight in the native sandbox when resumed. A conversation that ran under the retired protection setting requires a new managed dispatch before takeover is available.
+Older Copilot presets may contain `host_mode`. Managed launches use the native sandbox regardless of that value. Run `./setup.sh worker PROFILE --agent copilot` to preflight and remove the retired key while keeping the preset's model, effort, and prompt. The next worker preset edit saved in Workflow settings also removes the retired key. Pending selections from an older installer preflight in the native sandbox when resumed. A conversation that ran under the retired protection setting requires a new managed dispatch before takeover is available.
 
 #### Select a sandbox policy for a deployment
 
