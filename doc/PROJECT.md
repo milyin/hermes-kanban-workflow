@@ -231,7 +231,7 @@ field for each value. Erase a field or select its default suggestion to clear it
 ```
 
 For unattended initialization, pass `--worker-model PROFILE MODEL` and
-`--worker-effort PROFILE EFFORT` to bootstrap or `./install.sh init`. Both options can be repeated.
+`--worker-effort PROFILE EFFORT` to bootstrap or `./scripts/workflow install init`. Both options can be repeated.
 Pass an empty quoted value to clear the respective override and use `--copilot-worker PROFILE` to
 choose Copilot during initialization. Changing CLI in setup resets the previous CLI-specific
 model and effort unless the command supplies replacement values. Managed Copilot preflight tests
@@ -353,7 +353,7 @@ Setup asks whether to enable each Field Service direction. Both default to off. 
 - **Upstream** captures edits to managed profile prompts, skill packages, plugins, and shared code. Field Service uses the configured GitHub App to open or update a draft in `milyin/hermes-kanban-workflow` when the staged candidate has a shareable source diff against current upstream. Independent reviewers review the draft through the normal project workflow.
 - **Downstream** captures the installed source and managed runtime edits, then stages the local delta in a clean checkout at the current upstream commit. It keeps compatible changes and tries to combine independent text edits. Before installing a staged update involving local changes, Field Service requires the local behavior verifier even when Git applies every edit cleanly. Missing or failed verification appears on **Workflow → Profiles → Field Service** with the pinned revisions, affected paths, diagnostic, and snapshot ref. The managed updater rechecks the source, runtime edits, upstream, and permissions before switching the installation to the verified tree. Restart the gateway after active runs finish if the refresh calls for it.
 
-To change directions, rerun `.hermes-local/kanban-workflow/source/install.sh init` from the installation directory. Once the profile is installed, you can also set `upstream` and `downstream` to `true` or `false` in `.hermes-local/kanban-workflow/field-service.yaml`.
+To change directions, rerun `.hermes-local/kanban-workflow/source/scripts/workflow install init` from the installation directory. Once the profile is installed, you can also set `upstream` and `downstream` to `true` or `false` in `.hermes-local/kanban-workflow/field-service.yaml`.
 
 With a local behavior verifier installed, choose **Prepare with Field Service** to ask the model to adapt conflicting managed text files to the upstream version. Inspect the verified proposal and use a fresh **Pull** or **Push** preview to confirm the action under the configured direction. For changes that span files or need an operator decision, use the terminal procedure below. Field Service incidents stay on the installation's profile page.
 

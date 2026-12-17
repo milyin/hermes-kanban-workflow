@@ -110,7 +110,7 @@ def inventory(home, checkout, profiles):
 
     add("Project checkout and installation branch", "Installation",
         [f"Runtime/{WORKPROMPTS_ROOT_FILE}", "Runtime/kanban-workflow/installation-id", "Project/.git/config"],
-        "Bind a new installation with `./install.sh init` from the retained workflow checkout. "
+        "Bind a new installation with `./scripts/workflow install init` from the retained workflow checkout. "
         "Use `git branch --show-current` in the project checkout to inspect its branch.",
         lambda: (PRIVATE, "Installation binding") if checkout else ("Unbound or unavailable", "No usable binding"))
     add("Board and scratch workspace routing", "Installation",
@@ -138,7 +138,7 @@ def inventory(home, checkout, profiles):
         sandbox)
     add("Repository routing and release gates", "Project",
         ["Project/repositories.yaml · operator, repositories (path, source_url, base_branch, final_branch, approvers, required_checks)"],
-        "Edit Project/repositories.yaml on the host and run `./install.sh check` from the retained workflow checkout. "
+        "Edit Project/repositories.yaml on the host and run `./workflow install check` from the installation directory. "
         "Confirm branch protections and access in GitHub separately.",
         lambda: project_group("repositories.yaml", lambda runtime: any(project_repositories(runtime).values())))
     def app():
@@ -154,7 +154,8 @@ def inventory(home, checkout, profiles):
         ["Project/github-app.yaml · app_id, slug, installation_id",
          f"Runtime/{PROJECT_KEY}", "Runtime/kanban-workflow/github-app.yaml (legacy without project binding)"],
         "Follow doc/GITHUB_APP.md. Have the administrator install the App on the authorized repositories "
-        "and provision the key using `./install.sh init` from the retained checkout. Verify installation access in GitHub.",
+        "and provision the key using `./scripts/workflow install init` from the retained checkout. "
+        "Verify installation access in GitHub.",
         app)
     add("Publication attribution", "Publishing process",
         [f"Workflow host environment · {INSTALLATION_NAME_ENV}", "System hostname (fallback)"],
@@ -199,7 +200,7 @@ def inventory(home, checkout, profiles):
         lambda: (PRIVATE, "Override") if project_file(PREREQUISITES) is not None else ("None declared", "Default"))
     add("Field Service directions", "Installation", [f"Runtime/{FIELD_SERVICE} · upstream, downstream",
                                                        "Installed source/.git/config · hermes.templateUpstream"],
-        "Review `./install.sh init --help` in the retained workflow checkout. Use its explicit Field Service "
+        "Review `./scripts/workflow install init --help` in the retained workflow checkout. Use its explicit Field Service "
         "direction flags and restart the gateway after active turns finish. See doc/WORKFLOW.md for upstream setup.",
         lambda: (directions(home), inherited(info(home / FIELD_SERVICE) is not None, "Both disabled by default")))
 

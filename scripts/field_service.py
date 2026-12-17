@@ -1,7 +1,6 @@
 """Run the locally authorized workflow maintenance operations."""
 # Copyright (c) 2026
 
-import argparse
 from functools import partial
 import json
 from pathlib import Path
@@ -18,7 +17,8 @@ from project import github_repo
 from project_branches import commit_workflow_edits, sync_project_branch
 from repository import command
 from template_update import CREDENTIAL, git, publication_token, push_publication, require_clean, revision, update
-from upgrade_configuration import add_upgrade_options, reconcile_upgrade
+from upgrade_configuration import reconcile_upgrade
+from workflow_arguments import update_parser
 from workprompts import edit_lock, read_prompt, registered_repository
 
 
@@ -128,7 +128,7 @@ def maintain(root, approve_command=None, *, reconcile_from=None):
     home = deployment_home(root)
     marker = home / UNINSTALLED
     if marker.exists() or marker.is_symlink():
-        raise ValueError("Workflow is uninstalled. Run ./install.sh init from the retained checkout.")
+        raise ValueError("Workflow is uninstalled. Run ./scripts/workflow install init from the retained checkout.")
     enabled = directions(home)
     verifier = field_service_conflicts.verifier(home) if any(enabled.values()) else None
     proposal = None
@@ -197,13 +197,7 @@ def maintain(root, approve_command=None, *, reconcile_from=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="./workflow update", description=__doc__, allow_abbrev=False)
-    default_root = Path(__file__).resolve().parents[3]
-    parser.add_argument("--deployment-root", "--root", default=default_root, type=Path, help=argparse.SUPPRESS)
-    parser.add_argument("--reconcile-from", type=Path, metavar="CHECKOUT",
-                        help="verify and install the committed tree from a separate reconciliation checkout")
-    add_upgrade_options(parser)
-    args = parser.parse_args()
+    args = update_parser(Path(__file__).resolve().parents[3]).parse_args()
     try:
         return maintain(args.deployment_root.resolve(strict=True), args.approve_command,
                         reconcile_from=args.reconcile_from)

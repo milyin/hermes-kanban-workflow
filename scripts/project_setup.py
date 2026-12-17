@@ -1,6 +1,5 @@
-"""Change named worker presets and the project cron YAML."""
+"""Manage named worker presets, project cron, and the gateway service."""
 
-import argparse
 from hashlib import sha256
 import json
 import os
@@ -17,9 +16,10 @@ import install_ui as ui
 
 from deployment import deployment_home, environment, installation_lock
 from model_choices import effort_summary, identifier, validate_effort, worker_catalog
-from profile_names import installed_profile_names, profile_name
+from profile_names import installed_profile_names
 from runtime_packages import info, profile_distributions, read_file, write_atomic
-from worker_settings import AGENTS, read_worker, resolve_worker, validate_worker, worker_launch, worker_path
+from worker_settings import read_worker, resolve_worker, validate_worker, worker_launch, worker_path
+from workflow_arguments import setup_parser
 from workprompts import edit_lock, registered_repository
 
 
@@ -277,31 +277,7 @@ def cron_setup(checkout, system, action):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="./workflow setup", description=__doc__, allow_abbrev=False)
-    parser.add_argument("--deployment-root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
-    actions = parser.add_subparsers(dest="action", required=True)
-    worker = actions.add_parser("worker", help="show or change a profile's named worker")
-    worker.add_argument("profile", type=profile_name)
-    worker.add_argument("--agent", choices=AGENTS)
-    worker.add_argument("--check", action="store_true", help="preflight the selected Copilot worker without saving")
-    modes = worker.add_mutually_exclusive_group()
-    modes.add_argument("--host-mode", dest="host_mode", action="store_true", default=None,
-                       help="opt this Copilot worker into host-user execution")
-    modes.add_argument("--sandboxed", dest="host_mode", action="store_false",
-                       help="require the native Copilot sandbox for this worker")
-    models = worker.add_mutually_exclusive_group()
-    models.add_argument("--model")
-    models.add_argument("--default-model", action="store_true")
-    models.add_argument("--choose", action="store_true", help="choose the model and effort interactively")
-    efforts = worker.add_mutually_exclusive_group()
-    efforts.add_argument("--effort", help="request a reasoning level or a Fusion routing tier")
-    efforts.add_argument("--default-effort", action="store_true", help="clear the worker effort override")
-    cron = actions.add_parser("cron", help="show or edit the project cron YAML")
-    cron.add_argument("operation", choices=("show", "edit"), help="print or edit the effective project schedule")
-    service = actions.add_parser("service", help="control the project gateway and check native cron readiness")
-    service.add_argument("operation", choices=("enable", "disable", "restart", "status", "run"),
-                         help="manage the project gateway service or run it in the foreground")
-    args = parser.parse_args(argv)
+    args = setup_parser().parse_args(argv)
     try:
         home = deployment_home(args.deployment_root)
         if os.environ.get("HERMES_KANBAN_TASK") or os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT"):

@@ -7,16 +7,17 @@ from pathlib import Path
 import sys
 
 from deployment import deployment_home, installation_root
+from workflow_arguments import install_parser, parse_install_args, setup_parser, update_parser
 
 
 COMMANDS = {
-    "bootstrap": "download and initialize a deployment",
-    "install": "initialize, update, check, or uninstall a deployment",
-    "shell": "open the deployment shell",
-    "setup": "configure worker presets, cron, and the gateway service",
-    "update": "run enabled workflow maintenance",
-    "quota": "show Codex quota and reset times",
-    "worker": "view or take control of a worker session",
+    "bootstrap": "Download and initialize a deployment.",
+    "install": "Initialize, update, check, or uninstall a deployment.",
+    "shell": "Open the deployment shell.",
+    "setup": "Configure worker presets, cron, and the gateway service.",
+    "update": "Run enabled workflow maintenance.",
+    "quota": "Show Codex quota and reset times.",
+    "worker": "View or take control of a worker session.",
 }
 
 WORKER_ACTIONS = {
@@ -27,7 +28,7 @@ WORKER_ACTIONS = {
 
 
 def worker_args(arguments):
-    parser = argparse.ArgumentParser(prog="./workflow worker", description=COMMANDS["worker"].capitalize(),
+    parser = argparse.ArgumentParser(prog="./workflow worker", description=COMMANDS["worker"],
                                      allow_abbrev=False)
     actions = parser.add_subparsers(dest="action", required=True, metavar="ACTION")
     for name, (description, _) in WORKER_ACTIONS.items():
@@ -63,8 +64,18 @@ def main():
         arguments = worker_args(arguments)
     if command in ("shell", "quota"):
         leaf = argparse.ArgumentParser(prog=f"./workflow {command}",
-                                       description=COMMANDS[command].capitalize(), allow_abbrev=False)
+                                       description=COMMANDS[command], allow_abbrev=False)
         leaf.parse_args(arguments)
+
+    # Show delegated command help with the same parsers used by the runtime.
+    # Help also works before installation, without importing runtime dependencies.
+    if any(arg in ("-h", "--help") for arg in arguments):
+        if command == "install":
+            parse_install_args(install_parser(), arguments)
+        elif command == "setup":
+            setup_parser().parse_args(arguments)
+        elif command == "update":
+            update_parser().parse_args(arguments)
 
     directory = Path(__file__).resolve().parent
     checkout = directory.parent if directory.name == "scripts" else None
@@ -95,13 +106,6 @@ def main():
         script = runtime / name
         if not script.is_file():
             script = source / name
-        if command in ("setup", "update") and any(arg in ("-h", "--help") for arg in arguments):
-            module = "project_setup.py" if command == "setup" else "field_service.py"
-            python, module_path = home / "workflow-venv/bin/python", runtime / "code" / module
-            if not os.access(python, os.X_OK) or not module_path.is_file():
-                python, module_path = Path(sys.executable), source / "scripts" / module
-                os.environ["PYTHONPATH"] = str(source / "workflow")
-            return execute(parser, python, ["-B", str(module_path), *arguments])
     return execute(parser, script, ["--deployment-root", str(root), *arguments])
 
 

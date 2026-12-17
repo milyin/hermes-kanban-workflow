@@ -8,7 +8,7 @@ Install the [prerequisites](#1-prerequisites) first. The workflow installer requ
 curl -fsSL https://raw.githubusercontent.com/milyin/hermes-kanban-workflow/main/bootstrap.sh | bash
 ```
 
-Enter an absolute path or a path relative to the directory where you started the installer. For example, from `~/HERMES_DEV`, entering `HERMES_KANBAN_PREBINDGEN` installs the local Hermes instance in `~/HERMES_DEV/HERMES_KANBAN_PREBINDGEN/.hermes-local/`. Choose a dedicated directory for each installation. The installer refuses the home directory itself. The project workflow repository sits beside `.hermes-local/`. To reopen the wizard from the installation directory, run `.hermes-local/kanban-workflow/source/install.sh init`.
+Enter an absolute path or a path relative to the directory where you started the installer. For example, from `~/HERMES_DEV`, entering `HERMES_KANBAN_PREBINDGEN` installs the local Hermes instance in `~/HERMES_DEV/HERMES_KANBAN_PREBINDGEN/.hermes-local/`. Choose a dedicated directory for each installation. The installer refuses the home directory itself. The project workflow repository sits beside `.hermes-local/`. To reopen the wizard from the installation directory, run `.hermes-local/kanban-workflow/source/scripts/workflow install init`.
 
 Type a listed choice, or press Enter to use the default shown in brackets. If an answer is invalid or cannot be decoded, setup explains the problem and asks again at the same prompt. Set `NO_COLOR=1` for plain output.
 
@@ -45,23 +45,23 @@ bash bootstrap.sh --non-interactive --parent "/path/to/project" --workflow-repo 
 
 The public bootstrap also accepts these flags when streamed with `curl` and `bash` as above. It needs access to the shared template and runtime dependencies. The local Git option commits the project workflow defaults locally. To authorize unattended publication of the installation branch, pass its GitHub policy repository with `--workflow-repo` and arrange Git read and push access before running setup. `--workflow-branch` defaults to `main`. A fresh unattended project uses the default models and CLI-only dashboard settings and skips the App wizard. Field Service directions start off. Use `--enable-field-service-upstream` or `--enable-field-service-downstream` to opt in to either direction independently.
 
-Setup names the shared template checkout, the project workflow checkout, the Hermes runtime dependencies, and the workflow Python environment as it prepares them. For more detail, pass `--verbose` to bootstrap (`curl ... | bash -s -- --verbose`) or run the retained checkout's `install.sh init --verbose`. This shows subprocess exit status and output volume, plus recognized installer activity. Failures report the stage and an actionable cause. Both modes keep raw Git and package output out of the transcript.
+Setup names the shared template checkout, the project workflow checkout, the Hermes runtime dependencies, and the workflow Python environment as it prepares them. For more detail, pass `--verbose` to bootstrap (`curl ... | bash -s -- --verbose`) or run the retained checkout's `./scripts/workflow install init --verbose`. This shows subprocess exit status and output volume, plus recognized installer activity. Failures report the stage and an actionable cause. Both modes keep raw Git and package output out of the transcript.
 
 On success, the installer prints **Project initialized** and reports Hermes and Codex model readiness as **unverified**. The project files are ready for the separate sign-in steps below.
 
 ## Resume interrupted initialization
 
-Fix the reported problem, then copy the resume command printed by the installer. It runs the shared workflow installer from the original directory, even if `env.sh` and the other launchers are still missing. Keep both checkouts. If bootstrap stopped before downloading the shared workflow, repeat your original bootstrap command with the same destination.
+Fix the reported problem, then copy the resume command printed by the installer. It runs the shared workflow installer from the original directory, even before `./workflow` is installed. Keep both checkouts. If bootstrap stopped before downloading the shared workflow, repeat your original bootstrap command with the same destination.
 
 Before the project workflow is bound, the command keeps the repository and starting branch you already selected. An unattended retry needs `--non-interactive` and the original `--workflow-repo` value, including `''` for local Git. Once the binding is saved, omit both `--workflow-repo` and `--workflow-branch`. For example, an unattended retry of a bound installation can run with stdin closed.
 
 ```bash
-cd -- "/path/to/project" && bash .hermes-local/kanban-workflow/source/install.sh init --non-interactive </dev/null
+cd -- "/path/to/project" && .hermes-local/kanban-workflow/source/scripts/workflow install init --non-interactive </dev/null
 ```
 
 Resuming a pending setup reuses saved Field Service settings and any locally imported GitHub App key. If a named worker failed preflight, repair the reported problem and reenter the unsaved worker choices when prompted. A saved key and a synchronized Git branch do not verify GitHub App publication or model access. The pending marker stays in place until setup succeeds.
 
-When setup prints **Project initialized**, run `bash .hermes-local/kanban-workflow/source/install.sh check` from the installation directory to check the local installation. Retry any sign-in failures separately from the project shell.
+When setup prints **Project initialized**, run `./workflow install check` from the installation directory to check the local installation. Retry any sign-in failures separately from the project shell.
 
 ## 2. Choose the project workflow repository
 
@@ -137,7 +137,7 @@ network:
 
 Review the repair in your project checkout and rerun the same init command. Keep any host rules the project requires when repairing a policy that intentionally permits network access.
 
-Use the optional App wizard during interactive setup to give all profiles a managed GitHub identity, including scheduled runs. Register or configure an App, import a host PEM for saved settings, or skip to keep the current setup. Skipping without an App or deferring the key leaves App-authenticated publication unavailable, including Field Service upstream drafts. Local Kanban work can continue. Rerun `./install.sh init` from the installed template checkout to supply the key later. `update` and non-interactive installation skip the wizard. The wizard commits public settings in `.hermes-kanban-project-workflow/github-app.yaml` and synchronizes them on the policy installation branch using bootstrap Git access. The PEM stays on the Hermes host. [GitHub App setup](doc/GITHUB_APP.md)
+Use the optional App wizard during interactive setup to give all profiles a managed GitHub identity, including scheduled runs. Register or configure an App, import a host PEM for saved settings, or skip to keep the current setup. Skipping without an App or deferring the key leaves App-authenticated publication unavailable, including Field Service upstream drafts. Local Kanban work can continue. Rerun `./scripts/workflow install init` from the installed template checkout to supply the key later. `update` and non-interactive installation skip the wizard. The wizard commits public settings in `.hermes-kanban-project-workflow/github-app.yaml` and synchronizes them on the policy installation branch using bootstrap Git access. The PEM stays on the Hermes host. [GitHub App setup](doc/GITHUB_APP.md)
 
 If a project prompt or scheduled job needs a terminal command that Hermes gates, declare the command in the project workflow repository. Guided and unattended setup apply the declared rules to the selected profiles. See [Project command approvals](doc/PROJECT.md#configure-command-approvals).
 

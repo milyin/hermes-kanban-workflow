@@ -303,14 +303,14 @@ sys.exit(worker.main())
 
     def test_workflow_take_requires_force_during_startup_cooldown(self):
         take = (self.workflow_launcher, "worker", "take", "developer", "t_123", "--board", "fixture")
-        self.finish(self.open_command(*take))
+        self.finish(self.open_command(*take), timeout=15)
         self.env["STARTUP_COOLDOWN"] = "1"
-        deferred = json.loads(self.finish(self.open_command(*take), os.EX_TEMPFAIL))
+        deferred = json.loads(self.finish(self.open_command(*take), os.EX_TEMPFAIL, timeout=15))
         self.assertEqual("seconds_since_startup", deferred["failed_threshold"]["metric"])
         self.env["DEFER_STARTUP"] = "1"
-        forced = self.finish(self.open_command(*take, "--force"))
+        forced = self.finish(self.open_command(*take, "--force"), timeout=15)
         self.assertIn(f"--remote unix://{self.worker / 'operator.sock'} resume {THREAD}", forced)
-        deferred = json.loads(self.finish(self.open_command(*take), os.EX_TEMPFAIL))
+        deferred = json.loads(self.finish(self.open_command(*take), os.EX_TEMPFAIL, timeout=15))
         self.assertEqual("seconds_since_startup", deferred["failed_threshold"]["metric"])
 
     def test_workflow_worker_view_forwards_the_board_and_rejects_force(self):

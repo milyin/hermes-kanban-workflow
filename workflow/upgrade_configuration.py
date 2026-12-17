@@ -14,18 +14,13 @@ from profile_names import PROFILE_NAME, installed_profile_names
 from project import write_runtime_text
 from project_policy import read_project_setting, read_yaml
 from runtime_packages import check_parents, info, write_atomic
+from workflow_arguments import APPROVE
 from workprompts import migrate_github_app_repositories, registered_repository
 
 
 AUTHORIZATION = "kanban-workflow/upgrade-command-approvals.json"
 PREREQUISITES = "upgrade-prerequisites.yaml"
-APPROVE = "--approve-command"
 EXECUTABLE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")
-
-
-def add_upgrade_options(parser):
-    parser.add_argument(APPROVE, metavar="COMMAND",
-                        help="authorize one exact declared command for this deployment")
 
 
 def approval_args(command):

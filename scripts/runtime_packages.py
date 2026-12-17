@@ -25,6 +25,7 @@ PROJECT_FILES = (
     "hermes_dashboard.py", "profile_names.py", "project_service.py", "service_guard.py",
     "project.py", "project_branches.py", "project_policy.py", "runtime_packages.py", "runtime_sources.py",
     "template_guard.py", "template_update.py", "workprompts.py", "worker_settings.py", "project_setup.py", "install_ui.py",
+    "workflow_arguments.py",
 )
 LAUNCHER_FILES = {name: name for name in ("env.sh", ".hermes-env.sh", "update.sh", "quota.sh", "setup.sh")}
 LAUNCHER_FILES["session.sh"] = "workflow/session.sh"

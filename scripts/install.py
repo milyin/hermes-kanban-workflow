@@ -1,6 +1,5 @@
 """Configure an isolated Hermes Kanban deployment."""
 
-import argparse
 import importlib.util
 import json
 import os
@@ -49,7 +48,8 @@ from workprompts import edit_lock, initialize, prompt_commit, register as regist
 from workprompts import recorded_repository, registered_repository
 from project_branches import configure_branch, git as project_git, installation_branch, project_branch, sync_project_branch
 from template_update import PUBLICATION_REPOSITORY
-from upgrade_configuration import add_upgrade_options, approval_args, reconcile_upgrade
+from upgrade_configuration import approval_args, reconcile_upgrade
+from workflow_arguments import install_parser, parse_install_args
 from workspace_setup import (WORKPROMPTS_NAME, acquire_workprompts, branch_name, current_branch, destination_state,
                              git_commit, github_clone_url, workprompts_destination)
 
@@ -251,7 +251,8 @@ def refresh_workflow(root, env, models=None, codex_model=None, *, verbose=False)
     home = deployment_home(root)
     venv_python = home / "workflow-venv" / "bin" / "python"
     if not venv_python.is_file():
-        raise ValueError(f"Workflow Python is missing at {venv_python}. Run ./install.sh init.")
+        raise ValueError(f"Workflow Python is missing at {venv_python}. "
+                         "Run ./scripts/workflow install init from the retained checkout.")
     if subprocess.run([str(venv_python), "-c", "import markdown_it"], env=env, capture_output=True).returncode:
         install_workflow_requirements(venv_python, env, verbose=verbose)
         load_workflow_site(home)
@@ -732,7 +733,8 @@ def configure_workers(home, checkout, updates, *, non_interactive, new_only, exp
 def check_managed_runtime(home):
     for artifact in ("workflow-venv/bin/python", "kanban-workflow/kanban.py"):
         if not (home / artifact).is_file():
-            raise ValueError(f"Missing installed workflow file: {home / artifact}. Run ./install.sh init.")
+            raise ValueError(f"Missing installed workflow file: {home / artifact}. "
+                             "Run ./scripts/workflow install init from the retained checkout.")
 
 
 def default_sandbox_policy():
@@ -984,7 +986,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
     require_dedicated_install_parent(home)
     if mode == "check":
         if uninstall_marker(home) is not None:
-            raise ValueError("Workflow is uninstalled. Run ./install.sh init from the retained checkout.")
+            raise ValueError("Workflow is uninstalled. Run ./scripts/workflow install init from the retained checkout.")
         check_managed_runtime(home)
         load_workflow_site(home)
         prompt_commit(configure_workprompts(root, home))
@@ -992,7 +994,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
         board = configured_board(home)
         info = read_board(root, board)
         if info and (info["archived"] or info.get("project_id") or info.get("default_workdir")):
-            raise ValueError(f"Run ./update.sh to prepare Kanban board {board} for scratch cards")
+            raise ValueError(f"Run ./workflow update to prepare Kanban board {board} for scratch cards")
         if info is None and board != "default":
             raise ValueError(f"Kanban board {board} is missing")
         ui.write(f"Kanban board {board} is ready for scratch cards in {root}")
@@ -1002,7 +1004,7 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
     with installation_lock(root):
         marker = uninstall_marker(home)
         if marker is not None and not setup:
-            raise ValueError("Workflow is uninstalled. Run ./install.sh init from the retained checkout.")
+            raise ValueError("Workflow is uninstalled. Run ./scripts/workflow install init from the retained checkout.")
         dispatch_state = saved_gateway_dispatch(marker) if marker is not None else None
         pending = home / FRESH_INSTALL_PENDING
         resuming = pending.exists()
@@ -1023,7 +1025,8 @@ def install(root, mode, non_interactive, *, workprompts=None, field_service=None
                 if dispatch_state is not None:
                     restore_gateway_dispatch(root, home, dispatch_state)
                 marker.unlink()
-                ui.write("Workflow reinstalled using the retained runtime and settings. Run ./install.sh check.")
+                ui.write("Workflow reinstalled using the retained runtime and settings. "
+                         "Run ./workflow install check from the installation directory.")
                 return
             if installed and installed != revision(TEMPLATE):
                 raise ValueError("Field Service has pending workflow changes. Apply them downstream before rerunning setup.")
@@ -1153,8 +1156,8 @@ def select_project_workflow(args, root, *, interactive):
 
 
 def init_command(root, options=()):
-    script = source_checkout(deployment_home(root)).relative_to(root) / "install.sh"
-    command = ["bash", str(script), "init", *options]
+    script = source_checkout(deployment_home(root)).relative_to(root) / "scripts/workflow"
+    command = [str(script), "install", "init", *options]
     if "--non-interactive" in options:
         command = ["env", "GIT_TERMINAL_PROMPT=0", *command]
     return f"{shlex.join(['cd', '--', str(root)])} && {shlex.join(command)}"
@@ -1222,52 +1225,14 @@ def report_init_recovery(root, home, args, interactive):
     ui.progress(f"Fix the reported problem if needed, then run this command to resume setup.\n  {init_command(root, options)}")
 
 
-INSTALL_MODES = {
-    "init": "Initialize or reinstall an isolated Hermes Kanban deployment.",
-    "update": "Run the installed deployment's enabled maintenance.",
-    "check": "Check the installed runtime, project binding, and board.",
-    "uninstall": "Remove managed launchers and disable dispatch while retaining deployment data.",
-}
-
-
-def install_parser(mode=None):
-    parser = argparse.ArgumentParser(prog="./workflow install" + (f" {mode}" if mode else ""),
-                                     description=INSTALL_MODES.get(mode, __doc__), allow_abbrev=False)
-    if mode is None:
-        parser.add_argument("mode", choices=INSTALL_MODES, nargs="?", default="init",
-                            help="initialize or reinstall (default), run maintenance, check readiness, or uninstall")
-    if mode in (None, "init"):
-        parser.add_argument("--workflow-repo", help="GitHub project workflow repository, or empty for local Git")
-        parser.add_argument("--workflow-branch", help="project workflow starting branch (default: main)")
-        parser.add_argument("--enable-field-service-upstream", action="store_true", default=None,
-                            help="enable publication of shareable workflow edits")
-        parser.add_argument("--enable-field-service-downstream", action="store_true", default=None,
-                            help="enable installation of upstream workflow updates")
-        parser.add_argument("--copilot-worker", type=profile_name, action="append", default=[],
-                            help="enable Copilot with its default model for this named profile (repeatable)")
-        parser.add_argument("--worker-model", action="append", nargs=2, metavar=("PROFILE", "MODEL"), default=[],
-                            help="set a named worker model (empty inherits)")
-        parser.add_argument("--worker-effort", action="append", nargs=2, metavar=("PROFILE", "EFFORT"), default=[],
-                            help="set a named worker effort or Fusion tier (empty clears)")
-        parser.add_argument("--non-interactive", action="store_true", help="use defaults for new settings")
-    if mode in (None, "init", "update"):
-        parser.add_argument("--verbose", action="store_true", default=os.environ.get("HERMES_INSTALL_VERBOSE") == "1",
-                            help="show sanitized transfer and installation diagnostics")
-    if mode in (None, "update"):
-        add_upgrade_options(parser)
-    return parser
-
-
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if len(argv) == 2 and argv[0] in INSTALL_MODES and argv[1] in ("-h", "--help"):
-        install_parser(argv[0]).parse_args(argv[1:])
     parser = install_parser()
     # The updater running during the first refresh may still pass its previous positional path.
     if (len(argv) == 2 and argv[0] == "update" and not argv[1].startswith("-")
             and os.environ.get("HERMES_TEMPLATE_UPDATE_COMMIT")):
         argv = argv[:1]
-    args = parser.parse_args(argv)
+    args = parse_install_args(parser, argv)
     if (args.copilot_worker or args.worker_model or args.worker_effort) and args.mode != "init":
         parser.error("Worker options require init")
     if args.approve_command is not None and args.mode != "update":
@@ -1282,7 +1247,7 @@ def main(argv=None):
         home = deployment_home(root)
         require_dedicated_install_parent(home)
         if args.mode in ("init", "uninstall") and TEMPLATE != source_checkout(home):
-            raise ValueError("Run ./bootstrap.sh to install the shared workflow inside the Hermes runtime.")
+            raise ValueError("Run ./scripts/workflow bootstrap to install the shared workflow inside the Hermes runtime.")
         if args.mode == "init":
             recovery_home = home
         if args.mode == "uninstall":
@@ -1292,7 +1257,7 @@ def main(argv=None):
             uninstall(root)
             return 0
         if args.mode != "init" and uninstall_marker(home) is not None:
-            raise ValueError("Workflow is uninstalled. Run ./install.sh init from the retained checkout.")
+            raise ValueError("Workflow is uninstalled. Run ./scripts/workflow install init from the retained checkout.")
         pending = home / FRESH_INSTALL_PENDING
         if pending.is_symlink() or pending.exists() and not pending.is_file():
             raise ValueError(f"The installation recovery marker must be a regular file inside {home}")
