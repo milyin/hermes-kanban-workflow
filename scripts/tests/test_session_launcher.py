@@ -1,3 +1,4 @@
+from contextlib import closing
 import fcntl
 import json
 import os
@@ -5,10 +6,13 @@ from pathlib import Path
 import select
 import shlex
 import shutil
+import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -158,6 +162,188 @@ sys.exit(worker.main())
         stdout, stderr = process.communicate(timeout=timeout)
         self.assertEqual(expected, process.returncode, (stdout, stderr))
         return stdout
+
+    def copilot_board(self):
+        database = self.home / "kanban/boards/fixture/kanban.db"
+        database.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(database)) as db, db:
+            db.executescript("""
+                CREATE TABLE tasks (id TEXT, status TEXT, assignee TEXT, current_run_id INTEGER, claim_lock TEXT);
+                CREATE TABLE task_runs (id INTEGER, task_id TEXT, profile TEXT, status TEXT, error TEXT, ended_at INTEGER);
+                CREATE TABLE task_events (id INTEGER, task_id TEXT, run_id INTEGER, kind TEXT, payload TEXT);
+                INSERT INTO tasks VALUES ('t_123', 'running', 'developer', 3, 'fixture-claim');
+                INSERT INTO task_runs VALUES (3, 't_123', 'developer', 'running', NULL, NULL);
+                INSERT INTO task_events VALUES (1, 't_123', 3, 'claimed', '{"source_status":"ready"}');
+            """)
+        (self.card / "worker-settings.json").write_text('{"developer":{"agent":"copilot"}}')
+        return database
+
+    def read_until(self, viewer, expected):
+        output = b""
+        deadline = time.monotonic() + 8
+        while expected.encode() not in output:
+            self.assertTrue(select.select([viewer.stdout], [], [], max(0, deadline - time.monotonic()))[0], output)
+            chunk = os.read(viewer.stdout.fileno(), 65536)
+            self.assertTrue(chunk, output)
+            output += chunk
+        return output.decode()
+
+    def test_copilot_view_follows_managed_events_without_changing_the_claim(self):
+        database = self.copilot_board()
+        run = self.card / "runs/3"
+        viewer = self.open_session()
+        self.assertIn("Copilot run 3 is starting.", self.read_until(viewer, "is starting."))
+        self.assertFalse(run.exists())
+        self.assertFalse((self.card / "run.lock").exists())
+
+        provider = self.root / "copilot"
+        provider.write_text(f"""#!{sys.executable}
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+root = Path({str(self.root)!r})
+session = next(arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--session-id="))
+events = Path(os.environ["COPILOT_HOME"]) / "session-state" / session / "events.jsonl"
+events.parent.mkdir(parents=True)
+
+def event(kind, **data):
+    return json.dumps({{"type": kind, "timestamp": "2026-12-17T15:00:00Z", "data": data}})
+
+def gate(name):
+    deadline = time.monotonic() + 20
+    while not (root / name).exists():
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"Fixture gate expired: {{name}}")
+        time.sleep(0.02)
+
+with events.open("w", buffering=1) as journal:
+    journal.write(event("session.start", sessionId=session) + "\\n")
+    journal.write(event("user.message", content="private fixture prompt") + "\\n")
+    journal.write(event("assistant.message", content="Working caf\\u00e9 " + os.environ["COPILOT_GITHUB_TOKEN"]
+                        + " private fixture prompt"))
+    journal.flush()
+    gate("release-partial")
+    journal.write("\\n")
+    journal.write(event("tool.execution_start", toolCallId="fixture-tool", toolName="bash",
+                        arguments={{"command": "private fixture command"}}) + "\\n")
+    gate("release-tool")
+    journal.write(event("tool.execution_complete", toolCallId="fixture-tool", success=True,
+                        result={{"content": "private fixture output"}}) + "\\n")
+    gate("release-worker")
+print(event("assistant.message", content=json.dumps({{"status": "ready", "links": None, "reason": None}})))
+""")
+        provider.chmod(0o700)
+        runtime = self.home / "kanban-workflow"
+        runner = self.root / "run_copilot.py"
+        runner.write_text(f"""
+from contextlib import closing, nullcontext
+from pathlib import Path
+import sqlite3
+import sys
+import time
+sys.path.insert(0, {str(runtime)!r})
+import copilot_runner
+import kanban
+from worker_contract import WorkerBudget
+
+copilot_runner.admit_startup = lambda **_: nullcontext()
+copilot_runner.require_unsafe_host_mode = lambda: None
+copilot_runner.check_cli = lambda *_args, **_kwargs: {str(provider)!r}
+run = Path({str(run)!r})
+kanban.save(run / "worker-started.json", {{"worker": "developer", "started": int(time.time())}})
+with kanban.lock(Path({str(self.card / 'run.lock')!r})) as lease:
+    result, raw = copilot_runner.run_copilot(
+        Path({str(self.root)!r}), "private fixture prompt", "auto", run, lease, policy=None, private_paths=(),
+        environment={{}}, token="opaque-fixture-credential", role="developer", budget=WorkerBudget(15, 30))
+    kanban.write_file(run / "worker-response.json", raw)
+    with closing(sqlite3.connect({str(database)!r})) as db, db:
+        db.execute("UPDATE task_runs SET status = 'done', ended_at = ?", (int(time.time()),))
+        db.execute("UPDATE tasks SET status = 'done', current_run_id = NULL, claim_lock = NULL")
+    kanban.save(run / "worker-result.json", result)
+""")
+        process = subprocess.Popen([sys.executable, str(runner)], env=self.env, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.close_process, process)
+        initial = self.read_until(viewer, "no Copilot output yet")
+        self.assertNotIn("Working", initial)
+        self.assertFalse((run / "copilot.log").exists())
+        (self.root / "release-partial").touch()
+        update = self.read_until(viewer, "Tool started (shell)")
+        self.assertIn("[2026-12-17T15:00:00+00:00] Copilot: Working café [redacted]", update)
+        self.assertIn("run 3 is running, waiting on shell", update)
+        self.assertIsNone(process.poll())
+
+        reconnect = self.open_session()
+        concurrent = self.open_session()
+        for observer in (reconnect, concurrent):
+            recent = self.read_until(observer, "Tool started (shell)")
+            self.assertIn("Working café [redacted]", recent)
+            self.assertIn("Last Copilot progress at 2026-12-17T15:00:00+00:00", recent)
+        viewer.send_signal(signal.SIGINT)
+        self.finish(viewer, 130)
+        with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute("SELECT status, current_run_id, claim_lock FROM tasks").fetchone(),
+                             ("running", 3, "fixture-claim"))
+            self.assertEqual(db.execute("SELECT kind FROM task_events").fetchall(), [("claimed",)])
+        with (self.card / "run.lock").open("rb") as lease:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        (self.root / "release-tool").touch()
+        for observer in (reconnect, concurrent):
+            self.assertIn("Tool completed (shell)", self.read_until(observer, "Tool completed (shell)"))
+        self.assertIsNone(process.poll())
+        (self.root / "release-worker").touch()
+        self.finish(process)
+        for observer in (reconnect, concurrent, self.open_session()):
+            final = self.finish(observer)
+            self.assertIn("run 3 is settled (done)", final)
+            self.assertIn('Final Copilot response\n{"status": "ready", "links": null, "reason": null}', final)
+        projection = (run / "worker-copilot-view.json").read_text()
+        for private in ("opaque-fixture-credential", "private fixture prompt",
+                        "private fixture command", "private fixture output"):
+            self.assertNotIn(private, projection)
+
+    def test_copilot_view_pins_its_run_and_reports_settled_failure_without_history(self):
+        database = self.copilot_board()
+        viewer = self.open_session()
+        self.read_until(viewer, "run 3 is starting")
+        with closing(sqlite3.connect(database)) as db, db:
+            db.executescript("""
+                UPDATE task_runs SET status = 'blocked' WHERE id = 3;
+                INSERT INTO task_events VALUES (2, 't_123', 3, 'blocked', '{"reason":"Synthetic provider startup failure"}');
+                INSERT INTO task_runs VALUES (4, 't_123', 'developer', 'running', NULL, NULL);
+                UPDATE tasks SET current_run_id = 4;
+            """)
+        output = self.finish(viewer)
+        self.assertIn("run 3 is settled (blocked)", output)
+        self.assertIn("Synthetic provider startup failure", output)
+        self.assertIn("settled without a Copilot transcript", output)
+        self.assertIn("A newer run exists", output)
+        self.assertNotIn("copilot.log", output)
+        self.assertNotIn("run 4", output)
+        newer = self.open_session()
+        self.read_until(newer, "run 4 is starting")
+        newer.send_signal(signal.SIGINT)
+        self.finish(newer, 130)
+
+    def test_copilot_saved_response_remains_viewable_after_forgetting_history(self):
+        (self.worker / "copilot-run.json").write_text('{"run_id":1}')
+        history = self.worker / "copilot-events.jsonl"
+        history.write_text("synthetic private conversation")
+        run = self.card / "runs/1"
+        run.mkdir(parents=True)
+        (run / "worker-response.json").write_text("Synthetic saved response")
+        self.finish(self.open_session("--forget-copilot"))
+        self.assertFalse(history.exists())
+        viewer = self.open_session()
+        response, status = viewer.communicate(timeout=5)
+        self.assertEqual(0, viewer.returncode, status)
+        self.assertEqual("Synthetic saved response", response.strip())
+        self.assertIn("Copilot run 1 is settled (saved)", status)
 
     def test_live_viewers_reconnect_during_worker_and_controller_leases(self):
         with socket.socket(socket.AF_UNIX) as endpoint, (self.card / "run.lock").open("a") as lease:
