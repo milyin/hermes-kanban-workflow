@@ -279,7 +279,9 @@ class ProjectHandoffTest(unittest.TestCase):
         remote = self.remotes[repository]
         branch = f"kanban/{PARENT}"
         self.git(remote, "switch", "-c", branch)
-        self.git(remote, "commit", "--allow-empty", "-m", "Tested predecessor")
+        (remote / "parent.txt").write_text("predecessor work\n")
+        self.git(remote, "add", "parent.txt")
+        self.git(remote, "commit", "-m", "Tested predecessor")
         sha = self.git(remote, "rev-parse", "HEAD")
         self.git(remote, "switch", "main")
         repo = f"example/{repository}"
@@ -406,47 +408,128 @@ class ProjectHandoffTest(unittest.TestCase):
         self.published["example/server"]["baseRefName"] = "release"
         self.assertEqual(links, self.invoke("inspect", with_run=False)[1]["pull_requests"])
 
-    def test_reported_stack_verifies_predecessor_and_merged_base(self):
+    def test_reported_stack_retarget_preserves_child_after_squash(self):
         repo = "example/client"
         url = f"https://github.com/{repo}/pull/42"
-        sha = self.revisions["client"]
-        pr = {"url": url, "state": "OPEN", "headRefName": f"kanban/{CARD}", "baseRefName": f"kanban/{PARENT}",
-              "headRefOid": sha, "headRepository": {"nameWithOwner": repo}, "mergeable": "MERGEABLE",
-              "baseRefOid": "a" * 40, "isDraft": True, "body": "## Verification\nTests passed"}
-        predecessor = {"card": PARENT, "pr_url": f"https://github.com/{repo}/pull/41",
-                       "head_sha": "a" * 40, "branch": f"kanban/{PARENT}"}
+        remote = self.remotes["client"]
+        predecessor = self.stack()
+        parent = predecessor["headRefOid"]
+        branch = f"kanban/{CARD}"
+        self.git(remote, "branch", "release", "main")
+        self.git(remote, "switch", "-c", branch, parent)
+        (remote / "child.txt").write_text("child work\n")
+        self.git(remote, "add", "child.txt")
+        self.git(remote, "commit", "-m", "Tested child")
+        child = self.git(remote, "rev-parse", "HEAD")
+        pr = self.published[repo] = {
+            "url": url, "state": "OPEN", "headRefName": branch, "baseRefName": f"kanban/{PARENT}",
+            "headRefOid": child, "headRepository": {"nameWithOwner": repo}, "mergeable": "MERGEABLE",
+            "baseRefOid": parent, "isDraft": True, "body": f"## Verification\n{child}\nTests passed",
+        }
         work = {"reported_prs": [], "project_pr_bases": {repo: ["main", "release"]}}
         args = SimpleNamespace(card=CARD, board=BOARD)
-        with patch.object(kanban, "read_pr", return_value=pr), \
-                patch.object(kanban, "verified_stack_base", return_value=predecessor) as stack, \
-                patch.object(kanban, "command", return_value="ahead") as compare:
-            (staged,) = kanban.reported_pr_links(args, work, [url], "Tests passed")
-            self.assertEqual(predecessor, staged["stack_base"])
-            self.assertIn(f"{predecessor['head_sha']}...{sha}", compare.call_args.args[0][2])
-            stack.assert_called_once_with(args, PARENT, repo)
 
-            pr["baseRefName"] = "release"
-            merged = {**predecessor, "merge_sha": "b" * 40}
-            pr["baseRefOid"] = merged["merge_sha"]
-            stack.return_value = merged
-            work["reported_prs"] = [staged]
-            (retargeted,) = kanban.reported_pr_links(args, work, [url], "Tests passed")
-            self.assertTrue(retargeted["stack_retargeted"])
-            self.assertEqual(merged, retargeted["stack_base"])
-            stack.assert_called_with(args, PARENT, repo, merged=True)
-            self.assertIn(f"{merged['merge_sha']}...{sha}", compare.call_args.args[0][2])
+        def compare(command, **kwargs):
+            if command[:2] != ["gh", "api"]:
+                return self.hermes(command, **kwargs)
+            self.assertTrue(command[2].startswith(f"repos/{repo}/compare/"))
+            before, head = command[2].rsplit("/", 1)[1].split("...")
+            return "ahead" if self.git(remote, "merge-base", before, head) == before else "diverged"
 
-            compare.return_value = "diverged"
-            with self.assertRaisesRegex(kanban.WorkflowError, "does not include the verified predecessor"):
-                kanban.reported_pr_links(args, work, [url], "Tests passed")
+        checkout = self.workspace / "child"
+        self.git(self.workspace, "clone", "--branch", branch, f"https://github.com/{repo}", str(checkout))
 
-            compare.return_value = "ahead"
-            pr["isDraft"] = False
-            with self.assertRaisesRegex(kanban.WorkflowError, "must be an open draft"):
-                kanban.reported_pr_links(args, work, [url], "Tests passed")
-            pr["isDraft"] = True
-            with self.assertRaisesRegex(kanban.WorkflowError, "missing Codex’s reported test evidence"):
-                kanban.reported_pr_links(args, work, [url], "Unpublished test results")
+        def verify(pr, saved):
+            return repository.verify_worker_checkout(self.workspace, pr, saved)
+
+        def report(urls=(url,), verification=None):
+            return kanban.reported_pr_links(args, work, urls, verification, verify_checkout=verify)
+
+        self.enterContext(patch.object(kanban, "command", side_effect=compare))
+        self.enterContext(patch.object(
+            kanban, "branch_tip", side_effect=lambda _, name, **kw: self.git(remote, "rev-parse", f"refs/heads/{name}"),
+        ))
+        (staged,) = report()
+        self.assertEqual(parent, staged["stack_base"]["head_sha"])
+        work["reported_prs"] = [staged]
+
+        pr["baseRefName"] = "release"
+        with self.assertRaisesRegex(kanban.WorkflowError, "is not merged at its approved head"):
+            report()
+
+        self.git(remote, "switch", "release")
+        (remote / "release.txt").write_text("independent destination change\n")
+        self.git(remote, "add", "release.txt")
+        self.git(remote, "commit", "-m", "Advance release independently")
+        before_squash = self.git(remote, "rev-parse", "HEAD")
+        self.git(remote, "merge", "--squash", f"kanban/{PARENT}")
+        self.git(remote, "commit", "-m", "Squash predecessor")
+        landing = self.git(remote, "rev-parse", "HEAD")
+        predecessor.update(state="MERGED", mergeCommit={"oid": landing})
+        self.parent_cards[PARENT]["task"]["status"] = "archived"
+        self.git(remote, "commit", "--allow-empty", "-m", "Advance release again")
+        final = self.git(remote, "rev-parse", "HEAD")
+        self.assertNotEqual(parent, self.git(remote, "merge-base", parent, final))
+        self.git(checkout, "fetch", "origin", "release")
+        self.git(checkout, "merge", "origin/release", "-m", "Integrate release")
+        merged = self.git(checkout, "rev-parse", "HEAD")
+        self.assertEqual("A\tchild.txt", self.git(checkout, "diff", "--name-status", f"{final}...HEAD"))
+        self.assertEqual("child work", (checkout / "child.txt").read_text().strip())
+        self.assertEqual("", self.git(checkout, "status", "--porcelain"))
+        self.git(checkout, "push", "origin", branch)
+        # A stale PR base snapshot must not override the live release tip.
+        pr.update(headRefOid=merged, baseRefOid=before_squash, body=f"## Verification\n{merged}\nTests passed")
+        (retargeted,) = report()
+        self.assertEqual((url, merged, "release", True),
+                         tuple(retargeted[key] for key in ("pr_url", "head_sha", "base_branch", "stack_retargeted")))
+        self.assertEqual({**staged["stack_base"], "merge_sha": landing}, retargeted["stack_base"])
+        self.assertEqual(staged["checkout_source"], retargeted["checkout_source"])
+
+        for field, value, error in (
+            ("headRefName", "other-child", "must use the stacked card branch"),
+            ("baseRefName", "main", "must retarget to the approved final branch"),
+            ("headRefOid", child, "head differs from the live branch"),
+            ("isDraft", False, "must be an open draft"),
+        ):
+            with self.subTest(field=field), patch.dict(pr, {field: value}), self.assertRaisesRegex(kanban.WorkflowError, error):
+                report()
+        with self.assertRaisesRegex(kanban.WorkflowError, "missing Codex’s reported test evidence"):
+            report(verification="Unpublished test results")
+        with self.assertRaisesRegex(kanban.WorkflowError, "existing child pull request"):
+            report([f"https://github.com/{repo}/pull/43"])
+
+        self.git(remote, "switch", "--detach")
+        self.git(remote, "branch", "-f", "release", before_squash)
+        with self.assertRaisesRegex(kanban.WorkflowError, "does not include the verified predecessor commit on release"):
+            report()
+        self.git(remote, "branch", "-f", "release", final)
+        self.git(remote, "switch", "release")
+        self.git(remote, "commit", "--allow-empty", "-m", "Advance after testing")
+        with self.assertRaisesRegex(kanban.WorkflowError, "does not include the approved base"):
+            report()
+        self.git(remote, "switch", "--detach")
+        self.git(remote, "branch", "-f", "release", final)
+
+        self.git(remote, "branch", "-f", branch, final)
+        with patch.dict(pr, headRefOid=final), self.assertRaisesRegex(kanban.WorkflowError, "previously verified head"):
+            report()
+        self.git(checkout, "switch", "-c", "rewritten", child)
+        self.git(checkout, "rebase", "--onto", "origin/release", parent)
+        rewritten = self.git(checkout, "rev-parse", "HEAD")
+        self.assertEqual(self.git(checkout, "rev-parse", f"{merged}^{{tree}}"),
+                         self.git(checkout, "rev-parse", "HEAD^{tree}"))
+        self.git(remote, "fetch", str(checkout), f"+{rewritten}:refs/heads/{branch}")
+        with patch.dict(pr, headRefOid=rewritten, body=f"## Verification\n{rewritten}\nTests passed"), \
+                self.assertRaisesRegex(kanban.WorkflowError, "previously verified head"):
+            report()
+
+        self.git(remote, "branch", "-f", branch, merged)
+        with self.assertRaisesRegex(kanban.WorkflowError, "requires a clean checkout"):
+            report()
+        self.git(checkout, "switch", branch)
+        (checkout / "untested.txt").touch()
+        with self.assertRaisesRegex(kanban.WorkflowError, "requires a clean checkout"):
+            report()
 
     def test_single_published_component_keeps_pr_and_checkout_metadata(self):
         ready = self.run_candidate(write_names=("client",))
