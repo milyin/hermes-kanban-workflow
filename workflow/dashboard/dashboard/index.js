@@ -144,7 +144,7 @@
 
   function select(label, value, options, change, disabled = false) {
     return h("label", { className: "flex flex-col gap-1 text-sm" }, label,
-      h("select", { className: fieldClass, value, onChange: (event) => change(event.target.value), disabled },
+      h("select", { className: fieldClass, "aria-label": label, value, onChange: (event) => change(event.target.value), disabled },
         options.map(([key, text]) => h("option", { value: key, key }, text))));
   }
 
@@ -1073,8 +1073,305 @@
       h(ProfilePage, { key: profile, profile, route })) : h("p", null, "No profiles are configured.");
   }
 
+  const graphURL = "/api/plugins/hermes-kanban-workflow/graphs";
+  const graphRanges = [["1h", "Last hour"], ["6h", "Last 6 hours"], ["24h", "Last 24 hours"],
+    ["3d", "Last 3 days"], ["7d", "Last 7 days"]];
+  const graphStates = {
+    queued: ["Queued", "#64748b"], claimed: ["Claimed", "#2563eb"], running: ["Provider running", "#15803d"],
+    deferred: ["Deferred", "#c2410c"], blocked: ["Blocked", "#b91c1c"], hold: ["Operator hold", "#a21caf"],
+    review: ["Review", "#7c3aed"], done: ["Done", "#0f766e"], stopped: ["Attempt stopped", "#93334b"],
+    archived: ["Archived", "#737373"],
+  };
+  const hostTracks = [
+    { label: "Memory (MiB)", series: [["available_mib", "Available RAM", "#2563eb"], ["swap_mib", "Swap used", "#7c3aed"]] },
+    { label: "Memory pressure (%)", series: [["memory_psi_some_avg10", "PSI some avg10", "#c2410c"]] },
+    { label: "CPU busy (%)", limit: 100, series: [["cpu_busy_percent", "CPU busy", "#15803d"]] },
+    { label: "Load average (1 min)", series: [["load_1", "Load average", "#0f766e"]] },
+  ];
+  const refusalReasons = {
+    available_mib: "Available memory below the admission floor",
+    memory_psi_some_avg10: "Memory pressure above the admission limit",
+    concurrent_startups: "Another provider startup was in progress",
+    seconds_since_startup: "Startup settling interval",
+    adaptive_concurrency: "Adaptive concurrency limit",
+    adaptive_concurrency_lease: "Admission lease unavailable",
+  };
+  const graphLayout = { left: 152, right: 24, axis: 32, track: 64, lane: 28, lanes: 16 };
+
+  function graphTime(at, zone, detailed = false) {
+    return new Intl.DateTimeFormat(undefined, {
+      timeZone: zone === "utc" ? "UTC" : undefined, month: "short", day: "numeric",
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+      ...(detailed ? { second: "2-digit", timeZoneName: "short" } : {}),
+    }).format(at * 1000);
+  }
+
+  function graphNumber(value) {
+    return value == null ? "—" : value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  }
+
+  function drawTimeline(canvas, width, height, data, lanes, zone) {
+    const { left, right, axis, track, lane } = graphLayout;
+    const plotWidth = width - left - right;
+    const x = (at) => left + (at - data.start) * plotWidth / (data.end - data.start);
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    const ctx = canvas.getContext("2d");
+    ctx.scale(ratio, ratio);
+    const ink = getComputedStyle(canvas).color;
+    ctx.font = "12px system-ui, sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = ink;
+
+    function line(fromX, fromY, toX, toY, color = ink, opacity = 0.18) {
+      ctx.globalAlpha = opacity;
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(fromX, fromY);
+      ctx.lineTo(toX, toY);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    const ticks = width < 800 ? 4 : 6;
+    for (let tick = 0; tick <= ticks; tick++) {
+      const at = data.start + tick * (data.end - data.start) / ticks;
+      const pixel = x(at);
+      line(pixel, axis, pixel, height);
+      ctx.textAlign = tick === ticks ? "right" : tick === 0 ? "left" : "center";
+      ctx.fillText(graphTime(at, zone), pixel, axis / 2);
+    }
+    ctx.textAlign = "left";
+
+    const { samples, cadence_seconds: cadence } = data.host;
+    const { events, tasks } = data.board_history;
+    const refusals = events.filter((event) => event.admission);
+    const floor = data.current_floor_mib;
+    hostTracks.forEach(({ label, series, limit }, idx) => {
+      const top = axis + idx * track;
+      const bottom = top + track - 10;
+      let largest = idx === 0 ? (floor || 1) : 1;
+      for (const [field] of series) {
+        for (const point of samples) largest = Math.max(largest, point[field] ?? 0);
+        for (const event of refusals) largest = Math.max(largest, event.admission[field] ?? 0);
+      }
+      const ceiling = limit ?? Math.ceil(largest * 1.08);
+      const y = (value) => bottom - value * (track - 20) / ceiling;
+      ctx.fillStyle = ink;
+      ctx.fillText(label, 6, top + 12, left - 12);
+      ctx.fillText(graphNumber(ceiling), 6, top + 29);
+      ctx.fillText("0", 6, bottom);
+      line(left, bottom, width - right, bottom);
+
+      if (idx === 0 && floor != null) {
+        ctx.setLineDash([5, 3]);
+        line(left, y(floor), width - right, y(floor), "#b91c1c", 1);
+        ctx.setLineDash([]);
+      }
+      for (const [field, , color] of series) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        let previous = null;
+        for (const sample of samples) {
+          const value = sample[field];
+          if (value == null) {
+            previous = null;
+            continue;
+          }
+          if (previous == null || (cadence && sample.at - previous > cadence * 1.5)) {
+            ctx.moveTo(x(sample.at) - 0.75, y(value));
+          }
+          ctx.lineTo(x(sample.at), y(value));
+          previous = sample.at;
+        }
+        ctx.stroke();
+        ctx.lineWidth = 1;
+      }
+      const field = idx === 0 ? "available_mib" : idx === 1 ? "memory_psi_some_avg10" : null;
+      if (field) {
+        ctx.fillStyle = graphStates.deferred[1];
+        for (const event of refusals) {
+          const value = event.admission[field];
+          if (value == null) continue;
+          const px = x(event.at);
+          const py = y(value);
+          ctx.beginPath();
+          ctx.moveTo(px, py - 5);
+          ctx.lineTo(px + 5, py + 4);
+          ctx.lineTo(px - 5, py + 4);
+          ctx.fill();
+        }
+      }
+    });
+
+    lanes.forEach((card, idx) => {
+      const y = axis + hostTracks.length * track + idx * lane + lane / 2;
+      ctx.fillStyle = ink;
+      const title = tasks[card];
+      ctx.fillText(title.length > 23 ? title.slice(0, 22) + "…" : title, 6, y, left - 12);
+      line(left, y, width - right, y);
+      for (const event of events) {
+        if (event.card !== card) continue;
+        ctx.fillStyle = graphStates[event.state][1];
+        ctx.beginPath();
+        if (event.state === "hold") ctx.rect(x(event.at) - 4, y - 4, 8, 8);
+        else ctx.arc(x(event.at), y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    });
+  }
+
+  function eventDetails(event, data, zone) {
+    const { admission: refusal } = event;
+    const fields = [graphTime(event.at, zone, true), data.board_history.tasks[event.card],
+      graphStates[event.state][0], event.run == null ? null : "Run " + event.run];
+    if (refusal) {
+      fields.push(refusalReasons[refusal.metric] || "Host resource pressure");
+      if (refusal.available_mib != null) fields.push(graphNumber(refusal.available_mib) + " MiB available");
+      if (refusal.memory_psi_some_avg10 != null) fields.push("PSI avg10 " + graphNumber(refusal.memory_psi_some_avg10) + "%");
+      if (refusal.seconds_since_startup != null) fields.push(graphNumber(refusal.seconds_since_startup) + " s since startup");
+      if (typeof refusal.limit === "number") {
+        const unit = { available_mib: " MiB", memory_psi_some_avg10: "%", seconds_since_startup: " s" }[refusal.metric] || "";
+        fields.push(refusal.rule + " " + graphNumber(refusal.limit) + unit);
+      }
+    } else if (!["created", "status", "provider_started", "operator_intervened"].includes(event.kind)) {
+      fields.push(event.kind.replaceAll("_", " "));
+    }
+    return fields.filter(Boolean).join(" · ");
+  }
+
+  function Timeline({ data, zone }) {
+    const canvas = SDK.React.useRef(null);
+    const [active, setActive] = useState(null);
+    const [width, setWidth] = useState(0);
+    const { left, right, axis, track, lane } = graphLayout;
+    const { tasks, events } = data.board_history;
+    const cards = [...new Set([...events].reverse().map((event) => event.card))];
+    const lanes = cards.slice(0, graphLayout.lanes);
+    const height = axis + track * hostTracks.length + lane * lanes.length + 8;
+    const hostHeight = axis + track * hostTracks.length;
+
+    useEffect(() => {
+      const element = canvas.current;
+      function redraw() {
+        const nextWidth = element.clientWidth;
+        if (!nextWidth) return;
+        drawTimeline(element, nextWidth, height, data, lanes, zone);
+        setWidth(nextWidth);
+      }
+      const observer = new ResizeObserver(redraw);
+      observer.observe(element);
+      redraw();
+      return () => observer.disconnect();
+    }, [data, zone]);
+
+    const at = active?.at;
+    const plotWidth = width - left - right;
+    const activeX = (at - data.start) * plotWidth / (data.end - data.start) + left;
+    const nearest = at == null ? null : data.host.samples.reduce((best, sample) =>
+      best == null || Math.abs(sample.at - at) < Math.abs(best.at - at) ? sample : best, null);
+    const sample = nearest && Math.abs(nearest.at - at) <= (data.host.cadence_seconds || 60) / 2 ? nearest : null;
+
+    function cursor(event) {
+      const { left: origin, top } = event.currentTarget.getBoundingClientRect();
+      const pixel = event.clientX - origin;
+      if (pixel < left || pixel > width - right || plotWidth <= 0) {
+        setActive(null);
+        return;
+      }
+      const time = data.start + (pixel - left) * (data.end - data.start) / plotWidth;
+      const laneIndex = Math.floor((event.clientY - top - hostHeight) / lane);
+      const tolerance = 8 * (data.end - data.start) / plotWidth;
+      const nearby = events.filter((entry) => Math.abs(entry.at - time) <= tolerance &&
+        (laneIndex < 0 ? entry.admission : entry.card === lanes[laneIndex]));
+      nearby.sort((a, b) => Math.abs(a.at - time) - Math.abs(b.at - time));
+      setActive({ at: nearby[0]?.at ?? time, events: nearby.slice(0, 5) });
+    }
+
+    return h("div", { className: "space-y-3" },
+      h("div", { className: "overflow-x-auto rounded-md border" },
+        h("div", { className: "relative", style: { minWidth: 680 } },
+          h("canvas", { ref: canvas, "aria-label": "Host samples and task events on a shared timeline",
+            role: "img", style: { display: "block", width: "100%", height },
+            onPointerMove: cursor, onPointerLeave: () => setActive(null) }),
+          at != null && h("div", { "aria-hidden": true, className: "pointer-events-none absolute border-l",
+            style: { left: activeX, top: axis, bottom: 0, borderColor: "currentColor" } }))),
+      h("div", { role: "region", "aria-label": "Timeline details", className: "min-h-16 rounded-md border px-3 py-2 text-sm" },
+        at != null ? h(SDK.React.Fragment, null,
+          h("p", null, graphTime(at, zone, true)),
+          h("p", null, sample ? hostTracks.flatMap(({ series }) => series.map(([key, label]) =>
+            label + " " + graphNumber(sample[key]))).join(" · ") + " · Sample " +
+            graphTime(sample.at, zone, true) : "No recorded host sample near this time."),
+          active.events.map((event) => h("p", { key: event.id }, eventDetails(event, data, zone))))
+          : h("p", null, "Hover over the timeline or select a task event below.")),
+      cards.length > lanes.length && h("p", { className: "text-sm" },
+        "Showing the " + lanes.length + " most recently active lanes. Select a task to view its lane."),
+      events.length > 0 && h("label", { className: "block text-sm" }, "Inspect a task event",
+        h("select", { "aria-label": "Inspect a task event", className: "mt-1 block max-w-full rounded border px-2 py-1",
+          value: active?.selected ?? "", onChange: (event) => {
+            const entry = events.find((item) => String(item.id) === event.target.value);
+            setActive(entry ? { selected: entry.id, at: entry.at, events: [entry] } : null);
+          } },
+        h("option", { value: "" }, "Select an event"),
+        [...events].reverse().map((event) => h("option", { key: event.id, value: event.id }, eventDetails(event, data, zone))))),
+      h("p", { className: "text-sm" }, "Host samples and task events share a time axis. Timing alone does not identify what caused resource pressure."));
+  }
+
+  function Graphs() {
+    const [range, setRange] = useState("24h");
+    const [card, setCard] = useState("");
+    const [zone, setZone] = useState("utc");
+    const [data, setData] = useState(null);
+    const [tasks, setTasks] = useState({});
+    const [error, setError] = useState(false);
+    const [version, setVersion] = useState(0);
+    const query = new URLSearchParams({ window: range, card }).toString();
+    useEffect(() => {
+      let current = true;
+      setError(false);
+      SDK.fetchJSON(graphURL + "?" + query).then((result) => {
+        if (!current) return;
+        setData({ query, version, result });
+        if (!card) setTasks(result.board_history.tasks);
+      }).catch(() => { if (current) setError(true); });
+      return () => { current = false; };
+    }, [query, version]);
+
+    const result = data?.query === query && data.version === version ? data.result : null;
+    const entries = Object.entries(tasks).sort((a, b) => a[1].localeCompare(b[1]));
+    if (card && !Object.hasOwn(tasks, card)) entries.unshift([card, card]);
+    return h(Card, null,
+      h(CardHeader, null, h(CardTitle, null, "Host and task timeline")),
+      h(CardContent, { className: "space-y-3" },
+        h("div", { className: "flex flex-wrap items-end gap-3" },
+          select("Time range", range, graphRanges, (next) => { setRange(next); setCard(""); }),
+          select("Task", card, [["", "All tasks"], ...entries.map(([id, title]) => [id, title + " (" + id + ")"])], setCard),
+          select("Time zone", zone, [["utc", "UTC"], ["local", "Browser local time"]], setZone),
+          actionButton("Refresh timeline", () => setVersion(version + 1))),
+        error ? h("p", { role: "alert" }, "Workflow graph data is unavailable.") :
+          result ? h(SDK.React.Fragment, null,
+            h("div", { className: "flex flex-wrap gap-x-4 gap-y-1 text-sm", "aria-label": "Host series" },
+              hostTracks.flatMap(({ series }) => series.map(([key, label, color]) =>
+                h("span", { key }, h("span", { "aria-hidden": true, style: { color } }, "━ "), label))),
+              result.current_floor_mib != null && h("span", null,
+                h("span", { "aria-hidden": true, style: { color: "#b91c1c" } }, "┄ "), "Current RAM floor " +
+                graphNumber(result.current_floor_mib) + " MiB"),
+              h("span", null, h("span", { "aria-hidden": true, style: { color: graphStates.deferred[1] } }, "▲ "), "Exact admission reading")),
+            h("div", { className: "flex flex-wrap gap-x-4 gap-y-1 text-sm", "aria-label": "Task events" },
+              Object.entries(graphStates).map(([key, [label, color]]) =>
+                h("span", { key }, h("span", { "aria-hidden": true, style: { color } }, key === "hold" ? "■ " : "● "), label))),
+            result.host.samples.length === 0 && h("p", { role: "status" }, "No readable sysstat samples for this time range."),
+            result.host.limited && h("p", { role: "status" }, "Some host samples are unavailable or outside the display limit."),
+            result.board_history.events.length === 0 && h("p", { role: "status" }, "No recorded lifecycle events in this range."),
+            result.board_history.limited && h("p", { role: "status" }, "Some task events are outside the display limit. Narrow the time range or select a task."),
+            h(Timeline, { key: query + ":" + version, data: result, zone }))
+            : h("p", { role: "status" }, "Loading timeline…")));
+  }
+
   const tabs = [["settings", "Settings", Settings], ["cards", "Cards", Cards], ["cron", "Cron", Cron],
-    ["profiles", "Profiles", Profiles]];
+    ["profiles", "Profiles", Profiles], ["graphs", "Graphs", Graphs]];
 
   function currentTab(route) {
     if (route) return "profiles";

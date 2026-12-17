@@ -81,6 +81,12 @@ When one metric is unavailable or malformed, the launcher uses the other. When b
 
 A refusal returns `host_resource_pressure` with the measurements and the failed threshold. The launcher releases the card back to its claim lane and preserves the assignment, saved work, and failure budget. Hermes retries through its native infrastructure cooldown, which defaults to 300 seconds and uses `HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS`. Keep that cooldown positive for automatic retries under sustained pressure.
 
+### Graphs
+
+Open **Workflow → Graphs** to compare the configured board’s task events with this host’s resource history. Use the range and task selectors to narrow the timeline. Hover over the chart or select a task event to see its recorded time and details. A claim starts the task wrapper. The provider-running marker requires a separate acknowledgment from the provider. Older runs can lack that marker.
+
+Host history comes from readable sysstat daily archives under `/var/log/sysstat` or `/var/log/sa`. The host’s sysstat schedule and retention determine the available history, including when the dashboard is closed. Workflow reads up to seven days and adds no sampling service. If sysstat is unavailable, the task events and admission readings still appear. Missing host samples leave gaps. The RAM floor line uses the dashboard process’s current environment. Each refusal shows its recorded measurement and threshold. Put the same admission setting in the dashboard and dispatcher environments if you override the default and want the reference line to match.
+
 ### Adaptive concurrency
 
 On a file-config deployment with no existing administrator-managed config layer, set `HERMES_MANAGED_DIR="$HERMES_HOME/kanban-workflow/admission"` in the gateway's host environment before starting it. Use a Hermes version whose gateway reloads `kanban.max_in_progress` and the managed config overlay on each dispatch tick. The Schedule Proxy and named worker launchers inherit that host environment. Keep the directory exclusive to Workflow admission. Deployments with their own managed layer can continue to use the provider memory guard.

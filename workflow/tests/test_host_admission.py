@@ -32,6 +32,7 @@ class HostAdmissionTest(unittest.TestCase):
         stack.enter_context(patch.object(host_admission, "startup_lock_path", return_value=self.root / "startup.lock"))
         self.clock = stack.enter_context(patch.object(host_admission, "time", Mock()))
         stack.enter_context(patch.object(worker_contract, "time", self.clock))
+        self.provider_start = stack.enter_context(patch.object(worker, "record_provider_start"))
         self.clock.monotonic.return_value = 100
         self.clock.time.side_effect = self.clock.monotonic
         self.clock.sleep.side_effect = self.advance_clock
@@ -580,12 +581,15 @@ class HostAdmissionTest(unittest.TestCase):
             with self.assertRaises(host_admission.HostResourcePressure):
                 execute(4)
             worker.app_server.assert_not_called()
+            self.provider_start.assert_not_called()
             self.assertFalse(checkpoint.exists())
             self.assertEqual({**old_thread, "superseded_for_review": True}, kanban.saved_thread(directory))
 
             self.metrics.return_value = (4096, 0)
             result, metadata = execute(5)
             self.assertEqual("approved", result["status"])
+            self.provider_start.assert_called_once()
+            self.assertEqual(5, self.provider_start.call_args.args[0].run_id)
             self.assertEqual({pr: heads[pr]["head"]}, metadata["approved_prs"])
             client.open_thread.assert_called_once()
             client.resume_thread.assert_not_called()

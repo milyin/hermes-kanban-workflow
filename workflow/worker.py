@@ -31,9 +31,10 @@ from github_signature import signing_instructions
 from handoff_evidence import (EvidencePending, FIXTURE_BUSY, REPORT_PENDING, STACK_REVIEW_ACCEPTED,
                               published_review, report_instructions, verify_reports)
 from host_admission import HostResourcePressure, PRESSURE_STATUS, admit_startup, managed_run
-from kanban import (COMMIT, SESSION_RESTART, SOURCE, board_event, board_write, card_dir, emit,
+from kanban import (COMMIT, OPERATOR_HOLD, SESSION_RESTART, SOURCE, board_event, board_write, card_dir, emit,
                     defer_worker_start, hermes_env, hermes_home, load, lock, pending_session_restart, project_manifest,
-                    read_card_data, references_db, reported_pr_links, save, saved_thread, write_file)
+                    read_card_data, record_provider_start, references_db, reported_pr_links, save, saved_thread,
+                    write_file)
 from profile_github import codex_environment, repository_for_url, scratch_repository
 from profile_history import begin, finish
 from profile_names import profile_name
@@ -51,7 +52,6 @@ from workprompts import recorded_repository
 
 COPILOT_HISTORY = "copilot-events.jsonl"
 COPILOT_RUN = "copilot-run.json"
-OPERATOR_HOLD = "Operator joined the worker session. Return the card to Ready after updating the linked scope."
 SUCCESSFUL_HANDOFFS = ("ready", "approved", "changes_requested")
 HANDOFF_OUTCOMES = {"ready": "review_requested", "approved": "completed",
                     "changes_requested": "changes_requested", "blocked": "blocked"}
@@ -582,7 +582,16 @@ def execute(args, role, directory, run_dir, workspace, links, lease, *, restarti
         run_context.enter_context(watchdog_attempt(deadline_path, checkpoint, args.run_id))
         check_stop()
 
+        provider_recorded = False
+
         def record_progress(kind):
+            nonlocal provider_recorded
+            if kind == "provider_started" and not provider_recorded:
+                try:
+                    record_provider_start(args, int(time.time()))
+                    provider_recorded = True
+                except (OSError, ValueError, WorkflowError, sqlite3.Error):
+                    print("Could not record provider start on the Kanban timeline.", file=sys.stderr)
             report_progress(kind)
             if role == "reviewer" and kind in {"provider_started", "result_received"}:
                 saved_report = load(report_path)
