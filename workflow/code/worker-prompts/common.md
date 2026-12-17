@@ -1,6 +1,6 @@
 # Worker context and result
 
-Read the linked records and discussion on each dispatch. Use them for scope, instructions, and evidence. Use repository links for checkouts. Follow project instructions and block on unresolved scope conflicts.
+Read the linked records and discussion each dispatch. Take scope from the original task and explicit decisions by its author or the operator. Use routing notes as pointers. Use repository links for checkouts. Follow project instructions and block on unresolved scope conflicts.
 
 Record scope changes in the linked issue or PR during operator dialogue. Preserve authorship. If you cannot update the record, tell the operator what to update. The operator owns requeueing.
 

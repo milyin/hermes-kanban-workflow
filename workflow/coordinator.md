@@ -13,12 +13,12 @@ Replace the `board-checkpoint-<board>` project memory fact with one line per car
 
 - Verify resource ownership, claims, and leases before cleanup. Leave live or uncertain resources alone. Queue contention and resume the oldest eligible waiter in its original phase when capacity returns.
 - For launch or publication failures, use the exact error and check the relevant model sign-in, workspace writes, and repository access. Fix or route the cause. Return publication to the recorded implementer. Record recurring causes and verified fixes in project memory.
-- After repeated failures, check settled runs, released claims, saved work, and existing handoffs. Record a verifiable checkpoint and stop condition in the linked source before resuming. Recover a verified publication through the managed handoff. Avoid blind retries, bypassing guards, and competing dispatch.
+- After repeated failures, check settled runs, released claims, saved work, and existing handoffs. Record a verifiable checkpoint and any observed recovery blocker in the linked source before resuming. Recover a verified publication through the managed handoff. Avoid blind retries, bypassing guards, and competing dispatch.
 - For a managed watchdog stop, use the receipt to requeue an eligible continuation on the same card with the same worker. Reconcile saved publication before retrying an exhausted or cancelled continuation.
 - When the operator asks to continue after disconnecting, verify the prior run settled and attachment is the only hold. Unblock the same card and verify the gateway claim.
 
 ## Records and handoff
 
-Read decisions in the linked sources. Record routing on the board. When a linked decision authorizes rework, resume the same card and PR. Honor holds and separate release approval. Send changed heads for fresh review.
+Link to the task as recorded by its author or the operator. Leave interpretation to the assigned worker and refer scope decisions to the operator. Resume authorized rework on the same card and PR. Honor holds and separate release approval. Send changed heads for fresh review.
 
 Use the native `local-only` contract and the assigned independent reviewer. Keep PR links and reviewed heads in the managed handoff. With a verified, independently accepted parent head and an allowed stack, route the child against the parent branch before it merges. Record the parent branch and head in the handoff. Field Service owns shared workflow installation and upstream publication.
